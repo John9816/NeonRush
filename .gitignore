@@ -1,0 +1,28 @@
+# Local machine configuration and IDE state
+/local.properties
+/.idea/
+*.iml
+.DS_Store
+
+# Gradle / Android generated files
+.gradle/
+build/
+.cxx/
+.externalNativeBuild/
+*.apk
+*.aab
+*.hprof
+
+# Python caches and temporary files
+__pycache__/
+*.py[cod]
+*.log
+
+# Credentials and signing keys
+.env
+.env.*
+*.jks
+*.keystore
+*.p12
+*.pem
+*.key

@@ -1,0 +1,433 @@
+// APEX CIRCUIT — 3D rendering helpers on OpenGL ES 2.0.
+// Two drawing paths share one small shader set:
+//   * MeshBatch : real 3D geometry (position, normal, per-vertex colour) lit by
+//                 a sun + sky hemisphere light, projected by a perspective camera.
+//   * Batch     : screen-space HUD / text quads (pixel coordinates).
+#pragma once
+#include <GLES2/gl2.h>
+#include <cmath>
+#include <vector>
+#include <cstdint>
+
+static const float PI_F = 3.14159265358979f;
+
+struct Color { float r, g, b, a; };
+static inline Color col(uint32_t hex, float a = 1.f) {
+    return { float((hex >> 16) & 255) / 255.f, float((hex >> 8) & 255) / 255.f, float(hex & 255) / 255.f, a };
+}
+static inline Color colMix(Color x, Color y, float t) {
+    return { x.r + (y.r - x.r) * t, x.g + (y.g - x.g) * t, x.b + (y.b - x.b) * t, x.a + (y.a - x.a) * t };
+}
+static inline Color colMul(Color c, float k) { return { c.r * k, c.g * k, c.b * k, c.a }; }
+static inline Color colA(Color c, float a) { c.a = a; return c; }
+static inline float clampf(float v, float lo, float hi) { return v < lo ? lo : (v > hi ? hi : v); }
+static inline float lerpf(float a, float b, float t) { return a + (b - a) * t; }
+static inline float smoothstepf(float a, float b, float x) {
+    float t = clampf((x - a) / (b - a), 0.f, 1.f);
+    return t * t * (3.f - 2.f * t);
+}
+
+// ---------------------------------------------------------------------------
+// 4x4 matrices (column-major, like OpenGL)
+// ---------------------------------------------------------------------------
+struct Mat4 {
+    float m[16];
+    static Mat4 identity() {
+        Mat4 r{}; r.m[0] = r.m[5] = r.m[10] = r.m[15] = 1.f; return r;
+    }
+    static Mat4 perspective(float fovyDeg, float aspect, float zn, float zf) {
+        Mat4 r{}; float f = 1.f / tanf(fovyDeg * 0.5f * PI_F / 180.f);
+        r.m[0] = f / aspect; r.m[5] = f;
+        r.m[10] = (zf + zn) / (zn - zf); r.m[11] = -1.f;
+        r.m[14] = 2.f * zf * zn / (zn - zf);
+        return r;
+    }
+    static Mat4 lookAt(float ex, float ey, float ez, float tx, float ty, float tz, float ux, float uy, float uz) {
+        float fx = tx - ex, fy = ty - ey, fz = tz - ez;
+        float fl = sqrtf(fx * fx + fy * fy + fz * fz); if (fl < 1e-6f) fl = 1.f;
+        fx /= fl; fy /= fl; fz /= fl;
+        float sx = fy * uz - fz * uy, sy = fz * ux - fx * uz, sz = fx * uy - fy * ux;
+        float sl = sqrtf(sx * sx + sy * sy + sz * sz); if (sl < 1e-6f) sl = 1.f;
+        sx /= sl; sy /= sl; sz /= sl;
+        float ux2 = sy * fz - sz * fy, uy2 = sz * fx - sx * fz, uz2 = sx * fy - sy * fx;
+        Mat4 r{};
+        r.m[0] = sx; r.m[4] = sy; r.m[8] = sz; r.m[12] = -(sx * ex + sy * ey + sz * ez);
+        r.m[1] = ux2; r.m[5] = uy2; r.m[9] = uz2; r.m[13] = -(ux2 * ex + uy2 * ey + uz2 * ez);
+        r.m[2] = -fx; r.m[6] = -fy; r.m[10] = -fz; r.m[14] = (fx * ex + fy * ey + fz * ez);
+        r.m[3] = 0; r.m[7] = 0; r.m[11] = 0; r.m[15] = 1.f;
+        return r;
+    }
+    static Mat4 mul(const Mat4& a, const Mat4& b) {
+        Mat4 r{};
+        for (int c = 0; c < 4; c++)
+            for (int row = 0; row < 4; row++) {
+                float s = 0;
+                for (int k = 0; k < 4; k++) s += a.m[k * 4 + row] * b.m[c * 4 + k];
+                r.m[c * 4 + row] = s;
+            }
+        return r;
+    }
+    static Mat4 translate(float x, float y, float z) {
+        Mat4 r = identity(); r.m[12] = x; r.m[13] = y; r.m[14] = z; return r;
+    }
+    static Mat4 scale(float x, float y, float z) {
+        Mat4 r = identity(); r.m[0] = x; r.m[5] = y; r.m[10] = z; return r;
+    }
+    // rotation about +Y by angle a (radians); positive turns +Z toward +X
+    static Mat4 rotY(float a) {
+        Mat4 r = identity(); float c = cosf(a), s = sinf(a);
+        r.m[0] = c; r.m[2] = -s; r.m[8] = s; r.m[10] = c; return r;
+    }
+    static Mat4 rotX(float a) {
+        Mat4 r = identity(); float c = cosf(a), s = sinf(a);
+        r.m[5] = c; r.m[6] = s; r.m[9] = -s; r.m[10] = c; return r;
+    }
+    static Mat4 rotZ(float a) {
+        Mat4 r = identity(); float c = cosf(a), s = sinf(a);
+        r.m[0] = c; r.m[1] = s; r.m[4] = -s; r.m[5] = c; return r;
+    }
+};
+
+// ---------------------------------------------------------------------------
+// 3D mesh batch: interleaved position(3) normal(3) colour(4) = 10 floats/vertex
+// ---------------------------------------------------------------------------
+struct MeshBatch {
+    std::vector<float> v;
+    void clear() { v.clear(); }
+    void reserve(size_t verts) { v.reserve(verts * 10); }
+    bool empty() const { return v.empty(); }
+
+    inline void vert(float x, float y, float z, float nx, float ny, float nz, Color c) {
+        v.push_back(x); v.push_back(y); v.push_back(z);
+        v.push_back(nx); v.push_back(ny); v.push_back(nz);
+        v.push_back(c.r); v.push_back(c.g); v.push_back(c.b); v.push_back(c.a);
+    }
+    inline void tri(float ax, float ay, float az, float bx, float by, float bz,
+                    float cx, float cy, float cz, float nx, float ny, float nz, Color c) {
+        vert(ax, ay, az, nx, ny, nz, c);
+        vert(bx, by, bz, nx, ny, nz, c);
+        vert(cx, cy, cz, nx, ny, nz, c);
+    }
+    // flat-shaded quad from 4 corners (a,b,c,d around the perimeter)
+    inline void quad3(const float* a, const float* b, const float* c, const float* d, Color cc) {
+        float ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2];
+        float vx = d[0] - a[0], vy = d[1] - a[1], vz = d[2] - a[2];
+        float nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+        float l = sqrtf(nx * nx + ny * ny + nz * nz); if (l < 1e-7f) l = 1.f;
+        nx /= l; ny /= l; nz /= l;
+        tri(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2], nx, ny, nz, cc);
+        tri(a[0], a[1], a[2], c[0], c[1], c[2], d[0], d[1], d[2], nx, ny, nz, cc);
+    }
+    // smooth-shaded quad: per-vertex normals (a,b,c,d around the perimeter)
+    inline void quadN(const float* a, const float* na, const float* b, const float* nb,
+                      const float* c, const float* nc, const float* d, const float* nd, Color cc) {
+        vert(a[0], a[1], a[2], na[0], na[1], na[2], cc);
+        vert(b[0], b[1], b[2], nb[0], nb[1], nb[2], cc);
+        vert(c[0], c[1], c[2], nc[0], nc[1], nc[2], cc);
+        vert(a[0], a[1], a[2], na[0], na[1], na[2], cc);
+        vert(c[0], c[1], c[2], nc[0], nc[1], nc[2], cc);
+        vert(d[0], d[1], d[2], nd[0], nd[1], nd[2], cc);
+    }
+    // axis-aligned box in local space, transformed by `xform`
+    void box(const Mat4& xf, float x0, float y0, float z0, float x1, float y1, float z1, Color c) {
+        float p[8][3];
+        const float xs[2] = { x0, x1 }, ys[2] = { y0, y1 }, zs[2] = { z0, z1 };
+        for (int i = 0; i < 8; i++) {
+            float lx = xs[i & 1], ly = ys[(i >> 1) & 1], lz = zs[(i >> 2) & 1];
+            p[i][0] = xf.m[0] * lx + xf.m[4] * ly + xf.m[8] * lz + xf.m[12];
+            p[i][1] = xf.m[1] * lx + xf.m[5] * ly + xf.m[9] * lz + xf.m[13];
+            p[i][2] = xf.m[2] * lx + xf.m[6] * ly + xf.m[10] * lz + xf.m[14];
+        }
+        // index bits: bit0=x, bit1=y, bit2=z
+        quad3(p[0], p[1], p[3], p[2], c); // z0 face
+        quad3(p[4], p[6], p[7], p[5], c); // z1 face
+        quad3(p[0], p[4], p[5], p[1], c); // y0 face
+        quad3(p[2], p[3], p[7], p[6], c); // y1 face
+        quad3(p[0], p[2], p[6], p[4], c); // x0 face
+        quad3(p[1], p[5], p[7], p[3], c); // x1 face
+    }
+};
+
+// ---------------------------------------------------------------------------
+// Screen-space 2D batch for HUD/text (pixel coordinates, y down)
+// ---------------------------------------------------------------------------
+struct Batch {
+    std::vector<float> v; // x, y, r, g, b, a
+    void clear() { v.clear(); }
+    void reserve(size_t verts) { v.reserve(verts * 6); }
+    bool empty() const { return v.empty(); }
+    inline void vert(float x, float y, Color c) {
+        v.push_back(x); v.push_back(y);
+        v.push_back(c.r); v.push_back(c.g); v.push_back(c.b); v.push_back(c.a);
+    }
+    inline void tri(float x0, float y0, float x1, float y1, float x2, float y2, Color c) {
+        vert(x0, y0, c); vert(x1, y1, c); vert(x2, y2, c);
+    }
+    inline void quad(float x0, float y0, float x1, float y1, float x2, float y2, float x3, float y3, Color c) {
+        tri(x0, y0, x1, y1, x2, y2, c);
+        tri(x0, y0, x2, y2, x3, y3, c);
+    }
+    inline void rect(float x, float y, float w, float h, Color c) {
+        quad(x, y, x + w, y, x + w, y + h, x, y + h, c);
+    }
+    inline void rectGradV(float x, float y, float w, float h, Color top, Color bot) {
+        vert(x, y, top); vert(x + w, y, top); vert(x + w, y + h, bot);
+        vert(x, y, top); vert(x + w, y + h, bot); vert(x, y + h, bot);
+    }
+    inline void circle(float cx, float cy, float r, Color c, int seg = 18) {
+        if (r <= 0.01f) return;
+        float step = 2.f * PI_F / seg;
+        for (int i = 0; i < seg; i++) {
+            float a0 = step * i, a1 = step * (i + 1);
+            tri(cx, cy, cx + cosf(a0) * r, cy + sinf(a0) * r, cx + cosf(a1) * r, cy + sinf(a1) * r, c);
+        }
+    }
+    inline void line(float x0, float y0, float x1, float y1, float thick, Color c) {
+        float dx = x1 - x0, dy = y1 - y0;
+        float len = sqrtf(dx * dx + dy * dy);
+        if (len < 0.001f) return;
+        float nx = -dy / len * thick * 0.5f, ny = dx / len * thick * 0.5f;
+        quad(x0 + nx, y0 + ny, x1 + nx, y1 + ny, x1 - nx, y1 - ny, x0 - nx, y0 - ny, c);
+    }
+};
+
+// ---------------------------------------------------------------------------
+// Renderer: owns shaders for the 3D lit pass, the 2D pass and the sky pass.
+// ---------------------------------------------------------------------------
+class Renderer {
+public:
+    int W = 0, H = 0;
+    bool ready = false;
+
+    // 3D
+    GLuint meshProg = 0, meshVbo = 0;
+    GLint mPos = -1, mNor = -1, mCol = -1, mMVP = -1, mModel = -1, mCam = -1, mFog = -1, mSun = -1;
+    // 2D
+    GLuint flatProg = 0, flatVbo = 0;
+    GLint fPos = -1, fCol = -1, fRes = -1;
+    // sky
+    GLuint skyProg = 0, skyVbo = 0;
+    GLint sPos = -1, sInvVP = -1, sSunDir = -1, sTime = -1, sCam = -1;
+
+    MeshBatch mesh;
+    Batch ui;
+
+    Mat4 viewProj;
+    float camPos[3] = { 0, 1, 0 };
+    float camRight[3] = { 1, 0, 0 }, camUp[3] = { 0, 1, 0 }, camFwd[3] = { 0, 0, 1 };
+    float camTanY = 0.6f, camAspect = 1.7f;
+    float sunDir[3] = { 0.3f, 0.5f, 0.8f };
+    Color sunColor = col(0xFFF2D8);
+    Color fogColor = col(0xB7C4D6);
+    Color skyZenith = col(0x1F4C9E), skyMid = col(0x5C8FD6), skyHorizon = col(0xDBD2C0);
+    float fogStart = 90.f, fogEnd = 320.f;
+    float skyTime = 0.f;
+
+    static GLuint compile(GLenum type, const char* src) {
+        GLuint s = glCreateShader(type);
+        glShaderSource(s, 1, &src, nullptr);
+        glCompileShader(s);
+        return s;
+    }
+    static GLuint link(const char* vs, const char* fs, const char* const* attribs, int nAttribs) {
+        GLuint v = compile(GL_VERTEX_SHADER, vs), f = compile(GL_FRAGMENT_SHADER, fs);
+        GLuint p = glCreateProgram();
+        glAttachShader(p, v); glAttachShader(p, f);
+        for (int i = 0; i < nAttribs; i++) glBindAttribLocation(p, i, attribs[i]);
+        glLinkProgram(p);
+        glDeleteShader(v); glDeleteShader(f);
+        return p;
+    }
+
+    void init() {
+        // ---- 3D lit pass ----
+        static const char* MVS =
+            "attribute vec3 aPos; attribute vec3 aNor; attribute vec4 aCol;\n"
+            "uniform mat4 uMVP; uniform mat4 uModel; uniform vec3 uCam; uniform vec2 uFog;\n"
+            "varying vec3 vCol; varying float vFog; varying float vShade;\n"
+            "void main(){\n"
+            "  vec4 wp = uModel * vec4(aPos, 1.0);\n"
+            "  gl_Position = uMVP * wp;\n"
+            "  vec3 N = normalize((uModel * vec4(aNor, 0.0)).xyz);\n"
+            "  float d = max(dot(N, normalize(vec3(0.42, 0.78, 0.46))), 0.0);\n"
+            "  float sky = 0.5 + 0.5 * N.y;\n"
+            "  vShade = 0.55 + 0.45 * d + 0.12 * sky;\n"
+            "  vCol = aCol.rgb;\n"
+            "  float dist = length(wp.xyz - uCam);\n"
+            "  vFog = clamp((dist - uFog.x) / max(1.0, uFog.y - uFog.x), 0.0, 1.0);\n"
+            "}\n";
+        static const char* MFS =
+            "precision mediump float; varying vec3 vCol; varying float vFog; varying float vShade;\n"
+            "uniform vec3 uFogColor;\n"
+            "void main(){ vec3 c = vCol * vShade; c = mix(c, uFogColor, vFog * vFog); gl_FragColor = vec4(c, 1.0); }\n";
+        const char* mAttribs[] = { "aPos", "aNor", "aCol" };
+        meshProg = link(MVS, MFS, mAttribs, 3);
+        mPos = glGetAttribLocation(meshProg, "aPos");
+        mNor = glGetAttribLocation(meshProg, "aNor");
+        mCol = glGetAttribLocation(meshProg, "aCol");
+        mMVP = glGetUniformLocation(meshProg, "uMVP");
+        mModel = glGetUniformLocation(meshProg, "uModel");
+        mCam = glGetUniformLocation(meshProg, "uCam");
+        mFog = glGetUniformLocation(meshProg, "uFog");
+        mSun = glGetUniformLocation(meshProg, "uFogColor");
+        glGenBuffers(1, &meshVbo);
+        mesh.reserve(40000);
+
+        // ---- 2D flat pass ----
+        static const char* FVS =
+            "attribute vec2 aPos; attribute vec4 aCol; varying vec4 vCol; uniform vec2 uRes;\n"
+            "void main(){ vCol = aCol; vec2 p = aPos / uRes; gl_Position = vec4(p.x * 2.0 - 1.0, 1.0 - p.y * 2.0, 0.0, 1.0); }\n";
+        static const char* FFS =
+            "precision mediump float; varying vec4 vCol;\n"
+            "void main(){ gl_FragColor = vCol; }\n";
+        const char* fAttribs[] = { "aPos", "aCol" };
+        flatProg = link(FVS, FFS, fAttribs, 2);
+        fPos = glGetAttribLocation(flatProg, "aPos");
+        fCol = glGetAttribLocation(flatProg, "aCol");
+        fRes = glGetUniformLocation(flatProg, "uRes");
+        glGenBuffers(1, &flatVbo);
+        ui.reserve(8000);
+
+        // ---- procedural sky dome (fullscreen triangle; ray built from camera basis) ----
+        static const char* SVS =
+            "attribute vec2 aPos; varying vec2 vNdc; void main(){ vNdc = aPos; gl_Position = vec4(aPos, 0.0, 1.0); }\n";
+        static const char* SFS =
+            "precision mediump float; varying vec2 vNdc;\n"
+            "uniform vec3 uRight; uniform vec3 uUp; uniform vec3 uFwd; uniform float uTanY; uniform float uAspect;\n"
+            "uniform vec3 uSunDir; uniform float uTime; uniform vec3 uZenith; uniform vec3 uHorizon; uniform vec3 uMid;\n"
+            "float hash(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }\n"
+            "float noise(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.0-2.0*f);\n"
+            "  float a = hash(i), b = hash(i+vec2(1.0,0.0)), c = hash(i+vec2(0.0,1.0)), d = hash(i+vec2(1.0,1.0));\n"
+            "  return mix(mix(a,b,f.x), mix(c,d,f.x), f.y); }\n"
+            "float fbm(vec2 p){ float v = 0.0, a = 0.5; for (int i = 0; i < 5; i++){ v += a * noise(p); p = p * 2.03 + 7.1; a *= 0.5; } return v; }\n"
+            "void main(){\n"
+            "  vec3 dir = normalize(uFwd + uRight * (vNdc.x * uAspect * uTanY) + uUp * (vNdc.y * uTanY));\n"
+            "  float h = clamp(dir.y, -0.2, 1.0);\n"
+            "  vec3 sky = mix(uHorizon, uMid, smoothstep(0.0, 0.22, h));\n"
+            "  sky = mix(sky, uZenith, smoothstep(0.18, 0.75, h));\n"
+            "  float sd = max(dot(dir, normalize(uSunDir)), 0.0);\n"
+            "  sky += vec3(1.0, 0.86, 0.62) * pow(sd, 8.0) * 0.35;\n"
+            "  sky += vec3(1.0, 0.95, 0.82) * pow(sd, 200.0) * 0.9;\n"
+            "  if (dir.y > 0.02) {\n"
+            "    vec2 uv = dir.xz / (dir.y + 0.12) * 0.55 + vec2(uTime * 0.004, 0.0);\n"
+            "    float c = fbm(uv * 1.4);\n"
+            "    c = smoothstep(0.52, 0.78, c);\n"
+            "    float fade = smoothstep(0.02, 0.22, dir.y);\n"
+            "    vec3 cloudCol = mix(vec3(0.72,0.74,0.80), vec3(1.0,0.95,0.86), pow(sd, 3.0));\n"
+            "    sky = mix(sky, cloudCol, c * fade * 0.85);\n"
+            "  }\n"
+            "  if (dir.y < 0.0) sky = mix(sky, vec3(0.42, 0.44, 0.46), smoothstep(0.0, -0.06, dir.y));\n"
+            "  gl_FragColor = vec4(sky, 1.0);\n"
+            "}\n";
+        const char* sAttribs[] = { "aPos" };
+        skyProg = link(SVS, SFS, sAttribs, 1);
+        sPos = glGetAttribLocation(skyProg, "aPos");
+        sInvVP = glGetUniformLocation(skyProg, "uRight");
+        sCam = glGetUniformLocation(skyProg, "uUp");
+        sSunDir = glGetUniformLocation(skyProg, "uSunDir");
+        sTime = glGetUniformLocation(skyProg, "uTime");
+        glGenBuffers(1, &skyVbo);
+        static const float TRI[] = { -1.f, -1.f, 3.f, -1.f, -1.f, 3.f };
+        glBindBuffer(GL_ARRAY_BUFFER, skyVbo);
+        glBufferData(GL_ARRAY_BUFFER, sizeof(TRI), TRI, GL_STATIC_DRAW);
+        glBindBuffer(GL_ARRAY_BUFFER, 0);
+
+        glDisable(GL_DEPTH_TEST);
+        glDisable(GL_CULL_FACE);
+        glEnable(GL_BLEND);
+        ready = true;
+    }
+
+    void resize(int w, int h) { W = w; H = h; }
+
+    void setCamera(const Mat4& vp, const float* cam, const float* right, const float* up, const float* fwd, float tanY, float aspect) {
+        viewProj = vp;
+        for (int i = 0; i < 3; i++) { camPos[i] = cam[i]; camRight[i] = right[i]; camUp[i] = up[i]; camFwd[i] = fwd[i]; }
+        camTanY = tanY; camAspect = aspect;
+    }
+
+    void begin() { mesh.clear(); ui.clear(); }
+
+    // Upload the whole mesh batch once per frame (call before drawMeshRange).
+    void uploadMesh() {
+        if (!ready || mesh.empty()) return;
+        glBindBuffer(GL_ARRAY_BUFFER, meshVbo);
+        glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(mesh.v.size() * sizeof(float)), mesh.v.data(), GL_DYNAMIC_DRAW);
+    }
+
+    // Clear colour + depth, then draw the sky dome and the uploaded mesh batch.
+    void drawWorld(size_t staticVerts, const Mat4& model) {
+        if (!ready || W <= 0 || H <= 0) return;
+        glViewport(0, 0, W, H);
+        glClearColor(fogColor.r, fogColor.g, fogColor.b, 1.f);
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        drawSky();
+        if (mesh.empty()) return;
+        glEnable(GL_DEPTH_TEST);
+        glDepthMask(GL_TRUE);
+        glDisable(GL_BLEND);
+        glUseProgram(meshProg);
+        glUniformMatrix4fv(mMVP, 1, GL_FALSE, viewProj.m);
+        glUniformMatrix4fv(mModel, 1, GL_FALSE, model.m);
+        glUniform3f(mCam, camPos[0], camPos[1], camPos[2]);
+        glUniform2f(mFog, fogStart, fogEnd);
+        glUniform3f(mSun, fogColor.r, fogColor.g, fogColor.b);
+        glBindBuffer(GL_ARRAY_BUFFER, meshVbo);
+        const int stride = 10 * sizeof(float);
+        glEnableVertexAttribArray(0);
+        glEnableVertexAttribArray(1);
+        glEnableVertexAttribArray(2);
+        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, stride, (const void*)0);
+        glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, stride, (const void*)(3 * sizeof(float)));
+        glVertexAttribPointer(2, 4, GL_FLOAT, GL_FALSE, stride, (const void*)(6 * sizeof(float)));
+        glDrawArrays(GL_TRIANGLES, 0, GLsizei(mesh.v.size() / 10));
+        glDisableVertexAttribArray(0);
+        glDisableVertexAttribArray(1);
+        glDisableVertexAttribArray(2);
+        (void)staticVerts;
+    }
+
+    void drawSky() {
+        glDisable(GL_DEPTH_TEST);
+        glDepthMask(GL_FALSE);
+        glDisable(GL_BLEND);
+        glUseProgram(skyProg);
+        glUniform3f(sInvVP, camRight[0], camRight[1], camRight[2]);
+        glUniform3f(sCam, camUp[0], camUp[1], camUp[2]);
+        glUniform3f(glGetUniformLocation(skyProg, "uFwd"), camFwd[0], camFwd[1], camFwd[2]);
+        glUniform1f(glGetUniformLocation(skyProg, "uTanY"), camTanY);
+        glUniform1f(glGetUniformLocation(skyProg, "uAspect"), camAspect);
+        glUniform3f(sSunDir, sunDir[0], sunDir[1], sunDir[2]);
+        glUniform1f(sTime, skyTime);
+        glUniform3f(glGetUniformLocation(skyProg, "uZenith"), skyZenith.r, skyZenith.g, skyZenith.b);
+        glUniform3f(glGetUniformLocation(skyProg, "uMid"), skyMid.r, skyMid.g, skyMid.b);
+        glUniform3f(glGetUniformLocation(skyProg, "uHorizon"), skyHorizon.r, skyHorizon.g, skyHorizon.b);
+        glBindBuffer(GL_ARRAY_BUFFER, skyVbo);
+        glEnableVertexAttribArray(sPos);
+        glVertexAttribPointer(sPos, 2, GL_FLOAT, GL_FALSE, 0, (const void*)0);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+        glDisableVertexAttribArray(sPos);
+        glDepthMask(GL_TRUE);
+        glEnable(GL_DEPTH_TEST);
+    }
+
+    void drawUi() {
+        if (!ready || ui.empty()) return;
+        glDisable(GL_DEPTH_TEST);
+        glDepthMask(GL_FALSE);
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        glUseProgram(flatProg);
+        glUniform2f(fRes, float(W), float(H));
+        glBindBuffer(GL_ARRAY_BUFFER, flatVbo);
+        glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(ui.v.size() * sizeof(float)), ui.v.data(), GL_DYNAMIC_DRAW);
+        glEnableVertexAttribArray(fPos);
+        glEnableVertexAttribArray(fCol);
+        glVertexAttribPointer(fPos, 2, GL_FLOAT, GL_FALSE, 24, (const void*)0);
+        glVertexAttribPointer(fCol, 4, GL_FLOAT, GL_FALSE, 24, (const void*)(2 * sizeof(float)));
+        glDrawArrays(GL_TRIANGLES, 0, GLsizei(ui.v.size() / 6));
+        glDisableVertexAttribArray(fPos);
+        glDisableVertexAttribArray(fCol);
+        glDepthMask(GL_TRUE);
+    }
+};

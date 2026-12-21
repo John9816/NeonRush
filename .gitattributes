@@ -1,0 +1,6 @@
+* text=auto
+*.bat text eol=crlf
+*.glb binary
+*.jar binary
+# Preserve vendored upstream bytes and checksums.
+app/src/main/cpp/third_party/*.h -text -whitespace
