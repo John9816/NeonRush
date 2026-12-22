@@ -43,6 +43,7 @@ import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
+import android.widget.SeekBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -67,14 +68,16 @@ public class MainActivity extends Activity {
     public static native void nativeInit(AssetManager assets);
     public static native void nativeResize(int w, int h);
     public static native void nativeFrame(float dt);
-    /** mode: 0 TIME TRIAL, 1 GRAND PRIX, 2 ELIMINATION. track: 0 SUNSET VALLEY, 1 MOUNTAIN PASS. */
+    /** mode: 0 TIME TRIAL, 1 GRAND PRIX, 2 ELIMINATION. track: 0 SUNSET VALLEY, 1 MOUNTAIN PASS, 2 NEON ARENA. */
     public static native void nativeStart(int mode, int track);
     public static native void nativePause();
     public static native void nativeResume();
     public static native void nativeToMenu();
     /** Steering: left=-1/right=+1; throttle=0..1; brake takes priority. */
-    public static native void nativeSetControls(float steer, float throttle, boolean brake, boolean boost);
+    public static native void nativeSetControls(float steer, float throttle, boolean brake, boolean boost, boolean drift);
     static native float[] nativeControlTelemetry(); // atomic input + observed steering, for device regression tests
+    public static native float nativeDriftIntensity();
+    public static native int nativeBoostState();
     /** 0 MENU, 1 PLAYING, 2 PAUSED, 3 RESULT. */
     public static native int nativeState();
     public static native float nativeSpeedKmh();
@@ -115,8 +118,13 @@ public class MainActivity extends Activity {
     public static native void nativeEnterWorkshop();
     public static native void nativeExitWorkshop();
     public static native void nativeWorkshopDrag(float dxRad, float dyRad);
+    public static native void nativeWorkshopZoom(float deltaDist);
+    public static native void nativeWorkshopInteract(
+            boolean doorsOpen, boolean hoodOpen, boolean trunkOpen, boolean lightsOn);
     public static native void nativeWorkshopFocus(int tabIndex);
     public static native void nativeWorkshopShowExhaust(boolean show);
+    public static native void nativeSetQuality(int tier);
+    public static native float nativeFps();
     public static native void nativeSetWorkshopConfig(
             int bodyModel, int paintRgb, int wrapStyle, int spoilerStyle,
             int wheelStyle, int wheelColor, int underglowColor, int exhaustColor);
@@ -140,6 +148,9 @@ public class MainActivity extends Activity {
     private static final int EVENT_FINISH = 8;
     private static final int EVENT_TICK = 16;
     private static final int EVENT_OFF_TRACK = 32;
+    private static final int EVENT_MINI_BOOST = 64;
+    private static final int EVENT_PAD_BOOST = 128;
+    private static final int EVENT_GO = 256;
 
     private static final String PREFS_NAME = "apex";
     private static final String KEY_BEST = "bestLap";
@@ -148,23 +159,25 @@ public class MainActivity extends Activity {
     private static final String KEY_CAR = "car";
     private static final String KEY_TRACK = "track";
 
-    private static final long POLL_MS = 100L;
+    private static final long POLL_MS = 50L;
     private static final float MAX_FRAME_DT = 0.05f;
     private static final int MAX_CARS = 16;
     private static final int REQUEST_INSTALL_PERMISSION = 1001;
 
-    // palette
-    private static final int COLOR_CARBON = 0xFF080D15;
-    private static final int COLOR_PANEL = 0xEE101923;
-    private static final int COLOR_ROW_SELECTED = 0xFF152C40;
-    private static final int COLOR_BORDER = 0xFF344B60;
-    private static final int COLOR_WHITE = 0xFFF2F4F7;
-    private static final int COLOR_GREY = 0xFF9AA3AD;
-    private static final int COLOR_RED = 0xFF208EF5; // primary racing accent
-    private static final int COLOR_AMBER = 0xFFFFB000;
-    private static final int COLOR_GREEN = 0xFF22C55E;
-    private static final int COLOR_SCRIM = 0xCC0B0C0E;
-    private static final int COLOR_SCRIM_MENU = 0xDA080D15;
+    // unified vibrant neon-arcade palette
+    private static final int COLOR_CARBON = 0xFF0A1022;
+    private static final int COLOR_PANEL = 0xEE101C36;
+    private static final int COLOR_ROW_SELECTED = 0xFF1A375E;
+    private static final int COLOR_BORDER = 0xFF3A5C88;
+    private static final int COLOR_WHITE = 0xFFF5F8FF;
+    private static final int COLOR_GREY = 0xFFA4B4CC;
+    private static final int COLOR_RED = 0xFF1A96FF;     // primary electric blue-cyan accent
+    private static final int COLOR_CYAN = 0xFF00EAFF;    // neon highlight
+    private static final int COLOR_MAGENTA = 0xFFFF38C4; // secondary neon highlight
+    private static final int COLOR_AMBER = 0xFFFFC82E;
+    private static final int COLOR_GREEN = 0xFF28FF8A;
+    private static final int COLOR_SCRIM = 0xCC070C18;
+    private static final int COLOR_SCRIM_MENU = 0xD80A1022;
 
     private static final String KEY_AUTO_THROTTLE = "autoThrottle";
 
@@ -174,11 +187,18 @@ public class MainActivity extends Activity {
             "6 辆车 · 3 圈 · 争夺冠军",
             "每 15 秒淘汰最后一名"
     };
-    private static final String[] TRACK_TITLES = {"落日山谷", "盘山公路"};
+    private static final String[] TRACK_TITLES = {"落日山谷", "盘山公路", "霓虹竞技场"};
     private static final String ASSET_MENU_BG = "images/menu-bg.jpg";
     private static final String[] TRACK_CARD_ASSETS = {
             "images/track-sunset.jpg",
-            "images/track-mountain.jpg"
+            "images/track-mountain.jpg",
+            "images/track-circuit.jpg"
+    };
+    private static final String[] LOADING_TIPS = {
+            "提示：入弯按住「漂移」+ 转向快速集气，松开触发漂移小喷！",
+            "提示：氮气满槽一键点击即可触发锁存「超级大喷」！",
+            "提示：汽车工坊已收录小米 SU7、领克 08 与法拉利 458，支持开关车门/引擎盖！",
+            "提示：新赛道「霓虹竞技场」含 6 处加速带，压过可获瞬时冲刺！"
     };
 
     // Drive types (mirror nativeCarDrive()).
@@ -208,7 +228,29 @@ public class MainActivity extends Activity {
     private WorkshopOverlay workshopOverlay;
     private FrameLayout pauseOverlay;
     private FrameLayout resultOverlay;
+    private FrameLayout settingsOverlay;
+    private FrameLayout tutorialOverlay;
+    private FrameLayout loadingOverlay;
+    private LinearLayout lowFpsBanner;
     private FrameLayout updateOverlay;
+
+    private ProgressBarView loadingBar;
+    private TextView loadingTipView;
+    private TextView loadingTitleView;
+    private TextView resultStars;
+
+    // Settings UI widgets
+    private final Button[] qualityButtons = new Button[3];
+    private TextView qualityDescView;
+    private Button settingsSfxToggle;
+    private SeekBar settingsSfxSeek;
+    private TextView settingsSfxVal;
+    private Button settingsBgmToggle;
+    private SeekBar settingsBgmSeek;
+    private TextView settingsBgmVal;
+    private final Button[] ctrlSizeButtons = new Button[3];
+    private Button settingsHandToggle;
+    private Button settingsFpsToggle;
 
     private ImageView menuBgView;
     private Bitmap menuBgBitmap;
@@ -217,8 +259,8 @@ public class MainActivity extends Activity {
     private Button carPrevButton;
     private Button carNextButton;
     private final RowView[] modeRows = new RowView[3];
-    private final TrackCardView[] trackCards = new TrackCardView[2];
-    private final Bitmap[] trackCardBitmaps = new Bitmap[2];
+    private final TrackCardView[] trackCards = new TrackCardView[TRACK_TITLES.length];
+    private final Bitmap[] trackCardBitmaps = new Bitmap[TRACK_TITLES.length];
     private TextView menuBestView;
     private TextView menuVersionView;
     private Button soundButton;
@@ -254,6 +296,7 @@ public class MainActivity extends Activity {
 
     // ------------------------------------------------------------ state
     private SharedPreferences prefs;
+    private GameSettings gameSettings;
     private int bestLap;              // stored best lap in ms (0 = none yet)
     private boolean soundEnabled;
     private int selectedMode = MODE_GRAND_PRIX;
@@ -270,6 +313,12 @@ public class MainActivity extends Activity {
     private int carInfoDrive = -1;      // last drive type pushed to HUD / audio (-1 = none)
     private int gameState = STATE_MENU;
     private AudioEngine audio;
+    private boolean initialLoadDismissed;
+    private int loadingProgress = 18;
+    private int lowFpsStreak;
+    private boolean lowFpsWarned;
+    private boolean tutorialPendingStart;
+    private Runnable pendingHideLoading;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private volatile long frameTimeNanos;
@@ -279,12 +328,12 @@ public class MainActivity extends Activity {
     private float[] carBuf = new float[0];
 
     // ------------------------------------------------------------ input state
-    private boolean keyLeft, keyRight, keyGas, keyBoost, keyBrake;
+    private boolean keyLeft, keyRight, keyGas, keyBoost, keyBrake, keyDrift;
     private boolean clearingControls;
 
     // Last values pushed to native (NaN forces a send after any state change).
     private float sentSteer = Float.NaN, sentThrottle = Float.NaN;
-    private boolean sentBrake, sentBoost;
+    private boolean sentBrake, sentBoost, sentDrift;
 
     // ------------------------------------------------------------ lifecycle
     @Override
@@ -297,8 +346,9 @@ public class MainActivity extends Activity {
         }
 
         prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        gameSettings = GameSettings.load(prefs);
         bestLap = prefs.getInt(KEY_BEST, 0);
-        soundEnabled = prefs.getBoolean(KEY_SOUND, true);
+        soundEnabled = gameSettings.sfxEnabled;
         selectedMode = clamp(prefs.getInt(KEY_MODE, MODE_GRAND_PRIX), 0, MODE_TITLES.length - 1);
         selectedTrack = clamp(prefs.getInt(KEY_TRACK, 0), 0, TRACK_TITLES.length - 1);
         selectedCar = clamp(prefs.getInt(KEY_CAR, 0), 0, CAR_MODEL_COUNT - 1);
@@ -314,14 +364,16 @@ public class MainActivity extends Activity {
         selectTrack(selectedTrack);
         updateMenuBest();
         applyStateUi(STATE_MENU);
+        showLoadingOverlay("正在加载极夜引擎与车模…", 22);
 
         audio = new AudioEngine();
         audio.setDriveType(carDisplayDrive);   // apply the persisted car's voice
-        if (soundEnabled) audio.start();
+        applySettingsEverywhere(false);
 
         // Push the stored best into native for the in-world display; repeated
         // after nativeInit() in case the native side resets its state there.
         nativeSetBest(bestLap);
+        nativeSetQuality(gameSettings.qualityTier);
 
         handler.postDelayed(pollRunnable, POLL_MS);
 
@@ -340,7 +392,8 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         frameTimeNanos = 0L;          // restart the dt clock
-        glView.onResume();
+        if (glView != null) glView.onResume();
+        if (audio != null) audio.setLifecyclePaused(false);
         setImmersive();
         if (awaitingInstallPermission) {
             handleReturnFromInstallPermission();
@@ -358,18 +411,26 @@ public class MainActivity extends Activity {
     @Override
     protected void onPause() {
         super.onPause();
-        // Pause the simulation before the GL thread stops so the state sticks.
+        // Pause simulation & audio cleanly on background / incoming call / lock screen without losing progress.
         if (gameState == STATE_PLAYING) {
-            nativePause();
-            refreshState();
+            try {
+                nativePause();
+                refreshState();
+            } catch (Throwable ignored) {
+            }
         }
-        glView.onPause();
+        if (audio != null) audio.setLifecyclePaused(true);
+        if (glView != null) glView.onPause();
         clearControls();
     }
 
     @Override
     protected void onDestroy() {
         handler.removeCallbacks(pollRunnable);
+        if (pendingHideLoading != null) {
+            handler.removeCallbacks(pendingHideLoading);
+            pendingHideLoading = null;
+        }
         if (updateManager != null) {
             updateManager.destroy();
         }
@@ -416,31 +477,42 @@ public class MainActivity extends Activity {
     private final GLSurfaceView.Renderer renderer = new GLSurfaceView.Renderer() {
         @Override
         public void onSurfaceCreated(GL10 gl, EGLConfig config) {
-            nativeInit(getAssets());
-            nativeSetBest(bestLap);   // in case nativeInit() reset the stored best
-            // nativeInit() resets the native side; re-apply the persisted car & workshop config.
-            nativeCarApplied = false;
-            nativeWorkshopApplied = false;
-            pushedPlateText = null;
-            applyCarToNative();
-            applyWorkshopToNative(true);
+            try {
+                nativeInit(getAssets());
+                nativeSetBest(bestLap);   // in case nativeInit() reset the stored best
+                if (gameSettings != null) nativeSetQuality(gameSettings.qualityTier);
+                // nativeInit() resets the native side; re-apply the persisted car & workshop config.
+                nativeCarApplied = false;
+                nativeWorkshopApplied = false;
+                pushedPlateText = null;
+                applyCarToNative();
+                applyWorkshopToNative(true);
+            } catch (Throwable ignored) {
+                // Defensive guard: never crash or white-screen on GL context loss/driver quirk.
+            }
         }
 
         @Override
         public void onSurfaceChanged(GL10 gl, int width, int height) {
-            nativeResize(width, height);
+            try {
+                if (width > 0 && height > 0) nativeResize(width, height);
+            } catch (Throwable ignored) {
+            }
         }
 
         @Override
         public void onDrawFrame(GL10 gl) {
-            final long now = System.nanoTime();
-            float dt = frameTimeNanos == 0L ? 0.016f : (now - frameTimeNanos) * 1e-9f;
-            frameTimeNanos = now;
-            if (dt < 0f) dt = 0f;
-            if (dt > MAX_FRAME_DT) dt = MAX_FRAME_DT;
+            try {
+                final long now = System.nanoTime();
+                float dt = frameTimeNanos == 0L ? 0.016f : (now - frameTimeNanos) * 1e-9f;
+                frameTimeNanos = now;
+                if (dt < 0f) dt = 0f;
+                if (dt > MAX_FRAME_DT) dt = MAX_FRAME_DT;
 
-            nativeFrame(dt);
-            if (hudView != null) hudView.postInvalidateOnAnimation();
+                nativeFrame(dt);
+                if (hudView != null) hudView.postInvalidateOnAnimation();
+            } catch (Throwable ignored) {
+            }
         }
     };
 
@@ -454,42 +526,85 @@ public class MainActivity extends Activity {
     };
 
     private void pollOnce() {
-        final int state = nativeState();
-        if (state != gameState) setGameState(state);
+        try {
+            if (!initialLoadDismissed) {
+                if (nativeReady()) {
+                    initialLoadDismissed = true;
+                    loadingProgress = 100;
+                    if (loadingBar != null) loadingBar.setProgress(100);
+                    hideLoadingOverlayDelayed(180L);
+                } else {
+                    loadingProgress = Math.min(92, loadingProgress + 4);
+                    if (loadingBar != null) loadingBar.setProgress(loadingProgress);
+                }
+            }
 
-        // Native init happens on the GL thread; apply the persisted car as soon
-        // as the engine reports ready (also covers onCreate before the surface).
-        if (!nativeCarApplied && nativeReady()) applyCarToNative();
-        if (!nativeWorkshopApplied && nativeReady()) applyWorkshopToNative(true);
-        pushCarInfo();
+            final int state = nativeState();
+            if (state != gameState) setGameState(state);
 
-        final float kmh = nativeSpeedKmh();
-        final int gear = nativeGear();
-        final float rpm = nativeRpm();
-        final float boost = nativeBoost();
-        final float countdown = nativeCountdown();
+            if (!nativeCarApplied && nativeReady()) applyCarToNative();
+            if (!nativeWorkshopApplied && nativeReady()) applyWorkshopToNative(true);
+            pushCarInfo();
 
-        hudView.setRaceData(nativeMode(), nativePosition(), nativeTotalCars(),
-                nativeLap(), nativeTotalLaps(), nativeLapTimeMs(), nativeBestLapMs(),
-                nativeLastLapMs(), nativeRaceTimeMs(), bestLap, kmh, gear, rpm, boost,
-                countdown);
-        raceControls.setCharge(boost);
-        if (gameState == STATE_PLAYING) pushMinimap();
+            final float kmh = nativeSpeedKmh();
+            final int gear = nativeGear();
+            final float rpm = nativeRpm();
+            final float boost = nativeBoost();
+            final float countdown = nativeCountdown();
+            final float driftIntensity = nativeDriftIntensity();
+            final int boostState = nativeBoostState();
+            final float fps = nativeFps();
 
-        final int events = nativeConsumeEvents();
-        if (events != 0) {
-            if ((events & EVENT_CRASH) != 0) hudView.flashCrash();
-            if ((events & EVENT_LAP) != 0) hudView.flashLap();
-            if ((events & EVENT_OFF_TRACK) != 0) hudView.flashOffTrack();
-            audio.trigger(events);
+            hudView.setFps(fps);
+            hudView.setRaceData(nativeMode(), nativePosition(), nativeTotalCars(),
+                    nativeLap(), nativeTotalLaps(), nativeLapTimeMs(), nativeBestLapMs(),
+                    nativeLastLapMs(), nativeRaceTimeMs(), bestLap, kmh, gear, rpm, boost,
+                    countdown, driftIntensity, boostState);
+            raceControls.setCharge(boost);
+            if (gameState == STATE_PLAYING) {
+                pushMinimap();
+                if (!lowFpsWarned && gameSettings != null
+                        && gameSettings.qualityTier > GameSettings.QUALITY_LOW
+                        && countdown <= 0f && fps > 1f && fps < 24f) {
+                    lowFpsStreak++;
+                    if (lowFpsStreak >= 80) {
+                        lowFpsWarned = true;
+                        showLowFpsBanner();
+                    }
+                } else {
+                    lowFpsStreak = 0;
+                }
+            } else {
+                lowFpsStreak = 0;
+            }
+
+            final int events = nativeConsumeEvents();
+            if (events != 0) {
+                if ((events & EVENT_CRASH) != 0) hudView.flashCrash();
+                if ((events & EVENT_LAP) != 0) hudView.flashLap();
+                if ((events & EVENT_OFF_TRACK) != 0) hudView.flashOffTrack();
+                if ((events & EVENT_BOOST) != 0) {
+                    final boolean big = (boostState & HudView.BOOST_BIG_NITRO) != 0;
+                    hudView.showBoostCallout(big ? "超级大喷！" : "氮气喷射！", big ? 0xFF00F5FF : 0xFF66EEFF);
+                } else if ((events & EVENT_PAD_BOOST) != 0) {
+                    hudView.showBoostCallout("加速带冲刺！", 0xFF28FF9C);
+                } else if ((events & EVENT_MINI_BOOST) != 0) {
+                    hudView.showBoostCallout("漂移小喷！", 0xFFFFD84D);
+                }
+                if (audio != null) audio.trigger(events);
+            }
+
+            if (audio != null) {
+                audio.setRpm(rpm);
+                audio.setSpeed(kmh);
+                audio.setDriftIntensity(driftIntensity);
+                audio.setCountdown(countdown);
+                audio.setState(state);
+            }
+
+            pushControlsIfChanged(false);
+        } catch (Throwable ignored) {
         }
-
-        audio.setRpm(rpm);
-        audio.setSpeed(kmh);
-        audio.setCountdown(countdown);
-        audio.setState(state);
-
-        pushControlsIfChanged(false);
     }
 
     /** Copies the minimap centreline and car dots into the HUD. */
@@ -542,14 +657,32 @@ public class MainActivity extends Activity {
     }
 
     private void applyStateUi(int state) {
-        menuOverlay.setVisibility(state == STATE_MENU ? View.VISIBLE : View.GONE);
+        setOverlayVisibleAnimated(menuOverlay, state == STATE_MENU);
         if (workshopOverlay != null) {
             workshopOverlay.setVisibility(state == STATE_WORKSHOP ? View.VISIBLE : View.GONE);
         }
-        pauseOverlay.setVisibility(state == STATE_PAUSED ? View.VISIBLE : View.GONE);
-        resultOverlay.setVisibility(state == STATE_RESULT ? View.VISIBLE : View.GONE);
+        setOverlayVisibleAnimated(pauseOverlay, state == STATE_PAUSED);
+        setOverlayVisibleAnimated(resultOverlay, state == STATE_RESULT);
         hudView.setVisibility(state == STATE_PLAYING ? View.VISIBLE : View.GONE);
         raceControls.setVisibility(state == STATE_PLAYING ? View.VISIBLE : View.GONE);
+        if (state != STATE_PLAYING && lowFpsBanner != null) {
+            lowFpsBanner.setVisibility(View.GONE);
+        }
+    }
+
+    private void setOverlayVisibleAnimated(View view, boolean visible) {
+        if (view == null) return;
+        if (visible) {
+            if (view.getVisibility() != View.VISIBLE) {
+                view.setAlpha(0f);
+                view.setVisibility(View.VISIBLE);
+                view.animate().alpha(1f).setDuration(190L).start();
+            }
+        } else if (view.getVisibility() == View.VISIBLE) {
+            view.animate().cancel();
+            view.setVisibility(View.GONE);
+            view.setAlpha(1f);
+        }
     }
 
     // ------------------------------------------------------------ race actions
@@ -562,8 +695,27 @@ public class MainActivity extends Activity {
                 .putInt(KEY_MODE, selectedMode)
                 .putInt(KEY_TRACK, selectedTrack)
                 .apply();
-        nativeStart(selectedMode, selectedTrack);
-        refreshState();
+        // First-time onboarding tutorial (shown once, skippable)
+        if (gameSettings != null && !gameSettings.tutorialSeen && tutorialOverlay != null) {
+            tutorialPendingStart = true;
+            setOverlayVisibleAnimated(tutorialOverlay, true);
+            return;
+        }
+        launchRaceWithLoading(selectedMode, selectedTrack);
+    }
+
+    private void launchRaceWithLoading(int mode, int track) {
+        showLoadingOverlay("正在准备赛道 · " + TRACK_TITLES[clamp(track, 0, TRACK_TITLES.length - 1)], 55);
+        handler.postDelayed(() -> {
+            if (!isActivityAlive()) return;
+            try {
+                nativeStart(mode, track);
+                refreshState();
+            } catch (Throwable ignored) {
+            }
+            if (loadingBar != null) loadingBar.setProgress(100);
+            hideLoadingOverlayDelayed(180L);
+        }, 90L);
     }
 
     /** Restart / retry the current mode on the selected circuit. */
@@ -572,8 +724,7 @@ public class MainActivity extends Activity {
             showUpdateAvailableDialog(latestAvailableManifest);
             return;
         }
-        nativeStart(nativeMode(), selectedTrack);
-        refreshState();
+        launchRaceWithLoading(nativeMode(), selectedTrack);
     }
 
     private void captureResult() {
@@ -593,9 +744,26 @@ public class MainActivity extends Activity {
         final boolean raceMode = mode != MODE_TIME_TRIAL;
         resultTitle.setText(raceMode ? "比赛完成" : "计时挑战完成");
         resultSubtitle.setVisibility(raceMode ? View.VISIBLE : View.GONE);
-        resultSubtitle.setText(position == 1 ? "冠军" : "已完赛");
+        resultSubtitle.setText(position == 1 ? "冠军荣耀" : (position <= 3 ? "登上领奖台" : "已完赛"));
         resultPos.setVisibility(raceMode ? View.VISIBLE : View.GONE);
         resultPos.setText("第 " + position + " 名");
+
+        // Star rating + staggered rank/star pop-in animation
+        final int stars = GameSettings.computeResultStars(mode, position, newBest, best);
+        if (resultStars != null) {
+            final String starStr = (stars >= 3) ? "★ ★ ★" : (stars == 2 ? "★ ★ ☆" : "★ ☆ ☆");
+            resultStars.setText(starStr);
+            resultStars.setTextColor(stars >= 3 ? 0xFFFFDF40 : (stars == 2 ? COLOR_CYAN : COLOR_GREY));
+            resultStars.setScaleX(0.45f);
+            resultStars.setScaleY(0.45f);
+            resultStars.setAlpha(0f);
+            resultStars.animate().scaleX(1f).scaleY(1f).alpha(1f).setStartDelay(140L).setDuration(320L).start();
+        }
+        if (raceMode) {
+            resultPos.setScaleX(0.55f);
+            resultPos.setScaleY(0.55f);
+            resultPos.animate().scaleX(1f).scaleY(1f).setDuration(280L).start();
+        }
 
         resultTotal.setText("总用时  " + HudView.formatTime(total));
         resultBest.setText("最佳圈速  " + HudView.formatTime(best));
@@ -772,9 +940,40 @@ public class MainActivity extends Activity {
 
     private void toggleSound() {
         soundEnabled = !soundEnabled;
-        prefs.edit().putBoolean(KEY_SOUND, soundEnabled).apply();
-        soundButton.setText(soundEnabled ? "声音：开启" : "声音：关闭");
-        audio.setEnabled(soundEnabled);
+        if (gameSettings != null) {
+            gameSettings.sfxEnabled = soundEnabled;
+            gameSettings.save(prefs);
+        } else {
+            prefs.edit().putBoolean(KEY_SOUND, soundEnabled).apply();
+        }
+        applySettingsEverywhere(false);
+    }
+
+    private void applySettingsEverywhere(boolean persist) {
+        if (gameSettings == null) return;
+        gameSettings.sanitize();
+        soundEnabled = gameSettings.sfxEnabled;
+        if (persist) {
+            gameSettings.save(prefs);
+        }
+        if (soundButton != null) soundButton.setText(soundEnabled ? "声音：开启" : "声音：关闭");
+        if (raceControls != null) {
+            raceControls.setSoundEnabled(soundEnabled);
+            raceControls.applyLayoutSettings(gameSettings.controlSize, gameSettings.leftHandMode);
+        }
+        if (hudView != null) {
+            hudView.setShowFps(gameSettings.showFps);
+            hudView.setControlSize(gameSettings.controlSize);
+        }
+        if (audio != null) {
+            audio.applySettings(gameSettings.sfxEnabled, gameSettings.sfxVolume,
+                    gameSettings.bgmEnabled, gameSettings.bgmVolume);
+        }
+        try {
+            nativeSetQuality(gameSettings.qualityTier);
+        } catch (Throwable ignored) {
+        }
+        refreshSettingsOverlayUi();
     }
 
     // ------------------------------------------------------------ UI construction
@@ -807,8 +1006,10 @@ public class MainActivity extends Activity {
             @Override public void onAutoThrottleChanged(boolean enabled) {
                 prefs.edit().putBoolean(KEY_AUTO_THROTTLE, enabled).apply();
             }
+            @Override public void onSoundToggleRequested() { toggleSound(); }
         });
         raceControls.setAutoThrottle(prefs.getBoolean(KEY_AUTO_THROTTLE, false));
+        raceControls.setSoundEnabled(soundEnabled);
         raceControls.setVisibility(View.GONE);
         rootLayout.addView(raceControls, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -822,6 +1023,16 @@ public class MainActivity extends Activity {
             @Override
             public void onOrbitDrag(float dxRad, float dyRad) {
                 nativeWorkshopDrag(dxRad, dyRad);
+            }
+
+            @Override
+            public void onZoom(float deltaDist) {
+                nativeWorkshopZoom(deltaDist);
+            }
+
+            @Override
+            public void onInteractChanged(boolean doorsOpen, boolean hoodOpen, boolean trunkOpen, boolean lightsOn) {
+                nativeWorkshopInteract(doorsOpen, hoodOpen, trunkOpen, lightsOn);
             }
 
             @Override
@@ -848,6 +1059,10 @@ public class MainActivity extends Activity {
         rootLayout.addView(workshopOverlay);
         rootLayout.addView(buildPauseOverlay());
         rootLayout.addView(buildResultOverlay());
+        rootLayout.addView(buildSettingsOverlay());
+        rootLayout.addView(buildTutorialOverlay());
+        rootLayout.addView(buildLowFpsBanner());
+        rootLayout.addView(buildLoadingOverlay());
         rootLayout.addView(buildUpdateOverlay());
 
         setContentView(rootLayout);
@@ -949,11 +1164,11 @@ public class MainActivity extends Activity {
         midLp.leftMargin = colGap;
         columns.addView(midCol, midLp);
 
-        // right: circuit cards + best lap
+        // right: 3 circuit cards + best lap
         final LinearLayout rightCol = new LinearLayout(this);
         rightCol.setOrientation(LinearLayout.VERTICAL);
         rightCol.addView(makeSectionLabel("选择赛道"), wrapLp(0));
-        final int cardHeightDp = clamp(Math.round(screenHDp * 0.205f), 70, 92);
+        final int cardHeightDp = clamp(Math.round(screenHDp * 0.145f), 48, 66);
         final int cardHeightPx = dpi(cardHeightDp);
         final int cardTargetW = Math.max(dpi(180), Math.round(landPxW * 0.30f));
         for (int i = 0; i < TRACK_TITLES.length; i++) {
@@ -961,20 +1176,20 @@ public class MainActivity extends Activity {
             trackCardBitmaps[i] = decodeSampledAssetBitmap(
                     TRACK_CARD_ASSETS[i],
                     Math.min(cardTargetW, 768),
-                    Math.min(Math.max(cardHeightPx, 128), 512));
+                    Math.min(Math.max(cardHeightPx, 112), 512));
             final TrackCardView card = new TrackCardView(this, TRACK_TITLES[i], trackCardBitmaps[i]);
             card.setContentDescription(TRACK_TITLES[i]);
             card.setOnClickListener(v -> selectTrack(index));
             trackCards[i] = card;
             final LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, cardHeightPx);
-            lp.topMargin = dpi(i == 0 ? 8 : (compact ? 7 : 8));
+            lp.topMargin = dpi(i == 0 ? 6 : 5);
             rightCol.addView(card, lp);
         }
-        menuBestView = makeText("最佳圈速  --:--.---", compact ? 12f : 14f, COLOR_AMBER, Typeface.DEFAULT_BOLD);
+        menuBestView = makeText("最佳圈速  --:--.---", compact ? 11.5f : 13.5f, COLOR_AMBER, Typeface.DEFAULT_BOLD);
         menuBestView.setSingleLine(true);
         menuBestView.setEllipsize(TextUtils.TruncateAt.END);
-        rightCol.addView(menuBestView, wrapLp(compact ? 10 : 14));
+        rightCol.addView(menuBestView, wrapLp(compact ? 6 : 8));
         final LinearLayout.LayoutParams rightLp =
                 new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.45f);
         rightLp.leftMargin = colGap;
@@ -1061,20 +1276,29 @@ public class MainActivity extends Activity {
         bottomBar.addView(workshopBtn, wsLp);
 
         soundButton = makeButton(soundEnabled ? "声音：开启" : "声音：关闭", false, v -> toggleSound());
-        soundButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, compact ? 13.5f : 15f);
+        soundButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, compact ? 12.5f : 14f);
         soundButton.setSingleLine(true);
         soundButton.setEllipsize(TextUtils.TruncateAt.END);
-        soundButton.setPadding(dpi(8), dpi(6), dpi(8), dpi(6));
-        final LinearLayout.LayoutParams soundLp = new LinearLayout.LayoutParams(0, bottomBtnH, 1.05f);
+        soundButton.setPadding(dpi(6), dpi(6), dpi(6), dpi(6));
+        final LinearLayout.LayoutParams soundLp = new LinearLayout.LayoutParams(0, bottomBtnH, 0.92f);
         soundLp.leftMargin = btnGap;
         bottomBar.addView(soundButton, soundLp);
 
+        final Button settingsBtn = makeButton("设置", false, v -> openSettingsOverlay());
+        settingsBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, compact ? 13f : 14.5f);
+        settingsBtn.setSingleLine(true);
+        settingsBtn.setEllipsize(TextUtils.TruncateAt.END);
+        settingsBtn.setPadding(dpi(6), dpi(6), dpi(6), dpi(6));
+        final LinearLayout.LayoutParams setLp = new LinearLayout.LayoutParams(0, bottomBtnH, 0.72f);
+        setLp.leftMargin = btnGap;
+        bottomBar.addView(settingsBtn, setLp);
+
         updateButton = makeButton("检查更新", false, v -> onManualCheckUpdateClicked());
-        updateButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, compact ? 13.5f : 15f);
+        updateButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, compact ? 12.5f : 14f);
         updateButton.setSingleLine(true);
         updateButton.setEllipsize(TextUtils.TruncateAt.END);
-        updateButton.setPadding(dpi(8), dpi(6), dpi(8), dpi(6));
-        final LinearLayout.LayoutParams updateLp = new LinearLayout.LayoutParams(0, bottomBtnH, 1.0f);
+        updateButton.setPadding(dpi(6), dpi(6), dpi(6), dpi(6));
+        final LinearLayout.LayoutParams updateLp = new LinearLayout.LayoutParams(0, bottomBtnH, 0.88f);
         updateLp.leftMargin = btnGap;
         bottomBar.addView(updateButton, updateLp);
 
@@ -1084,7 +1308,7 @@ public class MainActivity extends Activity {
         root.addView(bottomBar, bottomBarLp);
 
         final TextView hint = makeText(
-                "按住方向键转向 · 油门前进 · 刹车减速 · 可开启自动油门",
+                "方向键转向 · 漂移+转向集气 · 松漂小喷 · 满槽大喷",
                 10f, COLOR_GREY, Typeface.DEFAULT_BOLD);
         hint.setSingleLine(true);
         hint.setEllipsize(TextUtils.TruncateAt.END);
@@ -1168,12 +1392,14 @@ public class MainActivity extends Activity {
         final TextView title = makeText("比赛已暂停", 34f, COLOR_WHITE, Typeface.DEFAULT_BOLD);
         panel.addView(title, centerLp(0));
 
-        panel.addView(makeButton("继续比赛", false, v -> {
+        panel.addView(makeButton("继续比赛", true, v -> {
             nativeResume();
             refreshState();
-        }), buttonLp(22));
+        }), buttonLp(20));
 
         panel.addView(makeButton("重新开始", false, v -> restartRace()), buttonLp(10));
+
+        panel.addView(makeButton("游戏设置", false, v -> openSettingsOverlay()), buttonLp(10));
 
         panel.addView(makeButton("返回车库", false, v -> {
             nativeToMenu();
@@ -1193,10 +1419,13 @@ public class MainActivity extends Activity {
         panel.addView(resultTitle, centerLp(0));
 
         resultSubtitle = makeText("已完赛", 12f, COLOR_AMBER, Typeface.DEFAULT_BOLD);
-        panel.addView(resultSubtitle, centerLp(8));
+        panel.addView(resultSubtitle, centerLp(6));
 
-        resultPos = makeText("第 1 名", 44f, COLOR_WHITE, Typeface.DEFAULT_BOLD);
-        panel.addView(resultPos, centerLp(6));
+        resultStars = makeText("★ ★ ★", 24f, 0xFFFFDF40, Typeface.DEFAULT_BOLD);
+        panel.addView(resultStars, centerLp(4));
+
+        resultPos = makeText("第 1 名", 42f, COLOR_WHITE, Typeface.DEFAULT_BOLD);
+        panel.addView(resultPos, centerLp(4));
 
         resultTotal = makeText("总用时  --:--.---", 18f, COLOR_WHITE, Typeface.DEFAULT_BOLD);
         panel.addView(resultTotal, centerLp(14));
@@ -1233,6 +1462,449 @@ public class MainActivity extends Activity {
 
         resultOverlay.addView(panel, panelLp());
         return resultOverlay;
+    }
+
+    // ---- settings overlay (画质分级 / 音效与BGM / 操作布局 / 帧率显示) ----
+    private FrameLayout buildSettingsOverlay() {
+        settingsOverlay = createOverlay(COLOR_SCRIM);
+        final DisplayMetrics dm = getResources().getDisplayMetrics();
+        final int panelW = Math.min(dpi(520), Math.max(dpi(340), dm.widthPixels - dpi(40)));
+        final int maxPanelH = Math.max(dpi(260), dm.heightPixels - dpi(32));
+
+        final LinearLayout panel = createPanel();
+        panel.setPadding(dpi(22), dpi(16), dpi(22), dpi(16));
+
+        final LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        final TextView title = makeText("游戏设置", 20f, COLOR_WHITE, Typeface.DEFAULT_BOLD);
+        header.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        final Button closeBtn = makeButton("完成", true, v -> closeSettingsOverlay());
+        closeBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        closeBtn.setPadding(dpi(14), dpi(4), dpi(14), dpi(4));
+        header.addView(closeBtn, new LinearLayout.LayoutParams(dpi(84), dpi(48)));
+        panel.addView(header, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        final ScrollView scroll = new ScrollView(this);
+        scroll.setVerticalScrollBarEnabled(true);
+        final LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(0, dpi(10), 0, dpi(6));
+
+        // 1. 画质分级
+        body.addView(makeSectionLabel("画质分级（影响反射、阴影与粒子上限）"), wrapLp(0));
+        final LinearLayout qRow = new LinearLayout(this);
+        qRow.setOrientation(LinearLayout.HORIZONTAL);
+        for (int i = 0; i < GameSettings.QUALITY_LABELS.length; i++) {
+            final int tier = i;
+            final Button b = makeButton(GameSettings.QUALITY_LABELS[i], false, v -> {
+                gameSettings.qualityTier = tier;
+                applySettingsEverywhere(true);
+            });
+            b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+            b.setPadding(dpi(8), dpi(4), dpi(8), dpi(4));
+            qualityButtons[i] = b;
+            final LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dpi(48), 1f);
+            if (i > 0) lp.leftMargin = dpi(8);
+            qRow.addView(b, lp);
+        }
+        final LinearLayout.LayoutParams qRowLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        qRowLp.topMargin = dpi(6);
+        body.addView(qRow, qRowLp);
+
+        qualityDescView = makeText("", 11f, COLOR_CYAN, Typeface.DEFAULT_BOLD);
+        body.addView(qualityDescView, wrapLp(5));
+
+        // 2. 音效与 BGM 音量
+        body.addView(makeSectionLabel("音效与背景音乐"), wrapLp(12));
+        final LinearLayout sfxRow = new LinearLayout(this);
+        sfxRow.setOrientation(LinearLayout.HORIZONTAL);
+        sfxRow.setGravity(Gravity.CENTER_VERTICAL);
+        settingsSfxToggle = makeButton("音效 开", false, v -> {
+            gameSettings.sfxEnabled = !gameSettings.sfxEnabled;
+            applySettingsEverywhere(true);
+        });
+        settingsSfxToggle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        settingsSfxToggle.setPadding(dpi(8), dpi(4), dpi(8), dpi(4));
+        sfxRow.addView(settingsSfxToggle, new LinearLayout.LayoutParams(dpi(92), dpi(48)));
+
+        settingsSfxSeek = new SeekBar(this);
+        settingsSfxSeek.setMax(100);
+        settingsSfxSeek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar sb, int progress, boolean fromUser) {
+                if (fromUser && gameSettings != null) {
+                    gameSettings.sfxVolume = progress / 100f;
+                    applySettingsEverywhere(false);
+                }
+            }
+            @Override public void onStartTrackingTouch(SeekBar sb) {}
+            @Override public void onStopTrackingTouch(SeekBar sb) {
+                if (gameSettings != null) gameSettings.save(prefs);
+            }
+        });
+        final LinearLayout.LayoutParams sfxSeekLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        sfxSeekLp.leftMargin = dpi(10);
+        sfxRow.addView(settingsSfxSeek, sfxSeekLp);
+
+        settingsSfxVal = makeText("85%", 12f, COLOR_WHITE, Typeface.MONOSPACE);
+        settingsSfxVal.setGravity(Gravity.END);
+        sfxRow.addView(settingsSfxVal, new LinearLayout.LayoutParams(dpi(44), ViewGroup.LayoutParams.WRAP_CONTENT));
+        final LinearLayout.LayoutParams sfxRowLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        sfxRowLp.topMargin = dpi(6);
+        body.addView(sfxRow, sfxRowLp);
+
+        final LinearLayout bgmRow = new LinearLayout(this);
+        bgmRow.setOrientation(LinearLayout.HORIZONTAL);
+        bgmRow.setGravity(Gravity.CENTER_VERTICAL);
+        settingsBgmToggle = makeButton("音乐 开", false, v -> {
+            gameSettings.bgmEnabled = !gameSettings.bgmEnabled;
+            applySettingsEverywhere(true);
+        });
+        settingsBgmToggle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        settingsBgmToggle.setPadding(dpi(8), dpi(4), dpi(8), dpi(4));
+        bgmRow.addView(settingsBgmToggle, new LinearLayout.LayoutParams(dpi(92), dpi(48)));
+
+        settingsBgmSeek = new SeekBar(this);
+        settingsBgmSeek.setMax(100);
+        settingsBgmSeek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar sb, int progress, boolean fromUser) {
+                if (fromUser && gameSettings != null) {
+                    gameSettings.bgmVolume = progress / 100f;
+                    applySettingsEverywhere(false);
+                }
+            }
+            @Override public void onStartTrackingTouch(SeekBar sb) {}
+            @Override public void onStopTrackingTouch(SeekBar sb) {
+                if (gameSettings != null) gameSettings.save(prefs);
+            }
+        });
+        final LinearLayout.LayoutParams bgmSeekLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        bgmSeekLp.leftMargin = dpi(10);
+        bgmRow.addView(settingsBgmSeek, bgmSeekLp);
+
+        settingsBgmVal = makeText("45%", 12f, COLOR_WHITE, Typeface.MONOSPACE);
+        settingsBgmVal.setGravity(Gravity.END);
+        bgmRow.addView(settingsBgmVal, new LinearLayout.LayoutParams(dpi(44), ViewGroup.LayoutParams.WRAP_CONTENT));
+        final LinearLayout.LayoutParams bgmRowLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        bgmRowLp.topMargin = dpi(6);
+        body.addView(bgmRow, bgmRowLp);
+
+        // 3. 操作布局（按键大小 / 左右手 / 帧率显示）
+        body.addView(makeSectionLabel("操作按键大小与布局"), wrapLp(12));
+        final LinearLayout szRow = new LinearLayout(this);
+        szRow.setOrientation(LinearLayout.HORIZONTAL);
+        for (int i = 0; i < GameSettings.CTRL_SIZE_LABELS.length; i++) {
+            final int sz = i;
+            final Button b = makeButton(GameSettings.CTRL_SIZE_LABELS[i], false, v -> {
+                gameSettings.controlSize = sz;
+                applySettingsEverywhere(true);
+            });
+            b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+            b.setPadding(dpi(8), dpi(4), dpi(8), dpi(4));
+            ctrlSizeButtons[i] = b;
+            final LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dpi(48), 1f);
+            if (i > 0) lp.leftMargin = dpi(8);
+            szRow.addView(b, lp);
+        }
+        final LinearLayout.LayoutParams szRowLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        szRowLp.topMargin = dpi(6);
+        body.addView(szRow, szRowLp);
+
+        final LinearLayout extraRow = new LinearLayout(this);
+        extraRow.setOrientation(LinearLayout.HORIZONTAL);
+        settingsHandToggle = makeButton("右手油门（默认）", false, v -> {
+            gameSettings.leftHandMode = !gameSettings.leftHandMode;
+            applySettingsEverywhere(true);
+        });
+        settingsHandToggle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        settingsHandToggle.setPadding(dpi(8), dpi(4), dpi(8), dpi(4));
+        extraRow.addView(settingsHandToggle, new LinearLayout.LayoutParams(0, dpi(48), 1f));
+
+        settingsFpsToggle = makeButton("帧率显示：关", false, v -> {
+            gameSettings.showFps = !gameSettings.showFps;
+            applySettingsEverywhere(true);
+        });
+        settingsFpsToggle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        settingsFpsToggle.setPadding(dpi(8), dpi(4), dpi(8), dpi(4));
+        final LinearLayout.LayoutParams fpsLp = new LinearLayout.LayoutParams(0, dpi(48), 1f);
+        fpsLp.leftMargin = dpi(8);
+        extraRow.addView(settingsFpsToggle, fpsLp);
+        final LinearLayout.LayoutParams extraRowLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        extraRowLp.topMargin = dpi(8);
+        body.addView(extraRow, extraRowLp);
+
+        scroll.addView(body, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT));
+        final LinearLayout.LayoutParams scrollLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Math.min(maxPanelH - dpi(96), dpi(320)));
+        scrollLp.topMargin = dpi(4);
+        panel.addView(scroll, scrollLp);
+
+        settingsOverlay.addView(panel, new FrameLayout.LayoutParams(
+                panelW, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
+        refreshSettingsOverlayUi();
+        return settingsOverlay;
+    }
+
+    private void openSettingsOverlay() {
+        refreshSettingsOverlayUi();
+        setOverlayVisibleAnimated(settingsOverlay, true);
+    }
+
+    private void closeSettingsOverlay() {
+        setOverlayVisibleAnimated(settingsOverlay, false);
+        setImmersive();
+    }
+
+    private void refreshSettingsOverlayUi() {
+        if (gameSettings == null || qualityButtons[0] == null) return;
+        for (int i = 0; i < qualityButtons.length; i++) {
+            final boolean sel = (i == gameSettings.qualityTier);
+            qualityButtons[i].setBackground(buttonBackground(sel));
+            qualityButtons[i].setTextColor(sel ? COLOR_WHITE : COLOR_GREY);
+        }
+        if (qualityDescView != null) {
+            qualityDescView.setText(GameSettings.QUALITY_DESCS[gameSettings.qualityTier]);
+        }
+        if (settingsSfxToggle != null) {
+            settingsSfxToggle.setText(gameSettings.sfxEnabled ? "音效 开" : "音效 关");
+            settingsSfxToggle.setBackground(buttonBackground(gameSettings.sfxEnabled));
+        }
+        if (settingsSfxSeek != null) {
+            final int p = Math.round(gameSettings.sfxVolume * 100f);
+            if (settingsSfxSeek.getProgress() != p) settingsSfxSeek.setProgress(p);
+            if (settingsSfxVal != null) settingsSfxVal.setText(p + "%");
+        }
+        if (settingsBgmToggle != null) {
+            settingsBgmToggle.setText(gameSettings.bgmEnabled ? "音乐 开" : "音乐 关");
+            settingsBgmToggle.setBackground(buttonBackground(gameSettings.bgmEnabled));
+        }
+        if (settingsBgmSeek != null) {
+            final int p = Math.round(gameSettings.bgmVolume * 100f);
+            if (settingsBgmSeek.getProgress() != p) settingsBgmSeek.setProgress(p);
+            if (settingsBgmVal != null) settingsBgmVal.setText(p + "%");
+        }
+        for (int i = 0; i < ctrlSizeButtons.length; i++) {
+            final boolean sel = (i == gameSettings.controlSize);
+            ctrlSizeButtons[i].setBackground(buttonBackground(sel));
+            ctrlSizeButtons[i].setTextColor(sel ? COLOR_WHITE : COLOR_GREY);
+        }
+        if (settingsHandToggle != null) {
+            settingsHandToggle.setText(gameSettings.leftHandMode ? "左手油门" : "右手油门（默认）");
+            settingsHandToggle.setBackground(buttonBackground(gameSettings.leftHandMode));
+        }
+        if (settingsFpsToggle != null) {
+            settingsFpsToggle.setText(gameSettings.showFps ? "帧率显示：开" : "帧率显示：关");
+            settingsFpsToggle.setBackground(buttonBackground(gameSettings.showFps));
+        }
+    }
+
+    // ---- first-race onboarding tutorial (首次进比赛引导，可跳过，仅出现一次) ----
+    private FrameLayout buildTutorialOverlay() {
+        tutorialOverlay = createOverlay(COLOR_SCRIM);
+        final LinearLayout panel = createPanel();
+        final int w = Math.min(dpi(500), Math.max(dpi(340), getResources().getDisplayMetrics().widthPixels - dpi(40)));
+        panel.setPadding(dpi(24), dpi(18), dpi(24), dpi(18));
+
+        final TextView title = makeText("极夜狂飙 · 新手驾驶指南", 20f, COLOR_CYAN, Typeface.DEFAULT_BOLD);
+        panel.addView(title, centerLp(0));
+
+        final LinearLayout cards = new LinearLayout(this);
+        cards.setOrientation(LinearLayout.HORIZONTAL);
+        cards.setGravity(Gravity.CENTER);
+        final String[][] tips = {
+                {"◀ ▶ 转向", "按住方向键入弯\n松手自动平滑回正"},
+                {"漂移 + 小喷", "入弯按住「漂移」+ 转向\n集满气松手触发漂移小喷"},
+                {"超级大喷", "氮气满槽一键点击释放\n全速冲刺 + 压加速带更快"}
+        };
+        final int[] accents = {COLOR_CYAN, COLOR_MAGENTA, COLOR_AMBER};
+        for (int i = 0; i < tips.length; i++) {
+            final LinearLayout card = new LinearLayout(this);
+            card.setOrientation(LinearLayout.VERTICAL);
+            card.setGravity(Gravity.CENTER);
+            card.setPadding(dpi(10), dpi(12), dpi(10), dpi(12));
+            final GradientDrawable bg = new GradientDrawable();
+            bg.setColor(0xDD132240);
+            bg.setCornerRadius(dp(10f));
+            bg.setStroke(Math.max(1, dpi(1.5f)), accents[i]);
+            card.setBackground(bg);
+
+            final TextView t = makeText(tips[i][0], 14f, accents[i], Typeface.DEFAULT_BOLD);
+            t.setGravity(Gravity.CENTER);
+            card.addView(t, centerLp(0));
+
+            final TextView d = makeText(tips[i][1], 11f, COLOR_WHITE, Typeface.DEFAULT);
+            d.setTypeface(Typeface.DEFAULT);
+            d.setGravity(Gravity.CENTER);
+            d.setLineSpacing(dp(2f), 1.15f);
+            card.addView(d, centerLp(6));
+
+            final LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
+            if (i > 0) cLp.leftMargin = dpi(8);
+            cards.addView(card, cLp);
+        }
+        final LinearLayout.LayoutParams cardsLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        cardsLp.topMargin = dpi(14);
+        panel.addView(cards, cardsLp);
+
+        final LinearLayout btnRow = new LinearLayout(this);
+        btnRow.setOrientation(LinearLayout.HORIZONTAL);
+        btnRow.setGravity(Gravity.CENTER);
+
+        final Button goBtn = makeButton("我知道了，开始狂飙", true, v -> dismissTutorialAndStart());
+        btnRow.addView(goBtn, new LinearLayout.LayoutParams(dpi(196), dpi(48)));
+
+        final Button skipBtn = makeButton("跳过引导", false, v -> dismissTutorialAndStart());
+        final LinearLayout.LayoutParams skLp = new LinearLayout.LayoutParams(dpi(110), dpi(48));
+        skLp.leftMargin = dpi(12);
+        btnRow.addView(skipBtn, skLp);
+
+        final LinearLayout.LayoutParams btnRowLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        btnRowLp.gravity = Gravity.CENTER_HORIZONTAL;
+        btnRowLp.topMargin = dpi(16);
+        panel.addView(btnRow, btnRowLp);
+
+        tutorialOverlay.addView(panel, new FrameLayout.LayoutParams(
+                w, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
+        return tutorialOverlay;
+    }
+
+    private void dismissTutorialAndStart() {
+        if (gameSettings != null) {
+            gameSettings.tutorialSeen = true;
+            gameSettings.save(prefs);
+        }
+        setOverlayVisibleAnimated(tutorialOverlay, false);
+        if (tutorialPendingStart) {
+            tutorialPendingStart = false;
+            launchRaceWithLoading(selectedMode, selectedTrack);
+        }
+    }
+
+    // ---- loading screen overlay (带进度与中文提示) ----
+    private FrameLayout buildLoadingOverlay() {
+        loadingOverlay = createOverlay(0xF2081022);
+        final LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setGravity(Gravity.CENTER_HORIZONTAL);
+        box.setPadding(dpi(28), dpi(22), dpi(28), dpi(22));
+        final GradientDrawable bg = new GradientDrawable();
+        bg.setColor(0xEE101C36);
+        bg.setCornerRadius(dp(14f));
+        bg.setStroke(Math.max(1, dpi(1.5f)), COLOR_CYAN);
+        box.setBackground(bg);
+
+        final TextView brand = makeText("极夜狂飙  NEON RUSH", 22f, COLOR_WHITE, Typeface.DEFAULT_BOLD);
+        box.addView(brand, centerLp(0));
+
+        loadingTitleView = makeText("正在加载极夜引擎与车模…", 13f, COLOR_CYAN, Typeface.DEFAULT_BOLD);
+        box.addView(loadingTitleView, centerLp(8));
+
+        loadingBar = new ProgressBarView(this);
+        final LinearLayout.LayoutParams barLp = new LinearLayout.LayoutParams(dpi(300), dpi(12));
+        barLp.gravity = Gravity.CENTER_HORIZONTAL;
+        barLp.topMargin = dpi(14);
+        box.addView(loadingBar, barLp);
+
+        loadingTipView = makeText(LOADING_TIPS[0], 11.5f, COLOR_GREY, Typeface.DEFAULT_BOLD);
+        loadingTipView.setGravity(Gravity.CENTER);
+        box.addView(loadingTipView, centerLp(12));
+
+        loadingOverlay.addView(box, panelLp());
+        return loadingOverlay;
+    }
+
+    private void showLoadingOverlay(String statusText, int initialPercent) {
+        if (loadingOverlay == null) return;
+        if (pendingHideLoading != null) {
+            handler.removeCallbacks(pendingHideLoading);
+            pendingHideLoading = null;
+        }
+        if (loadingTitleView != null) loadingTitleView.setText(statusText);
+        if (loadingBar != null) loadingBar.setProgress(initialPercent);
+        if (loadingTipView != null) {
+            final int idx = (int) (Math.abs(System.nanoTime() / 1000000L) % LOADING_TIPS.length);
+            loadingTipView.setText(LOADING_TIPS[idx]);
+        }
+        loadingOverlay.animate().cancel();
+        loadingOverlay.setAlpha(1f);
+        loadingOverlay.setVisibility(View.VISIBLE);
+    }
+
+    private void hideLoadingOverlayDelayed(long delayMs) {
+        if (loadingOverlay == null) return;
+        if (pendingHideLoading != null) {
+            handler.removeCallbacks(pendingHideLoading);
+        }
+        pendingHideLoading = () -> {
+            pendingHideLoading = null;
+            if (!isActivityAlive() || loadingOverlay == null) return;
+            loadingOverlay.animate().alpha(0f).setDuration(220L).withEndAction(() -> {
+                if (loadingOverlay != null) {
+                    loadingOverlay.setVisibility(View.GONE);
+                    loadingOverlay.setAlpha(1f);
+                }
+            }).start();
+        };
+        handler.postDelayed(pendingHideLoading, delayMs);
+    }
+
+    // ---- low-FPS auto-downgrade suggestion banner (不打断操作) ----
+    private LinearLayout buildLowFpsBanner() {
+        lowFpsBanner = new LinearLayout(this);
+        lowFpsBanner.setOrientation(LinearLayout.HORIZONTAL);
+        lowFpsBanner.setGravity(Gravity.CENTER_VERTICAL);
+        lowFpsBanner.setPadding(dpi(14), dpi(8), dpi(10), dpi(8));
+        final GradientDrawable bg = new GradientDrawable();
+        bg.setColor(0xE8121E38);
+        bg.setCornerRadius(dp(12f));
+        bg.setStroke(Math.max(1, dpi(1.5f)), COLOR_AMBER);
+        lowFpsBanner.setBackground(bg);
+        lowFpsBanner.setVisibility(View.GONE);
+
+        final TextView msg = makeText("检测到帧率偏低，可切换「流畅」画质", 12f, COLOR_AMBER, Typeface.DEFAULT_BOLD);
+        lowFpsBanner.addView(msg, wrapLp(0));
+
+        final Button switchBtn = makeButton("切流畅", true, v -> {
+            if (gameSettings != null) {
+                gameSettings.qualityTier = GameSettings.QUALITY_LOW;
+                applySettingsEverywhere(true);
+            }
+            lowFpsBanner.setVisibility(View.GONE);
+        });
+        switchBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        switchBtn.setPadding(dpi(10), dpi(4), dpi(10), dpi(4));
+        final LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(dpi(78), dpi(48));
+        sLp.leftMargin = dpi(10);
+        lowFpsBanner.addView(switchBtn, sLp);
+
+        final Button ignoreBtn = makeButton("忽略", false, v -> lowFpsBanner.setVisibility(View.GONE));
+        ignoreBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        ignoreBtn.setPadding(dpi(8), dpi(4), dpi(8), dpi(4));
+        final LinearLayout.LayoutParams iLp = new LinearLayout.LayoutParams(dpi(64), dpi(48));
+        iLp.leftMargin = dpi(6);
+        lowFpsBanner.addView(ignoreBtn, iLp);
+
+        final FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+        lp.topMargin = dpi(66);
+        lowFpsBanner.setLayoutParams(lp);
+        return lowFpsBanner;
+    }
+
+    private void showLowFpsBanner() {
+        if (lowFpsBanner == null || gameState != STATE_PLAYING) return;
+        setOverlayVisibleAnimated(lowFpsBanner, true);
     }
 
     // ---- online update overlay & flow -------------------------------------
@@ -1825,8 +2497,8 @@ public class MainActivity extends Activity {
 
         final GradientDrawable bg = new GradientDrawable();
         bg.setColor(COLOR_PANEL);
-        bg.setCornerRadius(dp(14f));
-        bg.setStroke(Math.max(1, dpi(1)), COLOR_BORDER);
+        bg.setCornerRadius(dp(16f));
+        bg.setStroke(Math.max(1, dpi(1.5f)), COLOR_CYAN);
         panel.setBackground(bg);
         return panel;
     }
@@ -1872,7 +2544,7 @@ public class MainActivity extends Activity {
         return tv;
     }
 
-    /** primary = red fill, white text; otherwise dark panel with a thin border. */
+    /** primary = vibrant electric neon fill; otherwise midnight panel with neon border + tactile press scale. */
     private Button makeButton(String label, boolean primary, View.OnClickListener listener) {
         final Button b = new Button(this);
         b.setText(label);
@@ -1884,24 +2556,33 @@ public class MainActivity extends Activity {
         b.setGravity(Gravity.CENTER);
         b.setPadding(dpi(18), dpi(10), dpi(18), dpi(10));
         b.setBackground(buttonBackground(primary));
+        b.setOnTouchListener((view, ev) -> {
+            final int act = ev.getActionMasked();
+            if (act == MotionEvent.ACTION_DOWN) {
+                view.animate().scaleX(0.95f).scaleY(0.95f).setDuration(75L).start();
+            } else if (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL) {
+                view.animate().scaleX(1f).scaleY(1f).setDuration(110L).start();
+            }
+            return false;
+        });
         b.setOnClickListener(listener);
         return b;
     }
 
-    /** Normal / pressed background for the two button styles. */
+    /** Normal / pressed background for the two unified neon button styles. */
     private Drawable buttonBackground(boolean primary) {
         final int normalFill = primary ? COLOR_RED : COLOR_ROW_SELECTED;
-        final int pressedFill = primary ? 0xFFFF2A22 : 0xFF2A2E35;
+        final int pressedFill = primary ? 0xFF0E7AE0 : 0xFF244978;
 
         final GradientDrawable normal = new GradientDrawable();
         normal.setColor(normalFill);
-        normal.setCornerRadius(dp(6f));
-        normal.setStroke(Math.max(1, dpi(1)), primary ? COLOR_RED : COLOR_BORDER);
+        normal.setCornerRadius(dp(10f));
+        normal.setStroke(Math.max(1, dpi(1.5f)), primary ? COLOR_CYAN : COLOR_BORDER);
 
         final GradientDrawable pressed = new GradientDrawable();
         pressed.setColor(pressedFill);
-        pressed.setCornerRadius(dp(6f));
-        pressed.setStroke(Math.max(1, dpi(1)), primary ? COLOR_WHITE : COLOR_RED);
+        pressed.setCornerRadius(dp(10f));
+        pressed.setStroke(Math.max(1, dpi(1.8f)), primary ? COLOR_WHITE : COLOR_MAGENTA);
 
         final StateListDrawable states = new StateListDrawable();
         states.addState(new int[]{android.R.attr.state_pressed}, pressed);
@@ -2142,10 +2823,10 @@ public class MainActivity extends Activity {
     private void clearControls() {
         clearingControls = true;
         if (raceControls != null) raceControls.clear();
-        keyLeft = keyRight = keyGas = keyBoost = keyBrake = false;
+        keyLeft = keyRight = keyGas = keyBoost = keyBrake = keyDrift = false;
         sentSteer = sentThrottle = Float.NaN;
-        sentBrake = sentBoost = false;
-        nativeSetControls(0f, 0f, false, false); // release immediately, including pause/cancel/focus loss
+        sentBrake = sentBoost = sentDrift = false;
+        nativeSetControls(0f, 0f, false, false, false); // release immediately, including pause/cancel/focus loss
         clearingControls = false;
     }
 
@@ -2155,11 +2836,12 @@ public class MainActivity extends Activity {
                 + (keyRight ? 1f : 0f) - (keyLeft ? 1f : 0f)));
         final boolean brake = raceControls.braking() || keyBrake;
         final boolean boost = !brake && (raceControls.boosting() || keyBoost);
+        final boolean drift = !brake && (raceControls.drifting() || keyDrift);
         final float throttle = brake ? 0f : (keyGas || boost ? 1f : raceControls.throttle());
         if (!force && steer == sentSteer && throttle == sentThrottle
-                && brake == sentBrake && boost == sentBoost) return;
-        sentSteer = steer; sentThrottle = throttle; sentBrake = brake; sentBoost = boost;
-        nativeSetControls(steer, throttle, brake, boost);
+                && brake == sentBrake && boost == sentBoost && drift == sentDrift) return;
+        sentSteer = steer; sentThrottle = throttle; sentBrake = brake; sentBoost = boost; sentDrift = drift;
+        nativeSetControls(steer, throttle, brake, boost, drift);
     }
 
     @SuppressLint("GestureBackNavigation") // API 26-32 compatibility; API 33+ uses registered callback
@@ -2175,6 +2857,8 @@ public class MainActivity extends Activity {
                 case KeyEvent.KEYCODE_DPAD_UP: case KeyEvent.KEYCODE_DPAD_DOWN:
                 case KeyEvent.KEYCODE_SPACE: case KeyEvent.KEYCODE_SHIFT_LEFT:
                 case KeyEvent.KEYCODE_SHIFT_RIGHT:
+                case KeyEvent.KEYCODE_E: case KeyEvent.KEYCODE_N: case KeyEvent.KEYCODE_X:
+                case KeyEvent.KEYCODE_CTRL_LEFT: case KeyEvent.KEYCODE_CTRL_RIGHT:
                     return event.getAction() == KeyEvent.ACTION_DOWN
                             ? onKeyDown(event.getKeyCode(), event) : onKeyUp(event.getKeyCode(), event);
                 default: break;
@@ -2199,11 +2883,19 @@ public class MainActivity extends Activity {
                 pushControlsIfChanged(false);
                 return true;
             case KeyEvent.KEYCODE_SPACE:
+            case KeyEvent.KEYCODE_SHIFT_LEFT:
+            case KeyEvent.KEYCODE_SHIFT_RIGHT:
+                keyDrift = true;
+                pushControlsIfChanged(false);
+                return true;
+            case KeyEvent.KEYCODE_E:
+            case KeyEvent.KEYCODE_N:
+            case KeyEvent.KEYCODE_X:
+            case KeyEvent.KEYCODE_CTRL_LEFT:
+            case KeyEvent.KEYCODE_CTRL_RIGHT:
                 keyBoost = true;
                 pushControlsIfChanged(false);
                 return true;
-            case KeyEvent.KEYCODE_SHIFT_LEFT:
-            case KeyEvent.KEYCODE_SHIFT_RIGHT:
             case KeyEvent.KEYCODE_DPAD_DOWN:
             case KeyEvent.KEYCODE_S:
                 keyBrake = true;
@@ -2235,11 +2927,19 @@ public class MainActivity extends Activity {
                 pushControlsIfChanged(false);
                 return true;
             case KeyEvent.KEYCODE_SPACE:
+            case KeyEvent.KEYCODE_SHIFT_LEFT:
+            case KeyEvent.KEYCODE_SHIFT_RIGHT:
+                keyDrift = false;
+                pushControlsIfChanged(false);
+                return true;
+            case KeyEvent.KEYCODE_E:
+            case KeyEvent.KEYCODE_N:
+            case KeyEvent.KEYCODE_X:
+            case KeyEvent.KEYCODE_CTRL_LEFT:
+            case KeyEvent.KEYCODE_CTRL_RIGHT:
                 keyBoost = false;
                 pushControlsIfChanged(false);
                 return true;
-            case KeyEvent.KEYCODE_SHIFT_LEFT:
-            case KeyEvent.KEYCODE_SHIFT_RIGHT:
             case KeyEvent.KEYCODE_DPAD_DOWN:
             case KeyEvent.KEYCODE_S:
                 keyBrake = false;
@@ -2258,6 +2958,14 @@ public class MainActivity extends Activity {
                 }
                 hideUpdateOverlay();
             }
+            return;
+        }
+        if (settingsOverlay != null && settingsOverlay.getVisibility() == View.VISIBLE) {
+            closeSettingsOverlay();
+            return;
+        }
+        if (tutorialOverlay != null && tutorialOverlay.getVisibility() == View.VISIBLE) {
+            dismissTutorialAndStart();
             return;
         }
         if (gameState == STATE_WORKSHOP || (workshopOverlay != null && workshopOverlay.isOpen())) {

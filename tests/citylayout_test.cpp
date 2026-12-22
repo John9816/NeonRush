@@ -246,8 +246,15 @@ int main() {
         { -225, 60 }, { -215, -10 }, { -185, -80 }
     };
 
+    std::vector<std::pair<float, float>> track2 = {
+        { -170, -115 }, { 10, -118 }, { 170, -110 }, { 245, -55 }, { 245, 35 }, { 175, 95 },
+        { 95, 75 }, { 35, 125 }, { -40, 145 }, { -120, 115 }, { -145, 50 }, { -215, 35 },
+        { -245, -30 }, { -220, -90 }
+    };
+
     verifyLayoutInvariants("track0-sunset-valley", buildSpline(track0), 5.6f, 0x4E454F4Eu);
     verifyLayoutInvariants("track1-mountain-pass", buildSpline(track1), 5.0f, 0x4E454F4Eu ^ 0x9E3779B9u);
+    verifyLayoutInvariants("track2-neon-arena", buildSpline(track2), 6.2f, 0x4E454F4Eu ^ (2u * 0x9E3779B9u));
     testTightHairpinNoIntrusion();
     testWindowCapEnforcement();
     std::puts("PASS: all city layout invariants verified");

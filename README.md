@@ -5,15 +5,22 @@ Android 原生赛车原型：Java 全中文界面与多点触控，C++17 / OpenG
 ## 当前功能
 
 - 计时挑战、六车街头竞速与淘汰挑战。
-- 左右转向、手动油门、刹车、氮气及可切换自动油门。
+- 左右转向、手动油门、刹车、**漂移**、**氮气大喷**及可切换自动油门；支持比赛中一键静音/开启音效。
+- **QQ 飞车式漂移与小喷**：按住「漂移」（或键盘空格 / Shift）+ 转向进入漂移，触发车身横摆角、后轮烟雾粒子、地面胎痕与漂移集气视觉提示；漂移期间速度略降但过弯半径更小，按漂移角度与持续时长快速攒氮气，松开漂移触发短时小喷加速。
+- **氮气系统改造**：大幅降低自动回复，改以漂移集气为核心；满槽点击氮气释放锁存式「超级大喷」（强加速 + FOV 拉伸 + 加大双层火焰 + 高密速度线），半槽亦可按住喷射；AI 对手同样会在弯道集气并在弯后直道概率释放氮气。
+- **赛道加速带与检查点**：落日山谷/盘山公路各布置 5 处、霓虹竞技场布置 6 处程序化发光箭头加速带，玩家与 AI 压过均触发短时冲刺加速与特效；三条赛道均启用有序 4 扇区检查点（Q1→Q2→Q3→终点）防跳圈校验。
+- **全面翻新 HUD**：左上实时排名/圈数卡片与闭合赛道小地图（含 AI 彩点与高亮玩家方向标）、右上圈速/最佳圈速卡片、右下圆形速度表（表盘刻度 + 指针 + 数字 km/h + 挡位）与贴合外圈的弧形氮气槽、开赛 3-2-1-GO 动态大字倒计时（倒计时期间锁定起步并支持预踩油门拉转速）。
+- **画面提亮与场景增强**：整体提亮并提升霓虹夜色饱和度；新增弯道外侧发光箭头提示牌、无品牌中文霓虹广告牌（「极速」「弯道」「漂移」「狂飙」）、车底柔和半透明椭圆阴影及撞墙/碰车火花粒子（固定容量对象池、零每帧堆分配）。
+- **程序合成音效**：基于 `AudioTrack` 实时生成 16-bit PCM（无外部音频文件），包含随转速/动力类型变化的引擎声（含倒计时预踩油门）、风噪、漂移轮胎摩擦声、氮气大喷/漂移小喷/加速带声、倒计时滴声与 GO 和弦及撞墙声，默认开启并支持主菜单与比赛内随时开关。
 - 暂停、后台恢复、键盘组合操作；全中文菜单、车辆资料、HUD 与结算。
-- 离线 glTF 车辆及 PBR 基础材质（支持小米 SU7 `assets/models/XiaomiSU7.glb` 与领克 08 `assets/models/LynkCo08.glb` 双写实车模，均含 `Paint1Mtl` 换色/程序化车衣通道、自发光前灯/贯穿尾灯与 `BLEND` 透明玻璃后绘制；两者不可用时回退 `ToyCar.glb` 与程序化低模；AI 车混排 SU7 与领克 08；65 米内精细模型，远距离切低模）、程序化极夜霓虹城市街头赛道（黄昏入夜天穹与协调雾效、深色城市地面、确定性建筑群与发光窗格/霓虹灯带、交替路灯、霓虹护栏及重塑后的起点龙门架/看台/维修区）。
-- 汽车工坊（3D 实时旋转预览 + 全中文改装界面）：主菜单「汽车工坊」入口，支持手势 360° 旋转与自动慢旋；可自由改装车型（小米 SU7 / 领克 08）、12 款车色、6 款着色器程序化车衣（纯色/双色渐变/赛车条纹/碳纤黑/哑光/霓虹描边）、5 款尾翼（无 + 4 款尾翼包配件）、3 款轮毂（原厂/锻造多辐/Work 竞速，换轮毂时隐藏原轮毂面保留原轮胎与刹车盘）× 4 种轮毂配色、霓虹底盘灯（关 + 5 色）、排气火焰色（4 色）与自定义中文/字母数字车牌（256×64 离屏渲染纹理贴合车尾发光牌框）；保存至独立 `SharedPreferences` 键并在比赛中实时生效，返回不保存则还原。
-- 氮气蓝青色闪烁尾焰（玩家与 AI 均支持，已按 SU7 车尾扩散器几何对位）、刹车尾灯增亮（按 SU7 贯穿式星环尾灯轮廓对位）与高速边缘速度线（纯视觉，不影响物理）。
+- **三台写实车模进工坊 & 四轮滚动**：在小米 SU7、领克 08 基础上新增第三台超跑 **「法拉利 458」**（CC-BY-4.0 作者 uliana）；工坊预览按需懒加载高模（`Ferrari458-preview.glb`，302,728 面，含完整内饰与 V8 发动机），比赛使用轻量 LOD（`Ferrari458-race.glb`，93,780 面，去内饰并同时采用加深玻璃 alpha ≥ 0.78 + 暗色座舱内壳 `CabinShellMtl` 防透空）；AI 对手池混排 SU7 / 领克 08 / 法拉利 458；三车均经 `scripts/` 离线脚本切分 4 个独立滚动轮节点（卡钳固定），尾翼/轮毂/底盘灯/尾焰/车牌全适配。
+- **渲染与光照升级（GLES 2.0 可行方案）**：新增解析式霓虹城市/天空环境反射（借鉴 MIT 授权 `kart-royale` 的地平线明暗分界 `horizon terminator` 与清漆保色度反射 `chroma-preserving lacquer` 思路），强化双层车漆清漆高光并采用 ACES Filmic 色调映射，支持按画质档缩放反射开销。
+- **工坊车辆交互**：支持开/关车门、开/关前引擎盖（法拉利为前备箱）、开/关后备箱（法拉利为后置 V8 透明玻璃引擎舱盖）、车灯开关（大灯发光 + 地面光斑/光束）、单指 360° 旋转与双指捏合缩放/按钮缩放；开合状态仅预览不存档，全部交互按钮 ≥48dp 且不遮挡底栏。
+- **产品级打磨与新赛道**：统一明亮高饱和霓虹卡通视觉语言；新增界面淡入过渡、按钮弹性按压反馈、结算页名次动画与三星评级、带进度条与中文提示的加载页、首次进比赛可跳过的新手引导、持久化设置页（画质三档流畅/均衡/高清、音效与程序合成 Synthwave BGM 独立开关与音量、按键大小与左右手布局、帧率显示、低帧率自动建议降档提示）及后台/来电/锁屏恢复与 GL 异常兜底；基于 **Kenney Racing Kit（CC0）** 10 个精选 3D 赛道道具新增第三条赛道 **「霓虹竞技场」**（含 6 处加速带、专属赛道预览卡片 `track-circuit.jpg`、完整 AI 路线与检查点）。
 - 零依赖在线更新：启动异步静默检查 + 主菜单「检查更新」与当前版本号展示，支持版本对比、进度取消下载、SHA-256 完整性校验、自写只读 `ContentProvider` 唤起系统安装器及 Android 8+「安装未知应用」权限引导。
-- 应用图标与菜单视觉素材：已接入多分辨率启动图标（`ic_launcher` / `ic_launcher_round`）、主菜单背景图（`assets/images/menu-bg.jpg`，按屏幕尺寸 `inSampleSize` 采样并叠加深色渐变遮罩）及赛道卡片图（落日山谷 `track-sunset.jpg`、盘山公路 `track-mountain.jpg`，含选中高亮与纯色回退）。
+- 应用图标与菜单视觉素材：已接入多分辨率启动图标（`ic_launcher` / `ic_launcher_round`）、主菜单背景图（`assets/images/menu-bg.jpg`）及三条赛道卡片图（落日山谷 `track-sunset.jpg`、盘山公路 `track-mountain.jpg`、霓虹竞技场 `track-circuit.jpg`）。
 
-当前虽已接入小米 SU7 外部车模，但六款车共享同一车身网格（无独立车轮转动/转向动画），场景仍为程序化几何而非照片级写实渲染，尚未实现真实阴影或 HDR 反射；本轮小米 SU7 车模接入及此前夜色城市/特效、在线更新、图片素材接入仅在本机完成离线逻辑、GLB 结构/包围盒校验、纯 JVM 单元测试、NDK `clang++` 语法检查与 `javac` 编译检查，尚未执行 Gradle 构建或上真机验证（尤其 SU7 真机画面质感、车头朝向与灯光/尾焰对位、多车近距帧率、图片显示与小屏横屏排版、静态 VBO 赛道切换、在线更新的安装授权流程与跨版本签名一致性尚未在真机实测）。
+当前 1.2.0 改动仅在本机完成离线单元测试（20 项 Python 资源与切割节点校验、4 组 C++ 输入/城市布局/工坊与交互枢轴/核心竞速与检查点测试、86 项 JVM 更新清单测试）、JDK 17 全量 Java 编译（含 `androidTest`）及 NDK arm64-v8a 编译链接校验，**尚未构建 APK、尚未发布或上真机实测**（法拉利渲染观感、三车门盖开合实机视觉、环境反射在各 GPU 上的帧率、Kenney 赛道 3 实景、Synthwave BGM 听感与切后台恢复需真机实测）。
 
 ## 在线更新与发布（dl / Cloudflare R2）
 
@@ -38,7 +45,7 @@ scripts/publish-dl.sh \
 
 ## 构建与签名
 
-需要 JDK 17 或更新的兼容版本、Android SDK 36、NDK 28.2.13676358、CMake 3.22.1。项目目前构建 arm64-v8a APK，当前版本为 `1.1.0`（`versionCode = 2`）。
+需要 JDK 17 或更新的兼容版本、Android SDK 36、NDK 28.2.13676358、CMake 3.22.1。项目目前构建 arm64-v8a APK，当前版本为 `1.2.0`（`versionCode = 3`）。
 
 在项目根目录创建不提交的 `local.properties`：
 
@@ -70,14 +77,14 @@ keyPassword=your_key_password
 
 ```sh
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -v
-c++ -std=c++17 -O2 tests/raceinput_test.cpp -o /tmp/raceinput-test
-/tmp/raceinput-test
-c++ -std=c++17 -O2 tests/citylayout_test.cpp -o /tmp/citylayout-test
-/tmp/citylayout-test
+c++ -std=c++17 -O2 tests/raceinput_test.cpp -o /tmp/raceinput-test && /tmp/raceinput-test
+c++ -std=c++17 -O2 tests/citylayout_test.cpp -o /tmp/citylayout-test && /tmp/citylayout-test
+c++ -std=c++17 -O2 tests/carcustom_test.cpp -o /tmp/carcustom-test && /tmp/carcustom-test
+c++ -std=c++17 -O2 tests/racemechanics_test.cpp -o /tmp/racemechanics-test && /tmp/racemechanics-test
 
 # 在线更新纯 Java 逻辑测试（无需 Android 运行时）
 mkdir -p /tmp/neonrush-update-test
-~/workspace/tools/android-toolchain/jdk17/bin/javac -d /tmp/neonrush-update-test \
+~/workspace/tools/android-toolchain/jdk17/bin/javac -encoding UTF-8 -d /tmp/neonrush-update-test \
   app/src/main/java/com/neonrush/game/UpdateManifest.java tests/UpdateManifestTest.java
 ~/workspace/tools/android-toolchain/jdk17/bin/java -cp /tmp/neonrush-update-test UpdateManifestTest
 
@@ -86,7 +93,7 @@ adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 adb shell am instrument -w com.neonrush.game.test/com.neonrush.game.RaceControlInstrumentation
 ```
 
-历史版本在连接真机环境中执行过 20 项真机场景、Debug 构建与 Lint；本轮在未运行 Gradle 构建及无真机环境下执行了 4 项资源检查（APK 检查跳过）、原生输入边界/并发测试、城市布局安全距离/窗格上限/确定性原生测试及在线更新纯 JVM 单元测试，**尚未重新构建 APK 或进行真机视觉/性能/在线更新安装授权流程验证**。详见 [GAMEPLAY.md](GAMEPLAY.md)。
+本轮 1.2.0 已在本机离线跑通全部 Python 资源测试、4 组 C++ 单元测试（输入/城市布局/工坊/漂移与加速带与排名机制）、`UpdateManifestTest` 纯 JVM 测试、`javac` 全量 Java 编译及 NDK arm64-v8a 编译链接；**尚未构建 APK 或进行真机手感/音效/帧率实测**。详见 [GAMEPLAY.md](GAMEPLAY.md)。
 
 ## 资源与授权
 
@@ -94,6 +101,9 @@ adb shell am instrument -w com.neonrush.game.test/com.neonrush.game.RaceControlI
 
 - 小米 SU7 车模署名（CC-BY-4.0）：This work is based on "Xiaomi SU7" (https://sketchfab.com/3d-models/xiaomi-su7-ca2cda599f5341068c992c9f44551bf9) by GT Cars: Hyperspeed (https://sketchfab.com/Car2022) licensed under CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)
 - 领克 08 车模署名（CC-BY-4.0）：This work is based on "lynk and co 08" (https://sketchfab.com/3d-models/lynk-and-co-08-9a2877b50c004e66a6650ebbf1fc1afa) by MattDoesBlender (https://sketchfab.com/MattDoesBlender) licensed under CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)
+- 法拉利 458 车模署名（CC-BY-4.0）：This work is based on "Ferrari 458 Italia | Detailed PBR Car Model" (https://sketchfab.com/3d-models/ferrari-458-italia-detailed-pbr-car-model-635c66af95794db0bf956e15f2eba29e) by uliana (https://sketchfab.com/uliana-) licensed under CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)
+- Kenney Racing Kit 赛道道具署名（CC0 1.0）："Racing Kit" by Kenney (https://kenney.nl/assets/racing-kit), CC0 1.0 Universal (https://creativecommons.org/publicdomain/zero/1.0/)
+- 程序化环境反射/清漆层着色器思路参考（MIT）：kart-royale, Copyright (c) 2026 Ryan Campbell, MIT License（完整声明见 `THIRD_PARTY_NOTICES.txt`）
 - 尾翼包配件署名（CC-BY-4.0）：This work is based on "Ultimate Car Spoiler Pack | Game-Ready" (https://sketchfab.com/3d-models/ultimate-car-spoiler-pack-game-ready-61834dfc0ef444e8a41e10477dd5318c) by DevPoly3D (https://sketchfab.com/DevPoly3D) licensed under CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)
 - 锻造多辐轮毂署名（CC-BY-4.0）：This work is based on "Car Wheel / rim" (https://sketchfab.com/3d-models/car-wheel-rim-232904121fff4e558b55ce724df7e47f) by ✮𝖀𝖓𝖋𝖔𝖗𝖌𝖊𝖙𝖙𝖆𝖇𝖑𝖊 𝕹𝖆𝖒𝖊✮ (https://sketchfab.com/austinchasejez23) licensed under CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)
 - Work Emotion 竞速轮毂署名（CC-BY-4.0）：This work is based on "Racing Wheel - Work Emotion CR-KAI" (https://sketchfab.com/3d-models/racing-wheel-work-emotion-cr-kai-3025fa1677784df99abcf1cd2a30c5fa) by NERO (https://sketchfab.com/gordeykomark) licensed under CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)

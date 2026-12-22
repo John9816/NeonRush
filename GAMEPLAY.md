@@ -3,12 +3,12 @@
 ## 操作方式
 
 - 左下 `◀` / `▶`：按住转向，松手平滑回正；两侧同时按下时中立。
-- 右下 `油门`：按住前进，松开滑行；默认关闭自动油门，不再强制全油门。
-- `刹车`：按住减速，优先于油门和氮气。
-- `氮气`：按住加速并消耗能量，按钮显示剩余百分比。
-- 顶部 `自动油门`：可切换并保存偏好，开启时仍由玩家转向和刹车。
-- 顶部 `暂停`：进入暂停菜单。切到后台或失去窗口焦点自动暂停并释放输入。
-- 键盘：A/D 或左右方向键转向，W/上方向键油门，S/下方向键/Shift 刹车，空格氮气，P 暂停。
+- 右下 `油门`：按住前进，松开滑行；倒计时期间可预踩油门拉升转速；默认关闭自动油门。
+- `刹车`：按住减速，优先于油门、漂移和氮气。
+- `漂移`（刹车键正上方）：按住漂移 + 转向进入漂移，车身产生横摆角、后轮冒烟并留下地面胎痕，速度略降但过弯半径变小，按漂移时长与角度快速积攒氮气；持续漂移 ≥ 0.45 秒后松开自动触发「漂移小喷」短时加速。
+- `氮气`（油门键正上方）：半槽以上可按住喷射；满槽（≥ 94%）点击释放锁存式「超级大喷」（强加速 + FOV 拉伸 + 加大尾焰 + 高密速度线）。
+- 顶部 `暂停` / `自动油门` / `声音`：可切换自动油门与静音（与主菜单音效设置同步保存）；切到后台或失去窗口焦点自动暂停并释放全部输入。
+- 键盘：A/D 或左右方向键转向，W/上方向键油门，S/下方向键刹车，空格/左右 Shift 漂移，E/N/X/Ctrl 氮气，P 暂停。
 
 控制层使用真实 Android 按钮，支持独立多点触控、按下反馈、无障碍说明和至少 48dp 的按钮高度。不再用左半屏隐形的绝对位置控制转向。
 
@@ -40,9 +40,24 @@
 
 - 小米 SU7 车模署名（CC-BY-4.0）：This work is based on "Xiaomi SU7" (https://sketchfab.com/3d-models/xiaomi-su7-ca2cda599f5341068c992c9f44551bf9) by GT Cars: Hyperspeed (https://sketchfab.com/Car2022) licensed under CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)
 - 领克 08 车模署名（CC-BY-4.0）：This work is based on "lynk and co 08" (https://sketchfab.com/3d-models/lynk-and-co-08-9a2877b50c004e66a6650ebbf1fc1afa) by MattDoesBlender (https://sketchfab.com/MattDoesBlender) licensed under CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)
+- 法拉利 458 车模署名（CC-BY-4.0）：This work is based on "Ferrari 458 Italia | Detailed PBR Car Model" (https://sketchfab.com/3d-models/ferrari-458-italia-detailed-pbr-car-model-635c66af95794db0bf956e15f2eba29e) by uliana (https://sketchfab.com/uliana-) licensed under CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)
+- Kenney Racing Kit 赛道道具署名（CC0 1.0）："Racing Kit" by Kenney (https://kenney.nl/assets/racing-kit), CC0 1.0 Universal
+- 环境反射/清漆着色参考（MIT）：kart-royale, Copyright (c) 2026 Ryan Campbell, MIT License
 - 尾翼包配件署名（CC-BY-4.0）：This work is based on "Ultimate Car Spoiler Pack | Game-Ready" (https://sketchfab.com/3d-models/ultimate-car-spoiler-pack-game-ready-61834dfc0ef444e8a41e10477dd5318c) by DevPoly3D (https://sketchfab.com/DevPoly3D) licensed under CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)
 - 锻造多辐轮毂署名（CC-BY-4.0）：This work is based on "Car Wheel / rim" (https://sketchfab.com/3d-models/car-wheel-rim-232904121fff4e558b55ce724df7e47f) by ✮𝖀𝖓𝖋𝖔𝖗𝖌𝖊𝖙𝖙𝖆𝖇𝖑𝖊 𝕹𝖆𝖒𝖊✮ (https://sketchfab.com/austinchasejez23) licensed under CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)
 - Work Emotion 竞速轮毂署名（CC-BY-4.0）：This work is based on "Racing Wheel - Work Emotion CR-KAI" (https://sketchfab.com/3d-models/racing-wheel-work-emotion-cr-kai-3025fa1677784df99abcf1cd2a30c5fa) by NERO (https://sketchfab.com/gordeykomark) licensed under CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)
+
+## 1.2.0 核心手感、HUD 与表现升级（QQ 飞车方向）
+
+1. **漂移与小喷**：`racemechanics.h` 抽离纯逻辑状态机，支持速度/转向门槛入漂、反打微调漂移角度、更小过弯半径、轻度降速、按角度与时长倍增集气、松漂触发 0.65–1.10 秒小喷；配合车身横摆角、后轮漂移烟雾对象池（192 槽）、地面胎痕环缓冲（96 槽）、后轮霓虹集气光带与 HUD「漂移集气」条。
+2. **氮气改造与 AI 氮气**：被动自动回复降至原来的 12%，改为以漂移集气为主；满槽触发锁存超级大喷（强加速、+13° FOV 拉伸、1.5 倍火焰、26 条青色速度线），半槽亦可按住喷射；AI 在急弯模拟漂移集气并于弯后直道按概率触发氮气。
+3. **赛道加速带**：双赛道弯后直道各确定性布置 5 处发光箭头加速带，静态底座 + 每帧滚动发光箭头；玩家与 AI 压过均触发 1.25 秒冲刺加速、能量微补及特效。
+4. **HUD 全面升级**：左上实时排名/圈数卡片与闭合霓虹小地图（含玩家高亮方向标与 AI 彩点）；右上本圈/最佳/上圈/总计圈速与车型信息；右下圆形速度表（270° 刻度、红区、发光指针、数字 km/h、挡位）与贴合外圈的弧形氮气槽；开赛 3-2-1-GO 动态缩放 + 进度环演出。
+5. **画面提亮与场景增强**：提升夜景光照与饱和度（世界着色器与 PBR 车体着色器均做亮度与色彩提振）；新增弯道外侧发光箭头提示牌、无品牌中文霓虹广告牌（「极速」「弯道」「漂移」「狂飙」）、贴地柔和双层椭圆车底阴影与撞墙/碰车火花粒子。
+6. **程序合成音效**：`AudioEngine.java` 基于 `AudioTrack` 实时合成引擎声（含倒计时预踩油门）、风噪、漂移轮胎摩擦声、氮气大喷、漂移小喷、加速带合成扫频、倒计时 3-2-1 滴声与 GO 双音和弦及撞墙声，默认开启并支持主菜单/赛内静音。
+
+7. **法拉利 458、环境反射与工坊交互**：法拉利 458 接入为工坊第三台车（预览高模 302k 面 / 比赛 LOD 93k 面，比赛版加深玻璃并内置暗色座舱壳防透空），AI 池混排三车；三台车均切分四轮滚动节点与门/前盖/后舱铰链枢轴（脚本在 `scripts/process_ferrari458.py`、`scripts/process_lynkco08.py`、`scripts/process_su7.py`），工坊支持车门/引擎盖/后备箱开合动画、车灯开关（发光+地面光斑）与双指/按钮缩放；GLES 2.0 车体着色器新增解析式霓虹环境反射与双层清漆高光（参考 MIT `kart-royale`）。
+8. **产品级打磨与 Kenney 赛道 3**：统一高饱和霓虹视觉体系，新增设置页（流畅/均衡/高清画质分级、音效与程序合成 Synthwave BGM 音量、按键大小/左右手布局、帧率显示）、加载页、首次进赛可跳过的新手引导、结算三星评级动画、低帧率降档建议及 Kenney Racing Kit（CC0）第三条赛道「霓虹竞技场」。
 
 ## 回归检查
 
@@ -54,20 +69,19 @@ adb shell am instrument -w com.neonrush.game.test/com.neonrush.game.RaceControlI
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -v
 c++ -std=c++17 -O2 tests/raceinput_test.cpp -o /tmp/raceinput-test && /tmp/raceinput-test
 c++ -std=c++17 -O2 tests/citylayout_test.cpp -o /tmp/citylayout-test && /tmp/citylayout-test
+c++ -std=c++17 -O2 tests/carcustom_test.cpp -o /tmp/carcustom-test && /tmp/carcustom-test
+c++ -std=c++17 -O2 tests/racemechanics_test.cpp -o /tmp/racemechanics-test && /tmp/racemechanics-test
 ```
 
 设备测试使用系统注入的单指/双指操作，检查原生输入和实际车头变化，而非只检查按钮高亮。设备厂商限制系统注入 `ACTION_CANCEL`，该项通过应用窗口分发测试并结束系统手势；其余触控仍走系统输入。测试保存并恢复用户偏好。
 
-资源测试继续核验 GLB、许可、材质与 APK 一致性；原生测试包含 2001 组输入往返、非法值/边界、刹车优先、20 万次原子并发更新，以及城市布局最小赛道距离、紧发夹弯零侵入、窗格上限和确定性测试。
+资源测试继续核验 GLB、许可、材质与 APK 一致性；原生测试包含 2001 组输入往返、漂移位与刹车优先、非法值/边界、20 万次原子并发更新、城市布局安全距离/窗格上限/确定性、汽车工坊挂点/配色校验，以及漂移集气/小喷、双赛道加速带布局与触发、实时排名与 AI 氮气逻辑测试。
 
-## 本轮已执行的验证
+## 本轮已执行的验证（1.2.0）
 
-- 夜色霓虹城市街头 + 氮气尾焰/刹车增亮/高速速度线 + dl 在线更新 + 图片素材接入（应用图标、主菜单背景、赛道卡片）与代码审查修复，在本机离线执行了：
-  - `tests/test_vehicle_asset.py`：4 项模型/结构/材质/许可测试通过，1 项 APK 内容校验因未构建 APK 而跳过。
-  - `tests/raceinput_test.cpp`：2001 组原生输入往返与 20 万次并发更新测试通过。
-  - `tests/citylayout_test.cpp`：双赛道与紧发夹弯安全距离、排斥区、防重叠、窗格上限、交替路灯及确定性测试全部通过。
-  - `tests/UpdateManifestTest.java`（JDK 17 纯 JVM 测试）：覆盖新版/同版/旧版比较、完整中文清单解析与额外字段兼容、各必填字段缺失/类型错误拦截、非法协议/域名/前缀/路径穿越 URL 拦截、64 位小写 SHA-256 校验及 `UpdateApkProvider` 路径防穿越校验。
-  - `javac`（JDK 17 + `android-36/android.jar`）全量 Java 源码编译检查通过。
-- 图片素材来源与接入：应用图标（`mipmap-*/ic_launcher.png`、`ic_launcher_round.png`）、主菜单背景（`assets/images/menu-bg.jpg`）及赛道选择卡片（`assets/images/track-sunset.jpg`、`assets/images/track-mountain.jpg`）由 mengmaai 生图公益站于 2026-12-22 串行生成；主菜单与赛道卡片均采用 `BitmapFactory.Options` `inSampleSize` + `RGB_565` 采样加载并在销毁时回收，图片加载失败自动回退纯色/文字样式。
-- 在线更新约定：清单固定走 `https://dl.751152.xyz/neonrush/latest.json`（与 `updates/` 前缀隔离），强制更新（`forceUpdate=true`）时不提供「稍后」按钮并阻止进入/重启比赛；发布使用 `scripts/publish-dl.sh`，release 签名通过不提交的 `keystore.properties` 读取。
-- 本轮**未执行** Android Gradle 构建、APK 打包、Android Lint、GLES 2.0 驱动实机着色器编译、真机视觉/亮度/菜单背景与赛道卡片排版（含 640x360dp 小屏横屏）检查、低端机帧率实测，以及**真机上的在线更新下载、Android 8+「安装未知应用」授权跳转返回继续安装、与跨版本覆盖安装签名一致性验证**（既有 20 项真机场景与 Debug/Lint 记录来自此前版本，需在构建并上真机后完整回归）。
+- Python 资源单元测试：`PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -v`（20 项全部通过，覆盖 ToyCar、Xiaomi SU7 11 节点切割、Lynk & Co 08 & 改装件、Ferrari 458 预览/比赛 LOD 与暗色座舱壳、Kenney Racing Kit 10 个 CC0 道具及赛道 3 卡片图）。
+- C++ 原生单元测试：`raceinput_test.cpp`、`citylayout_test.cpp`（含赛道 3 霓虹竞技场）、`carcustom_test.cpp`（含三车挂点/交互铰链动画/三档画质预算）、`racemechanics_test.cpp`（含三赛道加速带与有序 Q1/Q2/Q3 检查点防跳圈）全部通过。
+- 在线更新纯 JVM 测试：`UpdateManifestTest`（86 项断言通过）。
+- 全量 Java 编译：`javac -encoding UTF-8`（JDK 17 + `android-36/android.jar`）编译全部主源码与 `androidTest` 通过。
+- NDK arm64-v8a 编译链接：Android NDK 28.2.13676358 + CMake 3.22.1 零警告编译并链接 `libneonrush.so` 成功。
+- 本轮**未执行**：APK 构建打包、Android Lint、真机 GLES 2.0 着色器实测、真机法拉利/SU7/领克 08 门盖开合穿模目视确认、真机漂移/小喷/大喷手感与参数微调、Kenney 赛道 3 实景、Synthwave BGM/音效外放听感、中端机 6 车帧率实测及切后台恢复实机验证。

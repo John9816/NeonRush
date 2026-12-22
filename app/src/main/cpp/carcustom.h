@@ -1,4 +1,5 @@
-// Shared vehicle workshop customization model, palettes, and measured mount tables.
+// Shared vehicle workshop customization model, palettes, measured mount tables,
+// interactive workshop door/hood/trunk hinge pivots, and performance quality presets.
 #pragma once
 #include <cstdint>
 
@@ -6,7 +7,8 @@ namespace CarCustom {
 
 static constexpr int BODY_SU7 = 0;
 static constexpr int BODY_LYNK08 = 1;
-static constexpr int BODY_COUNT = 2;
+static constexpr int BODY_FERRARI458 = 2;
+static constexpr int BODY_COUNT = 3;
 
 static constexpr int WRAP_SOLID = 0;
 static constexpr int WRAP_GRADIENT = 1;
@@ -48,6 +50,11 @@ static constexpr int EXHAUST_GREEN = 2;
 static constexpr int EXHAUST_ORANGE = 3;
 static constexpr int EXHAUST_COUNT = 4;
 
+static constexpr int QUALITY_LOW = 0;     // 流畅
+static constexpr int QUALITY_MEDIUM = 1;  // 均衡
+static constexpr int QUALITY_HIGH = 2;    // 高清
+static constexpr int QUALITY_COUNT = 3;
+
 struct Config {
     int bodyModel = BODY_SU7;
     uint32_t paintRgb = 0x1CA6D4;
@@ -57,6 +64,44 @@ struct Config {
     int wheelColor = WHEEL_COL_SILVER;
     int underglowColor = UNDERGLOW_OFF;
     int exhaustColor = EXHAUST_BLUE;
+};
+
+// Preview-only workshop interactive state (never persisted to save keys).
+struct InteractState {
+    bool doorsOpen = false;
+    bool hoodOpen = false;
+    bool trunkOpen = false;
+    bool lightsOn = true;
+    float doorAnim = 0.f;   // 0..1 smooth animation progress
+    float hoodAnim = 0.f;   // 0..1 smooth animation progress
+    float trunkAnim = 0.f;  // 0..1 smooth animation progress
+};
+
+// Calibrated hinge pivots & capability flags per vehicle (in normalized 4.50m car-local coords).
+struct VehicleInteract {
+    bool hasDoors = true;
+    bool hasRearDoors = true;
+    bool hasHood = true;
+    bool hasTrunk = true;
+    float doorFLPivot[3];
+    float doorFRPivot[3];
+    float doorRLPivot[3];
+    float doorRRPivot[3];
+    float hoodPivot[3];
+    float trunkPivot[3];
+    float doorMaxRad;
+    float hoodMaxRad;
+    float trunkMaxRad;
+    float headlightPos[2][3]; // left (+X), right (-X)
+};
+
+// Graphics & FX budget derived from QualityTier.
+struct QualityBudget {
+    int maxParticles;
+    int maxSkids;
+    bool enableShadows;
+    float reflectionQuality;  // 0.0 = low (simple sky), 0.5 = medium, 1.0 = high (full neon env + dual clearcoat)
+    float detailedCarDist;    // max distance (m) for detailed GLB AI cars
 };
 
 static inline int clampInt(int v, int lo, int hi) {
@@ -73,6 +118,17 @@ static inline Config sanitize(Config c) {
     c.underglowColor = clampInt(c.underglowColor, 0, UNDERGLOW_COUNT - 1);
     c.exhaustColor = clampInt(c.exhaustColor, 0, EXHAUST_COUNT - 1);
     return c;
+}
+
+static inline QualityBudget qualityBudget(int tier) {
+    switch (clampInt(tier, 0, QUALITY_COUNT - 1)) {
+        case QUALITY_LOW:
+            return { 64, 32, false, 0.15f, 42.f };
+        case QUALITY_MEDIUM:
+            return { 128, 64, true, 0.60f, 58.f };
+        default:
+            return { 192, 96, true, 1.00f, 72.f };
+    }
 }
 
 static inline uint32_t wheelColorRgb(int idx) {
@@ -117,18 +173,15 @@ static inline uint32_t wrapSecondaryRgb(uint32_t paintRgb, int wrapStyle) {
     const unsigned b = paintRgb & 255u;
     const unsigned luma = (r * 77u + g * 150u + b * 29u) >> 8;
     if (wrapStyle == WRAP_STRIPES) {
-        // High-contrast racing stripes: crisp white on dark paints, deep carbon-black on light paints.
         return luma > 165u ? 0x141820u : 0xF2F6FCu;
     }
     if (wrapStyle == WRAP_NEON_EDGE) {
-        // Vivid cyber glow color: pick bright neon tint matching or complementing paint hue.
         if (b >= r && b >= g) return 0x00F0FFu;
         if (r > g + 35u && r > b + 20u) return 0xFF3898u;
         if (g > r + 20u) return 0x28FF88u;
         return 0x20E8FFu;
     }
     if (wrapStyle == WRAP_GRADIENT) {
-        // Harmonious rear-to-front contrasting tone.
         if (luma < 45u) return 0x2468A8u;
         if (luma > 195u) return 0x1E6BA8u;
         if (b > r + 20u) return 0x7E2CE0u; // blue -> violet
@@ -158,12 +211,37 @@ struct VehicleMounts {
 };
 
 static inline VehicleMounts vehicleMounts(int bodyModel) {
+    if (bodyModel == BODY_FERRARI458) {
+        // Measured from normalized Ferrari458-preview/race.glb (2.245 x 1.195 x 4.500 m):
+        //   P_Zero__vulcanised_rubber centers: FL(+0.833,0.352,+1.151), FR(-0.820,0.352,+1.150),
+        //                                      RL(+0.811,0.352,-1.482), RR(-0.815,0.352,-1.483)
+        //   Tire outer diam 0.704m; Paris__anthracite/diamond_cut rim outer diam 0.560m, width 0.256..0.282m
+        //   Rear deck behind V8 glass cover (z=-1.58..-0.49): flat deck at Z=-2.01m, Y~0.895m
+        //   Rear bumper plate recess at Y~0.505m, Z=-2.241m; center triple exhaust at X=±0.14m, Y=0.28m, Z=-2.22m
+        return {
+            {
+                {  0.833f, 0.352f,  1.151f },
+                { -0.820f, 0.352f,  1.150f },
+                {  0.811f, 0.352f, -1.482f },
+                { -0.815f, 0.352f, -1.483f },
+            },
+            0.558f,
+            0.258f,
+            0.352f,
+            { 0.f, 0.885f, -2.01f },
+            1.42f,
+            0.02f,
+            { 0.f, 0.505f, -2.256f },
+            0.205f,
+            0.056f,
+            0.04f,
+            0.14f,
+            0.28f,
+            -2.22f,
+        };
+    }
     if (bodyModel == BODY_LYNK08) {
         // Measured from normalized LynkCo08.glb (2.025 x 1.567 x 4.500 m):
-        //   TireMtl centers: (±0.760, 0.348, +1.373 / -1.283), outer diam 0.695m, inner bead ~0.483..0.582m
-        //   RimMtl outer diam 0.582m, width 0.234m
-        //   Rear roof/tailgate upper edge: X[-0.636,+0.637], Y~1.480m, Z~-1.72m
-        //   Rear bumper plate recess (EXT_5_106): X[-0.22,+0.22], Y[0.515,0.645], Z=-2.244m
         return {
             {
                 {  0.760f, 0.348f,  1.373f },
@@ -187,11 +265,6 @@ static inline VehicleMounts vehicleMounts(int bodyModel) {
         };
     }
     // Measured from normalized XiaomiSU7.glb (2.018 x 1.294 x 4.500 m):
-    //   Mesh3Mtl centers: FL(+0.774,0.325,+1.355), FR(-0.755,0.325,+1.361),
-    //                     RL(+0.778,0.325,-1.358), RR(-0.781,0.325,-1.337)
-    //   Mesh3Mtl outer diam 0.505m, width 0.219m; tire outer diam 0.649m
-    //   Rear trunk deck at Z=-2.02m: Y~0.905m, trunk width ~1.48m
-    //   Rear bumper plate recess at Y[0.46,0.58]: Z=-2.244m
     return {
         {
             {  0.774f, 0.325f,  1.355f },
@@ -213,6 +286,64 @@ static inline VehicleMounts vehicleMounts(int bodyModel) {
         0.24f,
         -2.17f,
     };
+}
+
+static inline VehicleInteract vehicleInteract(int bodyModel) {
+    if (bodyModel == BODY_FERRARI458) {
+        return {
+            true, false, true, true,
+            {  0.845f, 0.540f,  0.705f },
+            { -0.845f, 0.540f,  0.705f },
+            {  0.845f, 0.540f,  0.705f },
+            { -0.845f, 0.540f,  0.705f },
+            {  0.000f, 0.805f,  0.885f },
+            {  0.000f, 1.165f, -0.515f },
+            0.96f,
+            0.58f,
+            0.66f,
+            { {  0.69f, 0.59f, 1.86f }, { -0.69f, 0.59f, 1.86f } }
+        };
+    }
+    if (bodyModel == BODY_LYNK08) {
+        return {
+            true, true, true, true,
+            {  0.840f, 0.720f,  0.905f },
+            { -0.840f, 0.720f,  0.905f },
+            {  0.840f, 0.720f, -0.095f },
+            { -0.840f, 0.720f, -0.095f },
+            {  0.000f, 1.060f,  1.105f },
+            {  0.000f, 1.485f, -1.430f },
+            0.92f,
+            0.56f,
+            0.78f,
+            { {  0.66f, 0.88f, 2.10f }, { -0.66f, 0.88f, 2.10f } }
+        };
+    }
+    // Xiaomi SU7
+    return {
+        true, true, true, true,
+        {  0.840f, 0.550f,  0.810f },
+        { -0.840f, 0.550f,  0.810f },
+        {  0.840f, 0.550f, -0.195f },
+        { -0.840f, 0.550f, -0.195f },
+        {  0.000f, 0.848f,  0.935f },
+        {  0.000f, 0.968f, -1.725f },
+        0.92f,
+        0.58f,
+        0.74f,
+        { {  0.68f, 0.56f, 2.06f }, { -0.68f, 0.56f, 2.06f } }
+    };
+}
+
+// Smooth exponential approach for workshop door/hood/trunk open animations (zero alloc).
+static inline float stepInteractAnim(float current, bool targetOpen, float dt) {
+    const float target = targetOpen ? 1.f : 0.f;
+    if (dt <= 0.f) return current;
+    const float rate = 7.5f;
+    float next = current + (target - current) * (1.f - (dt * rate > 10.f ? 0.f : 1.f / (1.f + dt * rate + 0.5f * dt * rate * dt * rate)));
+    if (next < 0.001f && !targetOpen) next = 0.f;
+    if (next > 0.999f && targetOpen) next = 1.f;
+    return next < 0.f ? 0.f : (next > 1.f ? 1.f : next);
 }
 
 } // namespace CarCustom

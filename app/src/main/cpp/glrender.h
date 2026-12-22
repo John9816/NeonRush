@@ -224,8 +224,8 @@ public:
     GLuint meshProg = 0, meshVbo = 0, staticVbo = 0;
     size_t staticVertCount = 0;
     GLint mPos = -1, mNor = -1, mCol = -1, mMVP = -1, mModel = -1, mCam = -1, mFog = -1, mSun = -1;
-    // 3D additive FX (nitro exhaust cones, brake light flares)
-    GLuint fxProg = 0, fxVbo = 0;
+    // 3D additive FX (nitro exhaust cones, brake light flares, sparks, boost pads)
+    GLuint fxProg = 0, fxVbo = 0, alphaFxVbo = 0;
     GLint fxPos = -1, fxCol = -1, fxMVP = -1;
     // 2D
     GLuint flatProg = 0, flatVbo = 0;
@@ -237,6 +237,7 @@ public:
 
     MeshBatch mesh;
     MeshBatch fxMesh;
+    MeshBatch alphaFxMesh;
     Batch ui;
 
     Mat4 viewProj;
@@ -267,7 +268,7 @@ public:
     }
 
     void init() {
-        // ---- 3D lit pass (dusk/night ambient + warm horizon key + alpha-encoded emissive) ----
+        // ---- 3D lit pass (bright high-saturation neon-arcade lighting + alpha-encoded emissive) ----
         static const char* MVS =
             "attribute vec3 aPos; attribute vec3 aNor; attribute vec4 aCol;\n"
             "uniform mat4 uMVP; uniform mat4 uModel; uniform vec3 uCam; uniform vec2 uFog;\n"
@@ -276,21 +277,29 @@ public:
             "  vec4 wp = uModel * vec4(aPos, 1.0);\n"
             "  gl_Position = uMVP * wp;\n"
             "  vec3 N = normalize((uModel * vec4(aNor, 0.0)).xyz);\n"
-            "  float d = max(dot(N, normalize(vec3(0.42, 0.52, 0.46))), 0.0);\n"
+            "  float d = max(dot(N, normalize(vec3(0.42, 0.68, 0.48))), 0.0);\n"
+            "  float backFill = max(dot(N, normalize(vec3(-0.48, 0.46, -0.52))), 0.0);\n"
             "  float sky = 0.5 + 0.5 * N.y;\n"
-            "  vec3 ambient = mix(vec3(0.24, 0.25, 0.36), vec3(0.38, 0.36, 0.54), sky);\n"
-            "  vec3 direct = vec3(0.54, 0.44, 0.48) * d;\n"
+            "  vec3 ambient = mix(vec3(0.46, 0.48, 0.68), vec3(0.68, 0.66, 0.90), sky);\n"
+            "  vec3 direct = vec3(0.84, 0.76, 0.84) * d + vec3(0.24, 0.40, 0.62) * backFill;\n"
             "  vec3 lit = aCol.rgb * (ambient + direct);\n"
             "  float emissive = 1.0 - clamp(aCol.a, 0.0, 1.0);\n"
-            "  vCol = mix(lit, aCol.rgb, emissive);\n"
+            "  vCol = mix(lit, aCol.rgb * 1.18, emissive);\n"
             "  float dist = length(wp.xyz - uCam);\n"
             "  float rawFog = clamp((dist - uFog.x) / max(1.0, uFog.y - uFog.x), 0.0, 1.0);\n"
-            "  vFog = rawFog * (1.0 - 0.35 * emissive);\n"
+            "  vFog = rawFog * (1.0 - 0.45 * emissive);\n"
             "}\n";
         static const char* MFS =
             "precision mediump float; varying vec3 vCol; varying float vFog;\n"
             "uniform vec3 uFogColor;\n"
-            "void main(){ vec3 c = mix(vCol, uFogColor, vFog * vFog); gl_FragColor = vec4(c, 1.0); }\n";
+            "void main(){\n"
+            "  vec3 c = vCol;\n"
+            "  c = (c * (2.20 * c + 0.05)) / (c * (2.10 * c + 0.52) + 0.14);\n"
+            "  float luma = dot(c, vec3(0.299, 0.587, 0.114));\n"
+            "  vec3 sat = mix(vec3(luma), c, 1.20);\n"
+            "  c = mix(clamp(sat, 0.0, 1.0), uFogColor, vFog * vFog);\n"
+            "  gl_FragColor = vec4(c, 1.0);\n"
+            "}\n";
         const char* mAttribs[] = { "aPos", "aNor", "aCol" };
         meshProg = link(MVS, MFS, mAttribs, 3);
         mPos = glGetAttribLocation(meshProg, "aPos");
@@ -306,7 +315,7 @@ public:
         staticVertCount = 0;
         mesh.reserve(16000);
 
-        // ---- 3D additive FX pass (nitro exhaust flames & brake light flares) ----
+        // ---- 3D FX pass (additive nitro/sparks/boost-pads + alpha shadows/smoke/skids) ----
         static const char* FXVS =
             "attribute vec3 aPos; attribute vec4 aCol;\n"
             "uniform mat4 uMVP;\n"
@@ -321,7 +330,9 @@ public:
         fxCol = glGetAttribLocation(fxProg, "aCol");
         fxMVP = glGetUniformLocation(fxProg, "uMVP");
         glGenBuffers(1, &fxVbo);
-        fxMesh.reserve(4000);
+        glGenBuffers(1, &alphaFxVbo);
+        fxMesh.reserve(6000);
+        alphaFxMesh.reserve(6000);
 
         // ---- 2D flat pass ----
         static const char* FVS =
@@ -409,7 +420,7 @@ public:
         camTanY = tanY; camAspect = aspect;
     }
 
-    void begin() { mesh.clear(); fxMesh.clear(); ui.clear(); }
+    void begin() { mesh.clear(); fxMesh.clear(); alphaFxMesh.clear(); ui.clear(); }
 
     // Upload the static world mesh once on track build or GL context recreation.
     void uploadStaticMesh(const std::vector<float>& data) {
@@ -420,7 +431,7 @@ public:
         glBindBuffer(GL_ARRAY_BUFFER, 0);
     }
 
-    // Upload dynamic per-frame geometry (fallback cars + 3D additive FX).
+    // Upload dynamic per-frame geometry (fallback cars + 3D additive & alpha FX).
     void uploadMesh() {
         if (!ready) return;
         if (!mesh.empty()) {
@@ -430,6 +441,10 @@ public:
         if (!fxMesh.empty()) {
             glBindBuffer(GL_ARRAY_BUFFER, fxVbo);
             glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(fxMesh.v.size() * sizeof(float)), fxMesh.v.data(), GL_DYNAMIC_DRAW);
+        }
+        if (!alphaFxMesh.empty()) {
+            glBindBuffer(GL_ARRAY_BUFFER, alphaFxVbo);
+            glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(alphaFxMesh.v.size() * sizeof(float)), alphaFxMesh.v.data(), GL_DYNAMIC_DRAW);
         }
         glBindBuffer(GL_ARRAY_BUFFER, 0);
     }
@@ -508,7 +523,30 @@ public:
         glBindBuffer(GL_ARRAY_BUFFER, 0);
     }
 
-    // Additive depth-tested 3D speed/light effects (nitro flames, brake light glow).
+    // Standard alpha-blended depth-tested 3D FX (car ground shadows, tire smoke, skid marks).
+    void drawAlphaFx() {
+        if (!ready || alphaFxMesh.empty() || fxPos < 0 || fxCol < 0 || W <= 0 || H <= 0) return;
+        glEnable(GL_DEPTH_TEST);
+        glDepthMask(GL_FALSE);
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        glUseProgram(fxProg);
+        glUniformMatrix4fv(fxMVP, 1, GL_FALSE, viewProj.m);
+        glBindBuffer(GL_ARRAY_BUFFER, alphaFxVbo);
+        const int stride = 10 * sizeof(float);
+        glEnableVertexAttribArray(fxPos);
+        glEnableVertexAttribArray(fxCol);
+        glVertexAttribPointer(fxPos, 3, GL_FLOAT, GL_FALSE, stride, (const void*)0);
+        glVertexAttribPointer(fxCol, 4, GL_FLOAT, GL_FALSE, stride, (const void*)(6 * sizeof(float)));
+        glDrawArrays(GL_TRIANGLES, 0, GLsizei(alphaFxMesh.v.size() / 10));
+        glDisableVertexAttribArray(fxPos);
+        glDisableVertexAttribArray(fxCol);
+        glBindBuffer(GL_ARRAY_BUFFER, 0);
+        glDepthMask(GL_TRUE);
+        glDisable(GL_BLEND);
+    }
+
+    // Additive depth-tested 3D speed/light effects (nitro flames, brake light glow, sparks, boost pads).
     void drawFx() {
         if (!ready || fxMesh.empty() || fxPos < 0 || fxCol < 0 || W <= 0 || H <= 0) return;
         glEnable(GL_DEPTH_TEST);

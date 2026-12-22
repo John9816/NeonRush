@@ -1,5 +1,5 @@
-// Offline glTF vehicles & aftermarket workshop parts shared across instances;
-// GPU uploads occur only on the GL thread.
+// Offline glTF vehicles, aftermarket workshop parts, interactive door/hood/trunk
+// animation, and static Kenney Racing Kit prop baking; GPU uploads occur only on GL thread.
 #pragma once
 #include "glrender.h"
 #include "carcustom.h"
@@ -9,27 +9,51 @@
 
 class CarAsset {
 public:
-    enum class ModelKind { None, XiaomiSU7, LynkCo08, ToyCar };
+    enum class ModelKind { None, XiaomiSU7, LynkCo08, Ferrari458, ToyCar };
 
     bool load(AAssetManager* assets);
-    bool ready() const { return program != 0 && (vehicles[0].ready || vehicles[1].ready || fallback.ready); }
+    // Lazy-load high-poly Ferrari 458 showcase GLB on GL thread when entering workshop.
+    bool ensureFerrariPreview(AAssetManager* assets);
+
+    bool ready() const {
+        return program != 0 &&
+               (vehicles[0].ready || vehicles[1].ready || vehicles[2].ready || fallback.ready);
+    }
     bool hasModel(int bodyModel) const;
     ModelKind resolvedKind(int bodyModel) const;
     bool isSu7(int bodyModel) const { return resolvedKind(bodyModel) == ModelKind::XiaomiSU7; }
     bool isLynk08(int bodyModel) const { return resolvedKind(bodyModel) == ModelKind::LynkCo08; }
+    bool isFerrari(int bodyModel) const { return resolvedKind(bodyModel) == ModelKind::Ferrari458; }
 
     void updatePlateTexture(const uint8_t* rgba, int w, int h);
 
-    // Draw a vehicle with full workshop customization (paint, wrap, spoiler, rims, plate).
+    // Draw a vehicle with full workshop customization, wheel roll, interactive door/hood/trunk
+    // open animations, headlight switch, and quality-scaled procedural neon environment reflections.
     void draw(const Renderer& renderer, const Mat4& root, const CarCustom::Config& cfg,
-              float wheelSpin, bool showPlate, bool glassPass) const;
+              float wheelSpin, bool showPlate, bool glassPass,
+              const CarCustom::InteractState* interact = nullptr,
+              bool usePreviewModel = false,
+              float reflectQuality = 1.f) const;
 
-    // Convenience overload for default/AI vehicles (solid paint, stock rims, no spoiler/plate).
-    void draw(const Renderer& renderer, const Mat4& root, int bodyModel, Color paint, bool glassPass) const;
+    // Convenience overload for default/AI vehicles (solid paint, stock rims, rolling wheels).
+    void draw(const Renderer& renderer, const Mat4& root, int bodyModel, Color paint,
+              bool glassPass, float wheelSpin = 0.f, float reflectQuality = 1.f) const;
+
+    // Bake a static self-contained GLB (e.g., Kenney Racing Kit CC0 prop) directly into a MeshBatch.
+    // Returns number of triangles appended (0 on failure).
+    static size_t bakeGlbIntoMeshBatch(AAssetManager* assets, const char* assetPath,
+                                       const Mat4& xform, MeshBatch& out,
+                                       float scaleX = 1.f, float scaleY = 1.f, float scaleZ = 1.f);
 
 private:
     enum class PaintMode { None = 0, GreenMask = 1, ReplaceBase = 2, WheelTint = 3 };
     enum class AlphaStyle { Opaque = 0, Mask = 1, TransmissionGlass = 2, BlendGlass = 3, BlendTexture = 4 };
+    enum class PartGroup : uint8_t {
+        Body = 0,
+        WheelFL, WheelFR, WheelRL, WheelRR,
+        DoorFL, DoorFR, DoorRL, DoorRR,
+        Hood, Trunk
+    };
 
     struct Part {
         GLuint vbo = 0;
@@ -45,8 +69,11 @@ private:
         bool hasAO = false;
         bool transparent = false;
         bool isRim = false;
+        bool isHeadlight = false;
+        bool isTaillight = false;
         AlphaStyle alphaStyle = AlphaStyle::Opaque;
         PaintMode paintMode = PaintMode::None;
+        PartGroup group = PartGroup::Body;
     };
 
     struct MeshBundle {
@@ -61,14 +88,17 @@ private:
         GLint paint = -1, paint2 = -1, wrapStyle = -1, wheelTint = -1;
         GLint base = -1, emissive = -1, material = -1;
         GLint uv = -1, normalScale = -1, tint = -1, alphaMode = -1;
+        GLint reflectQuality = -1;
         GLint samplers[5] = { -1, -1, -1, -1, -1 };
     };
 
     struct LoadProfile {
         const char* assetPath;
         const char* label;
-        const char* paintMaterial;
-        const char* rimMaterial;
+        const char* paintMaterials[2];
+        const char* rimMaterials[4];
+        const char* headlightMaterials[4];
+        const char* taillightMaterials[4];
         const char* excludeNode;
         ModelKind kind;
         PaintMode paintMode;
@@ -84,8 +114,10 @@ private:
     GLuint plateFrameVbo = 0;
     Uniforms u{};
 
-    MeshBundle vehicles[CarCustom::BODY_COUNT]; // 0 = XiaomiSU7, 1 = LynkCo08
-    MeshBundle fallback;                        // ToyCar fallback if both fail
+    MeshBundle vehicles[CarCustom::BODY_COUNT]; // 0 = XiaomiSU7, 1 = LynkCo08, 2 = Ferrari458-race
+    MeshBundle ferrariPreview;                  // High-poly Ferrari458-preview for workshop showcase
+    bool ferrariPreviewAttempted = false;
+    MeshBundle fallback;                        // ToyCar fallback if all fail
     MeshBundle spoilers[CarCustom::SPOILER_COUNT - 1]; // 0..3 -> styles 1..4
     MeshBundle wheels[CarCustom::WHEEL_COUNT - 1];     // 0 = wheel-rim, 1 = work-emotion
     std::vector<GLuint> ownedTextures;
@@ -96,9 +128,19 @@ private:
     void loadWheelAsset(AAssetManager* assets, const char* assetPath, const char* label,
                         bool swapZToX, const char* skipNode, const char* tintMatName, MeshBundle& out);
     void buildPlateGeometry();
-    const MeshBundle* resolveBundle(int bodyModel) const;
+    const MeshBundle* resolveBundle(int bodyModel, bool usePreviewModel) const;
+    static PartGroup parsePartGroup(const char* nodeName);
+    static Mat4 groupMatrix(PartGroup grp, const Mat4& root,
+                            const CarCustom::VehicleMounts& mounts,
+                            const CarCustom::VehicleInteract& inter,
+                            float wheelSpin,
+                            const CarCustom::InteractState* interact);
     void drawPartList(const std::vector<Part>& list, const Mat4& root, int wrapMode,
-                      bool hideOriginalRim, bool tintOriginalRim, bool isSpoiler) const;
+                      bool hideOriginalRim, bool tintOriginalRim, bool isSpoiler,
+                      const CarCustom::VehicleMounts* mounts,
+                      const CarCustom::VehicleInteract* inter,
+                      float wheelSpin,
+                      const CarCustom::InteractState* interact) const;
     void drawPlate(const Mat4& root, const CarCustom::VehicleMounts& mounts) const;
     void cacheUniforms();
     void resetState();

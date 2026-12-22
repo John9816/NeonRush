@@ -85,12 +85,20 @@ class XiaomiSu7AssetTest(unittest.TestCase):
         return [struct.unpack_from("<fff", self.binary, offset + k * stride) for k in range(acc["count"])]
 
     def test_glb_structure_and_counts(self):
-        self.assertEqual(len(self.doc["nodes"]), 32)
-        self.assertEqual(len(self.doc["meshes"]), 30)
+        expected_nodes = [
+            "body",
+            "wheel_fl", "wheel_fr", "wheel_rl", "wheel_rr",
+            "door_fl", "door_fr", "door_rl", "door_rr",
+            "hood", "trunk",
+        ]
+        node_names = [n.get("name") for n in self.doc["nodes"]]
+        self.assertEqual(node_names, expected_nodes)
+        self.assertEqual(len(self.doc["meshes"]), len(expected_nodes))
         self.assertEqual(len(self.doc["materials"]), 24)
         self.assertEqual(len(self.doc["textures"]), 18)
         self.assertEqual(len(self.doc["images"]), 18)
         self.assertEqual(self.doc.get("extensionsUsed"), ["KHR_materials_emissive_strength"])
+        self.assertNotIn("KHR_mesh_quantization", self.doc.get("extensionsRequired", []))
         for buf in self.doc["buffers"]:
             self.assertNotIn("uri", buf)
         for bv in self.doc["bufferViews"]:
@@ -98,22 +106,20 @@ class XiaomiSu7AssetTest(unittest.TestCase):
 
         triangles = 0
         for node in self.doc["nodes"]:
-            if "mesh" not in node:
-                continue
+            self.assertIn("mesh", node)
             for prim in self.doc["meshes"][node["mesh"]]["primitives"]:
                 self.assertEqual(prim.get("mode", 4), 4)
                 for attr in ("POSITION", "NORMAL", "TEXCOORD_0"):
                     self.assertIn(attr, prim["attributes"])
+                    self.assertEqual(self.doc["accessors"][prim["attributes"][attr]]["componentType"], 5126)
                 idx_acc = self.doc["accessors"][prim["indices"]]
                 self.assertEqual(idx_acc["count"] % 3, 0)
                 triangles += idx_acc["count"] // 3
-        self.assertEqual(triangles, 92410)
+        self.assertEqual(triangles, 92434)
 
     def test_transformed_bounds_proportions_and_orientation(self):
         mats = self._world_matrices()
-        root = self.doc["nodes"][0]
-        self.assertEqual(root.get("name"), "Sketchfab_model")
-        self.assertIn("matrix", root)
+        self.assertEqual(self.doc["nodes"][0].get("name"), "body")
 
         all_world = []
         by_mat = {}
@@ -129,39 +135,30 @@ class XiaomiSu7AssetTest(unittest.TestCase):
 
         lo = [min(p[c] for p in all_world) for c in range(3)]
         hi = [max(p[c] for p in all_world) for c in range(3)]
-        span = [hi[c] - lo[c] for c in range(3)]
-        cx, cz = (lo[0] + hi[0]) * 0.5, (lo[2] + hi[2]) * 0.5
+        width = hi[0] - lo[0]
+        height = hi[1] - lo[1]
+        length = hi[2] - lo[2]
 
-        # Normalize to game vehicle length 4.50m, Y grounded, 180-deg Y rotation (+Z forward)
-        scale = 4.5 / span[2]
-        width = span[0] * scale
-        height = span[1] * scale
-        length = span[2] * scale
-
-        # Real Xiaomi SU7: L=4.997m, W(with mirrors)~2.24m (W/L~0.448), H=1.440m (H/L~0.288)
-        self.assertAlmostEqual(length, 4.50, places=4)
-        self.assertTrue(1.95 < width < 2.10, f"Unexpected SU7 scaled width: {width:.3f}m")
-        self.assertTrue(1.25 < height < 1.35, f"Unexpected SU7 scaled height: {height:.3f}m")
+        # Pre-normalized to game vehicle length 4.50m, Y grounded, +Z forward
+        self.assertAlmostEqual(length, 4.50, places=3)
+        self.assertTrue(1.95 < width < 2.10, f"Unexpected SU7 width: {width:.3f}m")
+        self.assertTrue(1.25 < height < 1.35, f"Unexpected SU7 height: {height:.3f}m")
         self.assertTrue(0.43 < width / length < 0.47)
         self.assertTrue(0.27 < height / length < 0.31)
 
-        def to_game(p):
-            return (-(p[0] - cx) * scale, (p[1] - lo[1]) * scale, -(p[2] - cz) * scale)
-
         # Verify grounding and centering
-        game_all = [to_game(p) for p in all_world]
-        self.assertAlmostEqual(min(p[1] for p in game_all), 0.0, places=5)
-        self.assertAlmostEqual(min(p[0] for p in game_all) + max(p[0] for p in game_all), 0.0, places=4)
-        self.assertAlmostEqual(min(p[2] for p in game_all) + max(p[2] for p in game_all), 0.0, places=4)
+        self.assertAlmostEqual(lo[1], 0.0, places=4)
+        self.assertAlmostEqual(lo[0] + hi[0], 0.0, places=3)
+        self.assertAlmostEqual(lo[2] + hi[2], 0.0, places=3)
 
-        # Verify front/rear orientation after 180-deg Y rotation: headlights at +Z, rear taillights at -Z
-        headlights = [to_game(p) for p in by_mat["Mesh62Mtl"]]
-        taillight_lens = [to_game(p) for p in by_mat["Mesh71Mtl"]]
+        # Verify front/rear orientation: headlights at +Z, rear taillights at -Z
+        headlights = by_mat["Mesh62Mtl"]
+        taillight_lens = by_mat["Mesh71Mtl"]
         self.assertGreater(min(p[2] for p in headlights), 1.5)
         self.assertLess(max(p[2] for p in taillight_lens), -1.8)
 
         # Verify wheelbase aligns with game WHEELBASE = 2.70m
-        wheels = [to_game(p) for p in by_mat["Mesh1Mtl"]]
+        wheels = by_mat["Mesh1Mtl"]
         front_w = [p[2] for p in wheels if p[2] > 0]
         rear_w = [p[2] for p in wheels if p[2] < 0]
         wheelbase = 0.5 * (min(front_w) + max(front_w)) - 0.5 * (min(rear_w) + max(rear_w))

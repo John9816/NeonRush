@@ -11,44 +11,60 @@ import android.view.View;
 import java.util.Locale;
 
 /**
- * In-race HUD for APEX CIRCUIT, drawn entirely on a Canvas on top of the GL surface.
+ * QQ-Speed-inspired in-race HUD for NeonRush (极夜狂飙), drawn on a Canvas over the GL surface.
  *
- * Non-interactive race telemetry. RaceControlsView owns the visible touch buttons.
- *
- * Everything is expressed as a fraction of the view height (or of the view size
- * for anchors), so the layout holds up from 2772x1272 down to small phones.
- * The view is only VISIBLE while the native state is PLAYING, so the animation
- * clock it keeps (crash vignette, lap flash, countdown) only runs in a race.
+ * Layout (landscape, zero overlap with RaceControlsView on 640x360..2772x1272):
+ *   - Top-left     : Rank (e.g. 1/6) + Lap badge, and Minimap directly beneath it.
+ *   - Top-right    : Lap times (current / best / last / total) + vehicle tag.
+ *   - Bottom-right : Circular speedometer (ticks, needle, digital km/h, gear) + hugging arc nitro gauge.
+ *   - Center       : 3-2-1-GO animated countdown, drift/boost/pad callouts, lap & off-track banners.
  */
 public class HudView extends View {
 
-
     // ------------------------------------------------------------ palette
-    private static final int WHITE = 0xFFF2F4F7;
-    private static final int GREY = 0xFF9AA3AD;
-    private static final int RED = 0xFFE10600;
-    private static final int AMBER = 0xFFFFB000;
-    private static final int GREEN = 0xFF22C55E;
-    private static final int TRACK_LINE = 0xFF6B7280;
-    private static final int PANEL_BORDER = 0xFF2A2E35;
+    private static final int WHITE = 0xFFF5F8FF;
+    private static final int GREY = 0xFFA4B3C8;
+    private static final int CYAN = 0xFF00F0FF;
+    private static final int MAGENTA = 0xFFFF38C4;
+    private static final int RED = 0xFFFF3358;
+    private static final int AMBER = 0xFFFFC228;
+    private static final int GOLD = 0xFFFFDF40;
+    private static final int GREEN = 0xFF28FF8A;
+    private static final int PANEL_BG = 0xD20A1426;
+    private static final int PANEL_BORDER = 0x8838B8E8;
+    private static final int TRACK_CASING = 0xAA050A14;
+    private static final int TRACK_LINE = 0xFF38ECFF;
+
+    // ------------------------------------------------------------ boost-state bitmask (mirrors game.cpp)
+    public static final int BOOST_DRIFTING = 1;
+    public static final int BOOST_MINI = 2;
+    public static final int BOOST_BIG_NITRO = 4;
+    public static final int BOOST_NITRO = 8;
+    public static final int BOOST_PAD = 16;
 
     // ------------------------------------------------------------ timing
     private static final float CRASH_FLASH_SECONDS = 0.35f;
     private static final float LAP_FLASH_SECONDS = 1.50f;
-    private static final float GO_SECONDS = 0.80f;
-    private static final float OFF_TRACK_SECONDS = 1.20f;
+    private static final float GO_SECONDS = 0.88f;
+    private static final float OFF_TRACK_SECONDS = 1.15f;
+    private static final float CALLOUT_SECONDS = 0.95f;
 
-    // ------------------------------------------------------------ paints
-    private final Paint numPaint = new Paint(Paint.ANTI_ALIAS_FLAG);     // left aligned numbers
-    private final Paint rightPaint = new Paint(Paint.ANTI_ALIAS_FLAG);   // right aligned times
-    private final Paint centerPaint = new Paint(Paint.ANTI_ALIAS_FLAG);  // centred labels
-    private final Paint labelPaint = new Paint(Paint.ANTI_ALIAS_FLAG);   // small tracked labels
+    // ------------------------------------------------------------ preallocated paints & geometry
+    private final Paint numPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint rightPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint centerPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint labelPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint shapePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint strokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint arcPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint mapPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint needlePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
 
     private final RectF tmpRect = new RectF();
+    private final RectF dialRect = new RectF();
+    private final RectF nitroRect = new RectF();
     private final Path trackPath = new Path();
+    private final Path arrowPath = new Path();
     private final Path vignettePath = new Path();
 
     // ------------------------------------------------------------ values pushed from MainActivity
@@ -67,12 +83,16 @@ public class HudView extends View {
     private float rpm;
     private float boost;
     private float countdown = -1f;
+    private float driftIntensity;
+    private int boostState;
 
-    // selected car identity shown under the speedometer
     private String carName = "";
     private int carDrive = -1;
+    private boolean showFps = false;
+    private float fpsValue = 60f;
+    private int controlSize = GameSettings.CTRL_SIZE_NORMAL;
 
-    // minimap snapshot (copied on the UI thread, reallocated only when the count grows)
+    // minimap snapshot (reallocated only when count grows)
     private float[] mapPts = new float[0];
     private int mapCount;
     private float[] carData = new float[0];
@@ -80,10 +100,14 @@ public class HudView extends View {
 
     // ------------------------------------------------------------ animation state (UI thread only)
     private long lastDrawNanos;
+    private float animClock;
     private float crashFlash;
     private float lapFlash;
     private long goStartNanos = -1L;
     private long offTrackNanos = -1L;
+    private long calloutStartNanos = -1L;
+    private String calloutText = "";
+    private int calloutColor = CYAN;
     private float lastCountdown = -1f;
 
     public HudView(Context context) {
@@ -98,14 +122,14 @@ public class HudView extends View {
 
         numPaint.setTypeface(condensed);
         numPaint.setTextAlign(Paint.Align.LEFT);
-        numPaint.setLetterSpacing(0.08f);
+        numPaint.setLetterSpacing(0.05f);
 
         rightPaint.setTypeface(mono);
         rightPaint.setTextAlign(Paint.Align.RIGHT);
 
         centerPaint.setTypeface(bold);
         centerPaint.setTextAlign(Paint.Align.CENTER);
-        centerPaint.setLetterSpacing(0.02f);
+        centerPaint.setLetterSpacing(0.03f);
 
         labelPaint.setTypeface(bold);
         labelPaint.setTextAlign(Paint.Align.LEFT);
@@ -114,18 +138,25 @@ public class HudView extends View {
         shapePaint.setStyle(Paint.Style.FILL);
         strokePaint.setStyle(Paint.Style.STROKE);
         strokePaint.setStrokeCap(Paint.Cap.BUTT);
+
+        arcPaint.setStyle(Paint.Style.STROKE);
+        arcPaint.setStrokeCap(Paint.Cap.ROUND);
+
         mapPaint.setStyle(Paint.Style.STROKE);
         mapPaint.setStrokeCap(Paint.Cap.ROUND);
         mapPaint.setStrokeJoin(Paint.Join.ROUND);
+
+        needlePaint.setStyle(Paint.Style.STROKE);
+        needlePaint.setStrokeCap(Paint.Cap.ROUND);
+
         vignettePath.setFillType(Path.FillType.EVEN_ODD);
     }
 
     // ------------------------------------------------------------ public API
-    /** Pushes every per-frame race value. Called from the UI-thread poll loop. */
     public void setRaceData(int mode, int position, int totalCars, int lap, int totalLaps,
                             int lapTimeMs, int bestLapMs, int lastLapMs, int raceTimeMs,
                             int storedBestMs, float speedKmh, int gear, float rpm,
-                            float boost, float countdown) {
+                            float boost, float countdown, float driftIntensity, int boostState) {
         this.mode = mode;
         this.position = Math.max(1, position);
         this.totalCars = Math.max(1, totalCars);
@@ -140,11 +171,11 @@ public class HudView extends View {
         this.rpm = clamp01(rpm);
         this.boost = clamp01(boost);
         this.countdown = countdown;
+        this.driftIntensity = clamp01(driftIntensity);
+        this.boostState = boostState;
 
-        // Session best: the best lap set in this session, else the stored best lap.
         sessionBestMs = bestLapMs > 0 ? bestLapMs : Math.max(0, storedBestMs);
 
-        // "出发！" fires exactly once, when the countdown crosses from >0 to <=0.
         final long now = System.nanoTime();
         if (lastCountdown > 0f && countdown <= 0f) {
             goStartNanos = now;
@@ -152,27 +183,35 @@ public class HudView extends View {
         lastCountdown = countdown;
     }
 
-    /** Copies the minimap centreline (2 floats per point). */
     public void setMinimap(float[] src, int count) {
         final int n = Math.max(0, Math.min(count, src.length / 2));
         if (mapPts.length < n * 2) mapPts = new float[n * 2];
-        for (int i = 0; i < n * 2; i++) mapPts[i] = src[i];
+        System.arraycopy(src, 0, mapPts, 0, n * 2);
         mapCount = n;
     }
 
-    /** Copies the car dots (8 floats per car). */
     public void setCars(float[] src, int count) {
         final int n = Math.max(0, Math.min(count, src.length / 8));
         if (carData.length < n * 8) carData = new float[n * 8];
-        for (int i = 0; i < n * 8; i++) carData[i] = src[i];
+        System.arraycopy(src, 0, carData, 0, n * 8);
         carCount = n;
     }
 
-
-    /** Sets the selected car identity shown under the speedometer. */
     public void setCarInfo(String name, int driveType) {
         this.carName = name == null ? "" : name;
         this.carDrive = driveType;
+    }
+
+    public void setShowFps(boolean show) {
+        this.showFps = show;
+    }
+
+    public void setFps(float fps) {
+        this.fpsValue = Math.max(0f, Math.min(240f, fps));
+    }
+
+    public void setControlSize(int sizeMode) {
+        this.controlSize = sizeMode;
     }
 
     private static String driveLabel(int drive) {
@@ -193,27 +232,23 @@ public class HudView extends View {
         };
     }
 
-    /** Starts the red screen-edge vignette. */
-    public void flashCrash() {
-        crashFlash = 1f;
+    public void flashCrash() { crashFlash = 1f; }
+    public void flashLap() { lapFlash = 1f; }
+    public void flashOffTrack() { offTrackNanos = System.nanoTime(); }
+
+    public void showBoostCallout(String label, int color) {
+        calloutText = label == null ? "" : label;
+        calloutColor = color;
+        calloutStartNanos = System.nanoTime();
     }
 
-    /** Starts the "LAP x/y" flash. */
-    public void flashLap() {
-        lapFlash = 1f;
-    }
-
-    /** Starts the amber "已驶离赛道" banner. */
-    public void flashOffTrack() {
-        offTrackNanos = System.nanoTime();
-    }
-
-    /** Clears the transient effects (used whenever a new race starts). */
     public void resetTransient() {
         crashFlash = 0f;
         lapFlash = 0f;
         goStartNanos = -1L;
         offTrackNanos = -1L;
+        calloutStartNanos = -1L;
+        calloutText = "";
         lastCountdown = -1f;
         lastDrawNanos = 0L;
     }
@@ -230,7 +265,6 @@ public class HudView extends View {
     @Override
     protected void onSizeChanged(int w, int h, int oldw, int oldh) {
         super.onSizeChanged(w, h, oldw, oldh);
-        // Even-odd ring used for the crash vignette: screen rect minus inner rect.
         vignettePath.reset();
         vignettePath.addRect(0f, 0f, w, h, Path.Direction.CW);
         final float inset = Math.min(w, h) * 0.22f;
@@ -247,22 +281,25 @@ public class HudView extends View {
         float dt = lastDrawNanos == 0L ? 0.016f : (now - lastDrawNanos) * 1e-9f;
         lastDrawNanos = now;
         if (dt < 0f || dt > 0.1f) dt = 0.016f;
+        animClock += dt;
 
         if (crashFlash > 0f) crashFlash = Math.max(0f, crashFlash - dt / CRASH_FLASH_SECONDS);
         if (lapFlash > 0f) lapFlash = Math.max(0f, lapFlash - dt / LAP_FLASH_SECONDS);
 
-        drawTelemetryPanels(canvas, w, h);
-        drawPositionBlock(canvas, w, h);
-        drawLapTimes(canvas, w, h);
-        drawMinimap(canvas, w, h);
-        drawSpeedometer(canvas, w, h);
+        drawRankAndLapCard(canvas, w, h);
+        drawMinimapCard(canvas, w, h);
+        drawLapTimesCard(canvas, w, h);
+        if (showFps) drawFpsBadge(canvas, w, h);
+        drawCircularSpeedometer(canvas, w, h);
+        drawDriftStatusPill(canvas, w, h);
+        drawBoostCallout(canvas, w, h, now);
         drawOffTrackBanner(canvas, w, h, now);
         drawCountdown(canvas, w, h, now);
         drawLapFlash(canvas, w, h);
         drawCrashVignette(canvas, w, h);
     }
 
-    // ------------------------------------------------------------ small helpers
+    // ------------------------------------------------------------ helpers
     private static float clamp01(float v) {
         return v < 0f ? 0f : (v > 1f ? 1f : v);
     }
@@ -275,12 +312,10 @@ public class HudView extends View {
         return Math.max(0, Math.min(255, Math.round(v * 255f)));
     }
 
-    /** mm:ss.mmm lap time; "--:--.---" when no lap has been set yet. */
     public static String formatTime(int ms) {
         return ms <= 0 ? "--:--.---" : formatClock(ms);
     }
 
-    /** mm:ss.mmm; 0 renders as "0:00.000" (used for the running race clock). */
     private static String formatClock(int ms) {
         final int safe = Math.max(0, ms);
         final int minutes = safe / 60000;
@@ -289,21 +324,33 @@ public class HudView extends View {
         return String.format(Locale.US, "%d:%02d.%03d", minutes, seconds, millis);
     }
 
-    /** Left aligned text, baseline at y. */
+    private void drawGlassPanel(Canvas c, float l, float t, float r, float b, float radius, int accentColor) {
+        tmpRect.set(l, t, r, b);
+        shapePaint.setColor(PANEL_BG);
+        c.drawRoundRect(tmpRect, radius, radius, shapePaint);
+
+        strokePaint.setColor(PANEL_BORDER);
+        strokePaint.setStrokeWidth(Math.max(1.5f, radius * 0.14f));
+        c.drawRoundRect(tmpRect, radius, radius, strokePaint);
+
+        // Top neon accent strip
+        shapePaint.setColor(accentColor);
+        tmpRect.set(l + radius * 0.6f, t, r - radius * 0.6f, t + Math.max(2.5f, radius * 0.24f));
+        c.drawRoundRect(tmpRect, radius * 0.15f, radius * 0.15f, shapePaint);
+    }
+
     private void text(Canvas c, Paint p, String s, float x, float y, float size, int color) {
         p.setTextSize(size);
         p.setColor(color);
         c.drawText(s, x, y, p);
     }
 
-    /** Right aligned text, baseline at y. */
     private void textRight(Canvas c, Paint p, String s, float x, float y, float size, int color) {
         p.setTextSize(size);
         p.setColor(color);
         c.drawText(s, x, y, p);
     }
 
-    /** Text centred horizontally and vertically around (cx, cy). */
     private void textCenter(Canvas c, Paint p, String s, float cx, float cy, float size, int color) {
         p.setTextSize(size);
         p.setColor(color);
@@ -311,68 +358,40 @@ public class HudView extends View {
         c.drawText(s, cx, baseline, p);
     }
 
+    // ------------------------------------------------------------ top-left: rank & lap
+    private void drawRankAndLapCard(Canvas c, float w, float h) {
+        final float l = w * 0.022f;
+        final float t = h * 0.028f;
+        final float r = w * 0.225f;
+        final float b = h * 0.232f;
+        drawGlassPanel(c, l, t, r, b, h * 0.020f, CYAN);
 
-    // ------------------------------------------------------------ top-left: position + lap
-    private void drawTelemetryPanels(Canvas canvas, float w, float h) {
-        shapePaint.setColor(0xC808111C);
-        tmpRect.set(w*0.025f,h*0.025f,w*0.23f,h*0.52f);
-        canvas.drawRoundRect(tmpRect,h*0.02f,h*0.02f,shapePaint);
-        tmpRect.set(w*0.745f,h*0.025f,w*0.975f,h*0.34f);
-        canvas.drawRoundRect(tmpRect,h*0.02f,h*0.02f,shapePaint);
-    }
-
-    private void drawPositionBlock(Canvas c, float w, float h) {
-        final float x = w * 0.045f;
-        final float top = h * 0.085f;
-        final float baseY = top + h * 0.085f;
+        final float x = l + w * 0.016f;
+        final float topLabelY = t + h * 0.052f;
+        final float bigNumY = t + h * 0.142f;
 
         if (mode == 0) {
-            // TIME TRIAL: no position, the lap counter takes its place.
-            text(c, labelPaint, "圈数", x, top, h * 0.032f, withAlpha(GREY, 0xE6));
-            text(c, numPaint, lap + "/" + totalLaps, x, baseY, h * 0.085f, WHITE);
+            text(c, labelPaint, "圈数", x, topLabelY, h * 0.030f, CYAN);
+            text(c, numPaint, lap + "/" + totalLaps, x, bigNumY, h * 0.088f, WHITE);
+            text(c, labelPaint, "单人计时挑战", x, b - h * 0.022f, h * 0.030f, GREY);
         } else {
-            text(c, labelPaint, "排名", x, top, h * 0.032f, withAlpha(GREY, 0xE6));
-            final String pos = Integer.toString(position);
-            text(c, numPaint, pos, x, baseY, h * 0.085f, WHITE);
-            numPaint.setTextSize(h * 0.085f);
-            final float posW = numPaint.measureText(pos);
-            text(c, numPaint, "/" + totalCars, x + posW + h * 0.014f, baseY,
-                    h * 0.042f, GREY);
-        }
+            text(c, labelPaint, "实时排名", x, topLabelY, h * 0.030f, CYAN);
+            final int posColor = position == 1 ? GOLD : (position == 2 ? 0xFFE6F0FF : (position == 3 ? 0xFFFFA95E : WHITE));
+            final String posStr = Integer.toString(position);
+            text(c, numPaint, posStr, x, bigNumY, h * 0.095f, posColor);
+            numPaint.setTextSize(h * 0.095f);
+            final float posW = numPaint.measureText(posStr);
+            text(c, numPaint, "/" + totalCars, x + posW + h * 0.010f, bigNumY - h * 0.008f, h * 0.044f, GREY);
 
-        // lap counter under the block
-        text(c, labelPaint, mode == 0 ? "单人计时" : "圈数 " + lap + "/" + totalLaps, x, top + h * 0.155f,
-                h * 0.034f, WHITE);
+            // Lap indicator cleanly placed on right/bottom of card
+            text(c, labelPaint, "第 " + lap + "/" + totalLaps + " 圈", x, b - h * 0.020f, h * 0.032f, WHITE);
+        }
     }
 
-    // ------------------------------------------------------------ top-right: lap times
-    private void drawLapTimes(Canvas c, float w, float h) {
-        final float right = w - w * 0.045f;
-        float y = h * 0.115f;
-        final float lineH = h * 0.055f;
-        final float size = h * 0.042f;
-
-        textRight(c, rightPaint, "本圈  " + formatClock(lapTimeMs), right, y, size, WHITE);
-        y += lineH;
-
-        // Amber while it is the session best (i.e. once a lap has actually been set).
-        textRight(c, rightPaint, "最佳 " + formatTime(sessionBestMs), right, y, size,
-                bestLapMs > 0 ? AMBER : withAlpha(WHITE, 0xCC));
-        y += lineH;
-
-        if (lastLapMs > 0) {
-            textRight(c, rightPaint, "上圈 " + formatTime(lastLapMs), right, y, size,
-                    withAlpha(WHITE, 0xCC));
-            y += lineH;
-        }
-        textRight(c, rightPaint, "总计 " + formatClock(raceTimeMs), right, y, size, GREY);
-    }
-
-    // ------------------------------------------------------------ top centre-right: minimap
-    private void drawMinimap(Canvas c, float w, float h) {
+    // ------------------------------------------------------------ top-left below rank: minimap
+    private void drawMinimapCard(Canvas c, float w, float h) {
         if (mapCount < 2) return;
 
-        // Normalised bounds of the centreline -> keeps the panel tight to the track.
         float minX = Float.MAX_VALUE, minY = Float.MAX_VALUE;
         float maxX = -Float.MAX_VALUE, maxY = -Float.MAX_VALUE;
         for (int i = 0; i < mapCount; i++) {
@@ -386,131 +405,334 @@ public class HudView extends View {
         final float spanX = Math.max(1e-3f, maxX - minX);
         final float spanY = Math.max(1e-3f, maxY - minY);
 
-        final float panelH = h * 0.16f;
-        final float pad = h * 0.018f;
-        final float innerH = panelH - pad * 2f;
-        float panelW = innerH * (spanX / spanY) + pad * 2f;
-        panelW = Math.max(h * 0.16f, Math.min(panelW, w * 0.28f));
+        final float panelL = w * 0.022f;
+        final float panelR = w * 0.225f;
+        final float panelT = h * 0.248f;
+        final float panelB = h * 0.505f;
+        final float panelW = panelR - panelL;
+        final float panelH = panelB - panelT;
 
-        // Top centre-right: between the HUD centre and the lap-time column.
-        final float panelR = w * 0.62f;
-        final float panelL = panelR - panelW;
-        final float panelT = h * 0.055f;
-        final float panelB = panelT + panelH;
+        drawGlassPanel(c, panelL, panelT, panelR, panelB, h * 0.020f, MAGENTA);
 
-        tmpRect.set(panelL, panelT, panelR, panelB);
-        final float radius = h * 0.016f;
-        shapePaint.setColor(0xE614161A);
-        c.drawRoundRect(tmpRect, radius, radius, shapePaint);
-        strokePaint.setColor(PANEL_BORDER);
-        strokePaint.setStrokeWidth(Math.max(1f, h * 0.0015f));
-        c.drawRoundRect(tmpRect, radius, radius, strokePaint);
+        final float padX = panelW * 0.11f;
+        final float padY = panelH * 0.12f;
+        final float availW = Math.max(1f, panelW - padX * 2f);
+        final float availH = Math.max(1f, panelH - padY * 2f);
+        final float scale = Math.min(availW / spanX, availH / spanY);
+        final float drawW = spanX * scale;
+        final float drawH = spanY * scale;
+        final float drawL = panelL + (panelW - drawW) * 0.5f;
+        final float drawT = panelT + (panelH - drawH) * 0.5f;
 
-        // inner drawing rect, 10% padding on every side
-        final float padX = panelW * 0.10f;
-        final float padY = panelH * 0.10f;
-        final float drawL = panelL + padX;
-        final float drawT = panelT + padY;
-        final float drawW = Math.max(1f, panelW - padX * 2f);
-        final float drawH = Math.max(1f, panelH - padY * 2f);
-
-        // centreline polyline
+        // Closed track loop path
         trackPath.reset();
         for (int i = 0; i < mapCount; i++) {
             final float nx = (mapPts[i * 2] - minX) / spanX;
             final float ny = (mapPts[i * 2 + 1] - minY) / spanY;
             final float sx = drawL + nx * drawW;
-            final float sy = drawT + (1f - ny) * drawH;   // screen y grows downwards
+            final float sy = drawT + (1f - ny) * drawH;
             if (i == 0) trackPath.moveTo(sx, sy);
             else trackPath.lineTo(sx, sy);
         }
-        mapPaint.setColor(TRACK_LINE);
-        mapPaint.setStrokeWidth(Math.max(2f, h * 0.0028f));
+        trackPath.close();
+
+        // Dark track casing + neon cyan track outline
+        mapPaint.setColor(TRACK_CASING);
+        mapPaint.setStrokeWidth(Math.max(4.5f, h * 0.011f));
         c.drawPath(trackPath, mapPaint);
 
-        // opponent dots first, player last so it sits on top
-        final float dotR = Math.max(2.5f, h * 0.0055f);
+        mapPaint.setColor(TRACK_LINE);
+        mapPaint.setStrokeWidth(Math.max(2.2f, h * 0.005f));
+        c.drawPath(trackPath, mapPaint);
+
+        // Start/finish white marker at mapPts[0]
+        final float sfX = drawL + ((mapPts[0] - minX) / spanX) * drawW;
+        final float sfY = drawT + (1f - (mapPts[1] - minY) / spanY) * drawH;
+        shapePaint.setColor(WHITE);
+        c.drawCircle(sfX, sfY, Math.max(2.5f, h * 0.006f), shapePaint);
+
+        // AI opponent dots first
+        final float dotR = Math.max(3.0f, h * 0.0075f);
         final float playerR = dotR * 1.45f;
         for (int i = 0; i < carCount; i++) {
             final int o = i * 8;
             if (carData[o + 5] > 0.5f) continue;
-            final float sx = drawL + clamp01(carData[o]) * drawW;
-            final float sy = drawT + (1f - clamp01(carData[o + 1])) * drawH;
+            final float nx = (clamp01(carData[o]) - minX) / spanX;
+            final float ny = (clamp01(carData[o + 1]) - minY) / spanY;
+            final float sx = drawL + clamp01(nx) * drawW;
+            final float sy = drawT + (1f - clamp01(ny)) * drawH;
             final int col = 0xFF000000
                     | (to255(carData[o + 2]) << 16)
                     | (to255(carData[o + 3]) << 8)
                     | to255(carData[o + 4]);
+            shapePaint.setColor(0xEE080D16);
+            c.drawCircle(sx, sy, dotR + 1.5f, shapePaint);
             shapePaint.setColor(col);
             c.drawCircle(sx, sy, dotR, shapePaint);
         }
+
+        // Highlighted player marker on top with pulsing neon ring & heading chevron
         for (int i = 0; i < carCount; i++) {
             final int o = i * 8;
             if (carData[o + 5] <= 0.5f) continue;
-            final float sx = drawL + clamp01(carData[o]) * drawW;
-            final float sy = drawT + (1f - clamp01(carData[o + 1])) * drawH;
-            shapePaint.setColor(WHITE);
+            final float nx = (clamp01(carData[o]) - minX) / spanX;
+            final float ny = (clamp01(carData[o + 1]) - minY) / spanY;
+            final float sx = drawL + clamp01(nx) * drawW;
+            final float sy = drawT + (1f - clamp01(ny)) * drawH;
+            final float pulse = 1.0f + 0.25f * (float) Math.sin(animClock * 7.5f);
+
+            shapePaint.setColor(withAlpha(GOLD, 0x66));
+            c.drawCircle(sx, sy, playerR * 1.65f * pulse, shapePaint);
+
+            shapePaint.setColor(GOLD);
             c.drawCircle(sx, sy, playerR, shapePaint);
-            strokePaint.setColor(RED);
+
+            strokePaint.setColor(WHITE);
             strokePaint.setStrokeWidth(Math.max(1.5f, h * 0.003f));
-            c.drawCircle(sx, sy, playerR + h * 0.004f, strokePaint);
+            c.drawCircle(sx, sy, playerR, strokePaint);
+
+            // Small directional pointer showing car heading (x = sin(h), screen y = -cos(h))
+            final float heading = carData[o + 6];
+            final float dx = (float) Math.sin(heading);
+            final float dy = -(float) Math.cos(heading);
+            final float tipR = playerR * 1.95f;
+            final float sideR = playerR * 0.85f;
+            arrowPath.reset();
+            arrowPath.moveTo(sx + dx * tipR, sy + dy * tipR);
+            arrowPath.lineTo(sx - dy * sideR, sy + dx * sideR);
+            arrowPath.lineTo(sx + dy * sideR, sy - dx * sideR);
+            arrowPath.close();
+            shapePaint.setColor(WHITE);
+            c.drawPath(arrowPath, shapePaint);
         }
     }
 
-    // ------------------------------------------------------------ left: speedometer (above controls)
-    private void drawSpeedometer(Canvas c, float w, float h) {
-        final float x = w * 0.045f;
-        final float baseY = h * 0.39f;
+    // ------------------------------------------------------------ top-right: lap times + car info
+    private void drawLapTimesCard(Canvas c, float w, float h) {
+        final float l = w * 0.745f;
+        final float t = h * 0.028f;
+        final float r = w * 0.978f;
+        final float b = h * 0.315f;
+        drawGlassPanel(c, l, t, r, b, h * 0.020f, AMBER);
 
-        final String kmh = Integer.toString(Math.round(speedKmh));
-        text(c, numPaint, kmh, x, baseY, h * 0.115f, WHITE);
-        numPaint.setTextSize(h * 0.115f);
-        final float numW = numPaint.measureText(kmh);
-        text(c, labelPaint, "公里/时", x + numW + h * 0.018f, baseY, h * 0.032f, GREY);
+        final float right = r - w * 0.016f;
+        float y = t + h * 0.068f;
+        final float lineH = h * 0.052f;
+        final float size = h * 0.038f;
 
-        // gear indicator, right of the speed
-        final float gearX = x + numW + h * 0.24f;
-        text(c, numPaint, gear + " 挡", gearX, baseY, h * 0.048f, AMBER);
-
-        // segmented RPM bar; the last 15% is the red zone
-        final float barL = x;
-        final float barT = h * 0.42f;
-        final float barR = x + w * 0.16f;
-        final float barB = h * 0.447f;
-        final int segments = 24;
-        final float gap = (barR - barL) * 0.012f;
-        final float segW = ((barR - barL) - gap * (segments - 1)) / segments;
-        final int lit = Math.round(clamp01(rpm) * segments);
-        final int redFrom = (int) (segments * 0.85f);
-        final float radius = (barB - barT) * 0.30f;
-
-        for (int i = 0; i < segments; i++) {
-            final float l = barL + i * (segW + gap);
-            tmpRect.set(l, barT, l + segW, barB);
-            if (i >= lit) {
-                shapePaint.setColor(0x26FFFFFF);
-            } else {
-                shapePaint.setColor(i >= redFrom ? RED : WHITE);
-            }
-            c.drawRoundRect(tmpRect, radius, radius, shapePaint);
+        textRight(c, rightPaint, "本圈 " + formatClock(lapTimeMs), right, y, size, WHITE);
+        y += lineH;
+        textRight(c, rightPaint, "最佳 " + formatTime(sessionBestMs), right, y, size,
+                bestLapMs > 0 ? GOLD : withAlpha(WHITE, 0xCC));
+        y += lineH;
+        if (lastLapMs > 0) {
+            textRight(c, rightPaint, "上圈 " + formatTime(lastLapMs), right, y, size,
+                    withAlpha(CYAN, 0xE6));
+            y += lineH;
         }
+        textRight(c, rightPaint, "总计 " + formatClock(raceTimeMs), right, y, size, GREY);
 
-        // selected car + drivetrain, below the speedometer / RPM bar
         if (!carName.isEmpty()) {
-            final float labelY = h * 0.485f;
-            final float size = h * 0.026f;
-            final String label = driveLabel(carDrive);
-            text(c, labelPaint, carName, x, labelY, size, withAlpha(WHITE, 0xE6));
-            labelPaint.setTextSize(size);
-            final float nameW = labelPaint.measureText(carName);
-            if (!label.isEmpty()) {
-                text(c, labelPaint, "\u2022  " + label, x + nameW + h * 0.012f, labelY,
-                        size, driveColor(carDrive));
-            }
+            final float tagY = b - h * 0.020f;
+            final float tagSize = h * 0.025f;
+            final String drv = driveLabel(carDrive);
+            final String combined = drv.isEmpty() ? carName : (carName + " · " + drv);
+            textRight(c, rightPaint, combined, right, tagY, tagSize, driveColor(carDrive));
         }
     }
 
+    private void drawFpsBadge(Canvas c, float w, float h) {
+        final float r = w * 0.978f;
+        final float t = h * 0.332f;
+        final float bw = Math.max(w * 0.088f, h * 0.16f);
+        final float bh = h * 0.062f;
+        final float l = r - bw;
+        final int fpsInt = Math.round(fpsValue);
+        final int fpsCol = fpsInt >= 48 ? GREEN : (fpsInt >= 30 ? AMBER : RED);
+        drawGlassPanel(c, l, t, r, t + bh, h * 0.014f, fpsCol);
+        textCenter(c, centerPaint, fpsInt + " FPS", (l + r) * 0.5f, t + bh * 0.68f, h * 0.032f, fpsCol);
+    }
 
-    // ------------------------------------------------------------ banners
+    // ------------------------------------------------------------ bottom-right: circular speedometer + arc nitro bar
+    private void drawCircularSpeedometer(Canvas c, float w, float h) {
+        final float density = getResources().getDisplayMetrics().density;
+        final float pedalLeft = RaceControlsView.rightClusterLeftPx(w, h, density, controlSize);
+
+        final float outerR = Math.min(h * 0.195f, w * 0.118f);
+        final float dialR = outerR * 0.84f;
+        final float margin = Math.max(8f * density, w * 0.014f);
+
+        // Place dial cleanly in the lower-right quadrant right beside the pedal block
+        final float cx = Math.max(w * 0.50f, pedalLeft - margin - outerR);
+        final float cy = h - Math.max(10f * density, h * 0.032f) - outerR;
+
+        // Dial dark glass background
+        shapePaint.setColor(0xDC081326);
+        c.drawCircle(cx, cy, dialR, shapePaint);
+
+        // Subtle inner rim
+        strokePaint.setColor(0x88246A9A);
+        strokePaint.setStrokeWidth(Math.max(1.5f, dialR * 0.028f));
+        c.drawCircle(cx, cy, dialR, strokePaint);
+
+        // Speedometer 270-degree sweep (135 deg -> 405 deg)
+        final float startDeg = 135f;
+        final float sweepDeg = 270f;
+        final float maxKmh = 360f;
+        final float speedFrac = clamp01(speedKmh / maxKmh);
+
+        final float speedArcR = dialR * 0.86f;
+        dialRect.set(cx - speedArcR, cy - speedArcR, cx + speedArcR, cy + speedArcR);
+
+        // Background track arc
+        arcPaint.setStrokeWidth(Math.max(3f, dialR * 0.085f));
+        arcPaint.setColor(0x28FFFFFF);
+        c.drawArc(dialRect, startDeg, sweepDeg, false, arcPaint);
+
+        // Active glowing speed arc
+        if (speedFrac > 0.005f) {
+            final int speedCol = (boostState & (BOOST_BIG_NITRO | BOOST_PAD)) != 0 ? CYAN
+                    : (speedKmh >= 260f ? MAGENTA : (speedKmh >= 180f ? 0xFF38D4FF : GREEN));
+            arcPaint.setColor(speedCol);
+            c.drawArc(dialRect, startDeg, sweepDeg * speedFrac, false, arcPaint);
+        }
+
+        // Tick marks (0..360 km/h in 20 km/h steps = 19 ticks)
+        final int ticks = 18;
+        for (int i = 0; i <= ticks; i++) {
+            final float frac = i / (float) ticks;
+            final double rad = Math.toRadians(startDeg + sweepDeg * frac);
+            final float cos = (float) Math.cos(rad);
+            final float sin = (float) Math.sin(rad);
+            final boolean major = (i % 2 == 0);
+            final boolean redZone = (i >= 14); // >= 280 km/h
+            final float rOut = dialR * 0.96f;
+            final float rIn = dialR * (major ? 0.78f : 0.85f);
+            strokePaint.setStrokeWidth(Math.max(1.2f, dialR * (major ? 0.036f : 0.020f)));
+            strokePaint.setColor(redZone ? RED : (major ? WHITE : 0xAA89A4C4));
+            c.drawLine(cx + cos * rIn, cy + sin * rIn, cx + cos * rOut, cy + sin * rOut, strokePaint);
+        }
+
+        // Glowing needle
+        final double needleRad = Math.toRadians(startDeg + sweepDeg * speedFrac);
+        final float nCos = (float) Math.cos(needleRad);
+        final float nSin = (float) Math.sin(needleRad);
+        final float needleLen = dialR * 0.74f;
+        final float tailLen = dialR * 0.16f;
+        // Soft outer glow behind needle
+        needlePaint.setStrokeWidth(Math.max(4f, dialR * 0.085f));
+        needlePaint.setColor(withAlpha((boostState & BOOST_BIG_NITRO) != 0 ? CYAN : RED, 0x66));
+        c.drawLine(cx - nCos * tailLen, cy - nSin * tailLen,
+                cx + nCos * needleLen, cy + nSin * needleLen, needlePaint);
+        // Crisp needle core
+        needlePaint.setStrokeWidth(Math.max(2f, dialR * 0.038f));
+        needlePaint.setColor(WHITE);
+        c.drawLine(cx - nCos * tailLen, cy - nSin * tailLen,
+                cx + nCos * needleLen, cy + nSin * needleLen, needlePaint);
+
+        // Center hub
+        shapePaint.setColor(0xFF1A2A44);
+        c.drawCircle(cx, cy, dialR * 0.11f, shapePaint);
+        shapePaint.setColor(CYAN);
+        c.drawCircle(cx, cy, dialR * 0.055f, shapePaint);
+
+        // Digital km/h readout + unit + gear pill inside lower center of dial
+        final String kmhStr = Integer.toString(Math.round(speedKmh));
+        textCenter(c, centerPaint, kmhStr, cx, cy + dialR * 0.28f, dialR * 0.44f, WHITE);
+        textCenter(c, centerPaint, "km/h", cx, cy + dialR * 0.56f, dialR * 0.17f, GREY);
+
+        final String gearStr = carDrive == 0 ? "纯电" : (gear + "挡");
+        textCenter(c, centerPaint, gearStr, cx, cy - dialR * 0.34f, dialR * 0.21f, AMBER);
+
+        // ---- Concentric outer curved Nitro Gauge hugging the speedometer ----
+        final float nitroStart = 148f;
+        final float nitroSweep = 244f;
+        nitroRect.set(cx - outerR, cy - outerR, cx + outerR, cy + outerR);
+
+        // Nitro gauge background track
+        arcPaint.setStrokeWidth(Math.max(4.5f, outerR * 0.095f));
+        arcPaint.setColor(0x5512263C);
+        c.drawArc(nitroRect, nitroStart, nitroSweep, false, arcPaint);
+
+        // Nitro gauge active fill
+        final boolean fullNitro = boost >= 0.94f;
+        final boolean driftingNow = (boostState & BOOST_DRIFTING) != 0;
+        final int nitroCol;
+        if (fullNitro) {
+            final float pulse = 0.5f + 0.5f * (float) Math.sin(animClock * 11f);
+            nitroCol = pulse > 0.5f ? GOLD : CYAN;
+        } else if (driftingNow) {
+            nitroCol = MAGENTA;
+        } else {
+            nitroCol = CYAN;
+        }
+        if (boost > 0.005f) {
+            // Glow halo under nitro arc
+            arcPaint.setStrokeWidth(Math.max(7.5f, outerR * 0.15f));
+            arcPaint.setColor(withAlpha(nitroCol, fullNitro ? 0x88 : 0x48));
+            c.drawArc(nitroRect, nitroStart, nitroSweep * boost, false, arcPaint);
+            // Core nitro arc
+            arcPaint.setStrokeWidth(Math.max(4.5f, outerR * 0.095f));
+            arcPaint.setColor(nitroCol);
+            c.drawArc(nitroRect, nitroStart, nitroSweep * boost, false, arcPaint);
+        }
+
+        // Bottom arc label: nitro status
+        final String nitroLabel = fullNitro ? "氮气满!" : ("氮气 " + Math.round(boost * 100f) + "%");
+        textCenter(c, centerPaint, nitroLabel, cx, cy + outerR * 0.87f, dialR * 0.185f,
+                fullNitro ? GOLD : CYAN);
+    }
+
+    // ------------------------------------------------------------ drift & boost feedback
+    private void drawDriftStatusPill(Canvas c, float w, float h) {
+        if ((boostState & BOOST_DRIFTING) == 0) return;
+        final float cx = w * 0.50f;
+        final float cy = h * 0.235f;
+        final float bw = w * 0.19f;
+        final float bh = h * 0.068f;
+        final float r = bh * 0.45f;
+
+        tmpRect.set(cx - bw * 0.5f, cy - bh * 0.5f, cx + bw * 0.5f, cy + bh * 0.5f);
+        shapePaint.setColor(0xDD14182E);
+        c.drawRoundRect(tmpRect, r, r, shapePaint);
+        strokePaint.setColor(MAGENTA);
+        strokePaint.setStrokeWidth(Math.max(2f, h * 0.004f));
+        c.drawRoundRect(tmpRect, r, r, strokePaint);
+
+        textCenter(c, centerPaint, "漂移集气", cx, cy - bh * 0.14f, h * 0.028f, WHITE);
+
+        // Mini charge bar inside drift pill
+        final float barW = bw * 0.78f;
+        final float barH = Math.max(4f, bh * 0.16f);
+        final float barL = cx - barW * 0.5f;
+        final float barT = cy + bh * 0.16f;
+        tmpRect.set(barL, barT, barL + barW, barT + barH);
+        shapePaint.setColor(0x44FFFFFF);
+        c.drawRoundRect(tmpRect, barH * 0.5f, barH * 0.5f, shapePaint);
+        tmpRect.set(barL, barT, barL + barW * Math.max(0.12f, driftIntensity), barT + barH);
+        shapePaint.setColor(driftIntensity > 0.65f ? GOLD : CYAN);
+        c.drawRoundRect(tmpRect, barH * 0.5f, barH * 0.5f, shapePaint);
+    }
+
+    private void drawBoostCallout(Canvas c, float w, float h, long now) {
+        if (calloutStartNanos < 0L || calloutText.isEmpty()) return;
+        final float age = (now - calloutStartNanos) * 1e-9f;
+        if (age < 0f || age > CALLOUT_SECONDS) {
+            calloutStartNanos = -1L;
+            return;
+        }
+        final float t = age / CALLOUT_SECONDS;
+        final float pop = t < 0.18f ? (1.32f - 0.32f * (t / 0.18f)) : 1.0f;
+        final float alphaF = t > 0.65f ? (1f - t) / 0.35f : 1f;
+        final int alpha = to255(alphaF);
+        final float cx = w * 0.50f;
+        final float cy = h * 0.32f - h * 0.03f * t;
+
+        textCenter(c, centerPaint, calloutText, cx + 2f, cy + 2f, h * 0.056f * pop, withAlpha(0xFF060B14, alpha));
+        textCenter(c, centerPaint, calloutText, cx, cy, h * 0.056f * pop, withAlpha(calloutColor, alpha));
+    }
+
+    // ------------------------------------------------------------ banners & 3-2-1-GO countdown
     private void drawOffTrackBanner(Canvas c, float w, float h, long now) {
         if (offTrackNanos < 0L) return;
         final float age = (now - offTrackNanos) * 1e-9f;
@@ -518,40 +740,66 @@ public class HudView extends View {
             offTrackNanos = -1L;
             return;
         }
-        // Fade out over the last 0.4 s.
         final float remain = OFF_TRACK_SECONDS - age;
         final int alpha = (int) (255f * Math.min(1f, remain / 0.4f));
 
         final float bw = w * 0.22f;
-        final float bh = h * 0.062f;
+        final float bh = h * 0.060f;
         final float cx = w * 0.5f;
-        final float cy = h * 0.30f;
+        final float cy = h * 0.36f;
         tmpRect.set(cx - bw * 0.5f, cy - bh * 0.5f, cx + bw * 0.5f, cy + bh * 0.5f);
-        final float r = bh * 0.18f;
+        final float r = bh * 0.22f;
         shapePaint.setColor(withAlpha(AMBER, alpha));
         c.drawRoundRect(tmpRect, r, r, shapePaint);
-        textCenter(c, centerPaint, "已驶离赛道", cx, cy, h * 0.032f,
+        textCenter(c, centerPaint, "已驶离赛道", cx, cy, h * 0.031f,
                 withAlpha(0xFF0B0C0E, alpha));
     }
 
     private void drawCountdown(Canvas c, float w, float h, long now) {
+        final float cx = w * 0.5f;
+        final float cy = h * 0.43f;
         if (countdown > 0f) {
-            final String label = Integer.toString(Math.max(1, (int) Math.ceil(countdown)));
-            final float cx = w * 0.5f;
-            final float cy = h * 0.42f;
-            final float discR = h * 0.13f;
-            shapePaint.setColor(RED);
+            final int num = Math.max(1, Math.min(3, (int) Math.ceil(countdown)));
+            final float frac = clamp01(countdown - (float) Math.floor(countdown));
+            final float pop = 1.0f + 0.38f * frac * frac;
+            final int ringCol = num == 3 ? RED : (num == 2 ? AMBER : GOLD);
+
+            final float discR = h * 0.135f * pop;
+            // Dark translucent glow core
+            shapePaint.setColor(0xCC091326);
             c.drawCircle(cx, cy, discR, shapePaint);
-            textCenter(c, centerPaint, label, cx, cy, discR * 1.35f, WHITE);
+
+            // Outer neon countdown sweep ring
+            final float ringR = discR * 1.06f;
+            tmpRect.set(cx - ringR, cy - ringR, cx + ringR, cy + ringR);
+            arcPaint.setStrokeWidth(Math.max(5f, h * 0.018f));
+            arcPaint.setColor(withAlpha(ringCol, 0x44));
+            c.drawCircle(cx, cy, ringR, arcPaint);
+            arcPaint.setColor(ringCol);
+            c.drawArc(tmpRect, -90f, 360f * frac, false, arcPaint);
+
+            // Big bold countdown digit
+            final String label = Integer.toString(num);
+            textCenter(c, centerPaint, label, cx + 3f, cy + 3f, discR * 1.38f, 0xCC050914);
+            textCenter(c, centerPaint, label, cx, cy, discR * 1.38f, WHITE);
             return;
         }
         if (goStartNanos >= 0L) {
             final float age = (now - goStartNanos) * 1e-9f;
             if (age >= 0f && age <= GO_SECONDS) {
-                final float fade = 1f - age / GO_SECONDS;
-                final int alpha = (int) (255f * Math.min(1f, fade * 1.6f));
-                textCenter(c, centerPaint, "出发！", w * 0.5f, h * 0.42f, h * 0.16f,
-                        withAlpha(GREEN, alpha));
+                final float t = age / GO_SECONDS;
+                final float scale = 0.88f + 0.42f * (float) Math.sin(Math.min(1f, t * 2.2f) * Math.PI * 0.5f);
+                final float fade = 1f - t;
+                final int alpha = to255(Math.min(1f, fade * 1.7f));
+
+                // Expanding shockwave ring
+                final float ringR = h * (0.14f + 0.22f * t);
+                strokePaint.setStrokeWidth(Math.max(3f, h * 0.015f * (1f - t)));
+                strokePaint.setColor(withAlpha(CYAN, alpha));
+                c.drawCircle(cx, cy, ringR, strokePaint);
+
+                textCenter(c, centerPaint, "GO!", cx + 4f, cy + 4f, h * 0.19f * scale, withAlpha(0xFF04101C, alpha));
+                textCenter(c, centerPaint, "GO!", cx, cy, h * 0.19f * scale, withAlpha(GREEN, alpha));
             } else if (age > GO_SECONDS) {
                 goStartNanos = -1L;
             }
@@ -561,8 +809,8 @@ public class HudView extends View {
     private void drawLapFlash(Canvas c, float w, float h) {
         if (lapFlash <= 0.001f) return;
         final int alpha = (int) (255f * Math.min(1f, lapFlash * 1.6f));
-        textCenter(c, centerPaint, "圈数 " + lap + "/" + totalLaps, w * 0.5f, h * 0.20f,
-                h * 0.062f, withAlpha(WHITE, alpha));
+        textCenter(c, centerPaint, "第 " + lap + "/" + totalLaps + " 圈", w * 0.5f, h * 0.21f,
+                h * 0.062f, withAlpha(GOLD, alpha));
     }
 
     private void drawCrashVignette(Canvas c, float w, float h) {

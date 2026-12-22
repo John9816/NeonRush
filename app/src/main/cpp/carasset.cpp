@@ -26,6 +26,12 @@ void main(){
     vLocal=aPos;
 })GLSL";
 
+// Upgraded GLES 2.0 car PBR shader:
+//   - Analytic neon-city + sky environment reflection with sharp roughness-scaled horizon
+//     terminator (adapted from kart-royale's MIT injectEnvGround / injectEnvResponse ideas).
+//   - Dual-layer clearcoat with crisp key + rim specular lobes and chroma-preserving lacquer
+//     so metallic car paints hold true hue while gleaming under neon city & showroom lights.
+//   - ACES filmic tone curve for vibrant, high-saturation neon-arcade visual consistency.
 static const char* CAR_FS = R"GLSL(
 #ifdef GL_FRAGMENT_PRECISION_HIGH
 precision highp float;
@@ -42,10 +48,47 @@ uniform vec4 uMaterial; uniform vec4 uUV; uniform float uNormalScale;
 uniform float uTint; uniform vec2 uAlphaMode;
 uniform vec3 uSun; uniform vec3 uSky; uniform vec3 uHorizon;
 uniform vec3 uFogColor; uniform vec2 uFog;
+uniform float uReflectQuality;
 const float PI=3.14159265;
-vec3 env(vec3 r){return mix(uHorizon,uSky,smoothstep(-0.05,0.8,r.y));}
 vec3 srgbToLin(vec3 c){return pow(max(c,vec3(0.0001)),vec3(2.2));}
 float fresnel5(float x){float a=clamp(x,0.0,1.0);float a2=a*a;return a2*a2*a;}
+
+// Analytic procedural neon-city + sky environment probe with sharp horizon terminator.
+vec3 evalNeonEnv(vec3 R, float rough, float quality){
+    vec3 skyLin=srgbToLin(uSky);
+    vec3 horLin=srgbToLin(uHorizon);
+    float ry=R.y;
+    vec3 upper=mix(horLin*1.15, skyLin*1.25, smoothstep(0.0, 0.72, max(ry, 0.0)));
+    // Soft sun / showroom key light hotspot in reflection
+    float rSun=max(dot(R, normalize(uSun)), 0.0);
+    float sunPow=mix(42.0, 6.0, rough);
+    upper+=vec3(1.15, 0.92, 0.80)*pow(rSun, sunPow)*mix(1.35, 0.25, rough);
+    if(quality>0.35){
+        // Overhead neon light bars & skyline cyan/magenta accent strips (softened by roughness)
+        float sharp=1.0-smoothstep(0.08, 0.75, rough);
+        float bandSky=exp(-abs(ry-0.22)*9.0);
+        float bandHigh=exp(-abs(ry-0.68)*7.5);
+        float az1=0.5+0.5*sin(R.x*5.2+R.z*3.6);
+        float az2=0.5+0.5*cos(R.x*8.5-R.z*6.4);
+        vec3 neonCyan=vec3(0.08, 0.88, 1.25)*pow(az1, 3.0)*bandSky;
+        vec3 neonMag=vec3(1.18, 0.16, 0.78)*pow(az2, 3.0)*bandSky;
+        vec3 studioBar=vec3(0.85, 0.94, 1.15)*smoothstep(0.55, 0.92, az1*0.6+az2*0.4)*bandHigh;
+        upper+=(neonCyan*0.62+neonMag*0.48+studioBar*0.75)*sharp*quality;
+    }
+    // Lower hemisphere: dark glossy road with subtle cyan/magenta neon bounce
+    vec3 groundHor=mix(vec3(0.055, 0.068, 0.115), horLin*0.22, 0.35);
+    vec3 groundDeep=vec3(0.022, 0.028, 0.052);
+    vec3 lower=mix(groundHor, groundDeep, smoothstep(0.0, 0.45, max(-ry, 0.0)));
+    // Sharp horizon terminator widens naturally with roughness (kart-royale injectEnvGround)
+    float soft=0.028+rough*0.48;
+    float below=smoothstep(-soft, soft, -ry);
+    return mix(upper, lower, below);
+}
+
+vec3 acesFilmic(vec3 x){
+    return clamp((x*(2.51*x+0.03))/(x*(2.43*x+0.59)+0.14), 0.0, 1.0);
+}
+
 void main(){
     vec2 uv=vUV*uUV.xy+uUV.zw;
     vec4 tex4=texture2D(uBaseTex,uv);
@@ -56,7 +99,7 @@ void main(){
     vec3 base=srgbToLin(tex)*uBase.rgb;
     vec3 orm=texture2D(uORM,vUV).rgb;
     float metal=clamp(orm.b*uMaterial.x,0.0,1.0);
-    float rough=clamp(orm.g*uMaterial.y,0.08,1.0);
+    float rough=clamp(orm.g*uMaterial.y,0.06,1.0);
     float coatVal=uMaterial.z*texture2D(uCoatTex,vUV).r;
     bool isNeonWrap=false;
     vec3 p2Lin=srgbToLin(uPaint2);
@@ -66,13 +109,11 @@ void main(){
         vec3 pLin=srgbToLin(uPaint);
         float ws=uWrapStyle;
         if(ws>0.5 && ws<1.5){
-            // 1: Two-tone front-to-rear + vertical gradient
             float gT=clamp((vLocal.z+2.15)/4.30,0.0,1.0);
             float vT=clamp((vLocal.y-0.25)/1.10,0.0,1.0);
             float blendT=smoothstep(0.10,0.90,gT*0.78+vT*0.22);
             base=srgbToLin(tex)*mix(p2Lin,pLin,blendT);
         }else if(ws>1.5 && ws<2.5){
-            // 2: Twin longitudinal racing stripes + pinstripes
             float ax=abs(vLocal.x);
             float mainS=(1.0-smoothstep(0.055,0.072,abs(ax-0.145)))*step(0.048,ax);
             float pinS=1.0-smoothstep(0.010,0.022,abs(ax-0.268));
@@ -80,7 +121,6 @@ void main(){
             float sMask=clamp((mainS+pinS*0.85)*topMask,0.0,1.0);
             base=srgbToLin(tex)*mix(pLin,p2Lin,sMask);
         }else if(ws>2.5 && ws<3.5){
-            // 3: Procedural 3D diagonal carbon-fiber weave
             vec2 cCoord=vLocal.xz*26.0+vec2(vLocal.y*18.0,-vLocal.y*18.0);
             vec2 cell=fract(cCoord);
             float diag=fract((floor(cCoord.x)+floor(cCoord.y))*0.5);
@@ -88,24 +128,21 @@ void main(){
             vec3 cDark=vec3(0.014,0.016,0.020);
             vec3 cLite=mix(vec3(0.055,0.062,0.075),pLin*0.18,0.35);
             base=mix(cDark,cLite,weave);
-            rough=mix(0.30,0.18,weave);
-            metal=0.28;
-            coatVal=0.85;
+            rough=mix(0.28,0.16,weave);
+            metal=0.30;
+            coatVal=0.92;
         }else if(ws>3.5 && ws<4.5){
-            // 4: Satin matte wrap
             base=srgbToLin(tex)*pLin*0.88;
-            rough=0.64;
-            metal=0.12;
+            rough=0.62;
+            metal=0.14;
             coatVal=0.0;
         }else if(ws>4.5){
-            // 5: Cyber neon edge wrap (rim + beltline glow applied after N/V)
             base=srgbToLin(tex)*mix(vec3(0.016,0.020,0.030),pLin*0.26,0.55);
-            rough=0.22;
-            metal=0.45;
-            coatVal=0.70;
+            rough=0.20;
+            metal=0.48;
+            coatVal=0.80;
             isNeonWrap=true;
         }else{
-            // 0: Solid metallic clearcoat
             base=srgbToLin(tex)*pLin;
         }
     }else if(uTint>0.5){
@@ -137,36 +174,70 @@ void main(){
     float a=rough*rough, a2=a*a, d=nh*nh*(a2-1.0)+1.0;
     float D=a2/(PI*d*d+0.0001), k=(rough+1.0)*(rough+1.0)/8.0;
     float G=(nv/(nv*(1.0-k)+k))*(nl/(nl*(1.0-k)+k));
-    vec3 direct=((1.0-F)*(1.0-metal)*base/PI+F*D*G/max(4.0*nv*nl,0.001))*nl*vec3(2.8,2.6,2.4);
-    float fillNl=max(dot(N,normalize(vec3(-0.35,0.72,-0.58))),0.0);
-    vec3 fill=(1.0-metal)*base/PI*fillNl*vec3(0.55,0.62,0.85);
-    vec3 R=reflect(-V,N), reflected=srgbToLin(env(R));
-    vec3 fresnel=F0+(1.0-F0)*fresnel5(1.0-nv);
-    vec3 skyLin=max(srgbToLin(uSky),vec3(0.11,0.12,0.18));
-    vec3 ambient=base*(1.0-metal)*mix(vec3(0.14,0.15,0.20),skyLin,0.4+0.25*N.y);
+    vec3 direct=((1.0-F)*(1.0-metal)*base/PI+F*D*G/max(4.0*nv*nl,0.001))*nl*vec3(3.35,3.15,2.95);
+    // Cool anti-solar neon fill light for sculptural side contrast
+    vec3 Lfill=normalize(vec3(-0.42,0.62,-0.66));
+    float fillNl=max(dot(N,Lfill),0.0);
+    vec3 fill=(1.0-metal)*base/PI*fillNl*vec3(0.95,1.08,1.42);
+
+    vec3 R=reflect(-V,N);
+    vec3 reflected=evalNeonEnv(R, rough, uReflectQuality);
+    float fGraze=fresnel5(1.0-nv);
+    vec3 fresnel=F0+(1.0-F0)*fGraze;
+    vec3 skyLin=max(srgbToLin(uSky),vec3(0.20,0.23,0.36));
+    vec3 ambient=base*(1.0-metal)*mix(vec3(0.24,0.26,0.38),skyLin,0.48+0.28*N.y);
     float ao=mix(1.0,orm.r,uMaterial.w);
-    vec3 c=(direct+fill+ambient+reflected*fresnel*(1.0-0.65*rough))*ao+emission;
-    c+=reflected*(0.04+0.96*fresnel5(1.0-nv))*coatVal*0.45;
+    // Base IBL specular reflection (chrome/alloy/paint)
+    float envScale=mix(0.45, 1.05, uReflectQuality);
+    vec3 c=(direct+fill+ambient+reflected*fresnel*(1.0-0.62*rough)*envScale)*ao+emission;
+
+    // Enhanced dual-layer car paint clearcoat:
+    //   1) Chroma-controlled crisp environment lacquer reflection (preserves pigment hue)
+    //   2) Tight clearcoat GGX specular highlight on both key & rim lights
+    if(coatVal>0.01){
+        vec3 coatEnv=evalNeonEnv(R, 0.08, uReflectQuality);
+        float envLuma=dot(coatEnv, vec3(0.2126, 0.7152, 0.0722));
+        vec3 coatRefl=mix(vec3(envLuma), coatEnv, mix(0.46, 0.88, fGraze));
+        float fCoat=0.04+0.96*fGraze;
+        c+=coatRefl*fCoat*coatVal*mix(0.45, 0.88, uReflectQuality);
+        float cRough=0.095;
+        float ca2=cRough*cRough*cRough*cRough;
+        float cd=nh*nh*(ca2-1.0)+1.0;
+        float cD=ca2/(PI*cd*cd+0.0001);
+        c+=vec3(1.15,1.08,1.02)*cD*fCoat*nl*coatVal*0.32;
+        if(uReflectQuality>0.4){
+            vec3 Hfill=normalize(V+Lfill);
+            float nh2=max(dot(N,Hfill),0.0);
+            float cd2=nh2*nh2*(ca2-1.0)+1.0;
+            float cD2=ca2/(PI*cd2*cd2+0.0001);
+            c+=vec3(0.55,0.88,1.25)*cD2*fCoat*fillNl*coatVal*0.18*uReflectQuality;
+        }
+    }
+
     float alpha=1.0;
     if(mode>1.5 && mode<2.5){
-        float f=0.04+0.96*fresnel5(1.0-nv);
-        c=mix(vec3(0.015,0.025,0.035),reflected,f*0.85+0.15);
-        alpha=0.30+0.65*f;
+        float f=0.04+0.96*fGraze;
+        vec3 gEnv=evalNeonEnv(R, 0.06, uReflectQuality);
+        c=mix(vec3(0.018,0.028,0.045),gEnv*1.25,f*0.85+0.15);
+        alpha=0.34+0.62*f;
     }else if(mode>2.5 && mode<3.5){
-        float f=0.04+0.96*fresnel5(1.0-nv);
+        float f=0.04+0.96*fGraze;
+        vec3 gEnv=evalNeonEnv(R, 0.06, uReflectQuality);
         if(uBase.a<0.05){
-            c=reflected*1.15+emission;
-            alpha=clamp(f*0.55+length(emission)*0.25,0.04,0.65);
+            c=gEnv*1.30+emission;
+            alpha=clamp(f*0.58+length(emission)*0.25,0.04,0.68);
         }else{
-            vec3 glassTint=vec3(0.018,0.030,0.038)*max(uBase.rgb,vec3(0.25));
-            c=mix(glassTint,reflected*1.1,f*0.78+0.18)+emission;
-            alpha=clamp(uBase.a+(1.0-uBase.a)*f*0.72,0.38,0.92);
+            vec3 glassTint=vec3(0.018,0.030,0.046)*max(uBase.rgb,vec3(0.24));
+            c=mix(glassTint,gEnv*1.25,f*0.80+0.18)+emission;
+            alpha=clamp(uBase.a+(1.0-uBase.a)*f*0.74,0.40,0.94);
         }
     }else if(mode>3.5){
         alpha=clamp(tex4.a*uBase.a,0.0,1.0);
     }
-    c=c/(c+vec3(1.0));
+    c=acesFilmic(c*1.08);
     c=pow(max(c,vec3(0.0001)),vec3(1.0/2.2));
+    float luma=dot(c,vec3(0.299,0.587,0.114));
+    c=clamp(mix(vec3(luma),c,1.16),0.0,1.0);
     float fog=clamp((length(vPos)-uFog.x)/max(uFog.y-uFog.x,1.0),0.0,1.0);
     gl_FragColor=vec4(mix(c,uFogColor,fog*fog),alpha);
 })GLSL";
@@ -200,6 +271,14 @@ static void transformVec3(const float* m, const float* p, float* out, bool posit
         float len = sqrtf(out[0] * out[0] + out[1] * out[1] + out[2] * out[2]);
         if (len > 1e-12f) for (int c = 0; c < 3; c++) out[c] /= len;
     }
+}
+
+static bool matchesAny(const char* name, const char* const* list, int count) {
+    if (!name) return false;
+    for (int i = 0; i < count; i++) {
+        if (list[i] && !std::strcmp(name, list[i])) return true;
+    }
+    return false;
 }
 
 static void generateTangents(float* verts, size_t count) {
@@ -239,8 +318,78 @@ static void generateTangents(float* verts, size_t count) {
     }
 }
 
+CarAsset::PartGroup CarAsset::parsePartGroup(const char* nodeName) {
+    if (!nodeName) return PartGroup::Body;
+    auto startsWith = [&](const char* prefix) {
+        return std::strncmp(nodeName, prefix, std::strlen(prefix)) == 0;
+    };
+    if (startsWith("wheel_fl")) return PartGroup::WheelFL;
+    if (startsWith("wheel_fr")) return PartGroup::WheelFR;
+    if (startsWith("wheel_rl")) return PartGroup::WheelRL;
+    if (startsWith("wheel_rr")) return PartGroup::WheelRR;
+    if (startsWith("door_fl")) return PartGroup::DoorFL;
+    if (startsWith("door_fr")) return PartGroup::DoorFR;
+    if (startsWith("door_rl")) return PartGroup::DoorRL;
+    if (startsWith("door_rr")) return PartGroup::DoorRR;
+    if (startsWith("hood")) return PartGroup::Hood;
+    if (startsWith("trunk")) return PartGroup::Trunk;
+    return PartGroup::Body;
+}
+
+static Mat4 pivotRotateX(const float p[3], float rad) {
+    return Mat4::mul(Mat4::translate(p[0], p[1], p[2]),
+                     Mat4::mul(Mat4::rotX(rad), Mat4::translate(-p[0], -p[1], -p[2])));
+}
+
+static Mat4 pivotRotateY(const float p[3], float rad) {
+    return Mat4::mul(Mat4::translate(p[0], p[1], p[2]),
+                     Mat4::mul(Mat4::rotY(rad), Mat4::translate(-p[0], -p[1], -p[2])));
+}
+
+Mat4 CarAsset::groupMatrix(PartGroup grp, const Mat4& root,
+                           const CarCustom::VehicleMounts& mounts,
+                           const CarCustom::VehicleInteract& inter,
+                           float wheelSpin,
+                           const CarCustom::InteractState* interact) {
+    switch (grp) {
+        case PartGroup::WheelFL:
+            return fabsf(wheelSpin) > 1e-4f ? Mat4::mul(root, pivotRotateX(mounts.wheelPos[0], wheelSpin)) : root;
+        case PartGroup::WheelFR:
+            return fabsf(wheelSpin) > 1e-4f ? Mat4::mul(root, pivotRotateX(mounts.wheelPos[1], wheelSpin)) : root;
+        case PartGroup::WheelRL:
+            return fabsf(wheelSpin) > 1e-4f ? Mat4::mul(root, pivotRotateX(mounts.wheelPos[2], wheelSpin)) : root;
+        case PartGroup::WheelRR:
+            return fabsf(wheelSpin) > 1e-4f ? Mat4::mul(root, pivotRotateX(mounts.wheelPos[3], wheelSpin)) : root;
+        case PartGroup::DoorFL:
+            return (interact && interact->doorAnim > 1e-4f)
+                ? Mat4::mul(root, pivotRotateY(inter.doorFLPivot, -inter.doorMaxRad * interact->doorAnim))
+                : root;
+        case PartGroup::DoorFR:
+            return (interact && interact->doorAnim > 1e-4f)
+                ? Mat4::mul(root, pivotRotateY(inter.doorFRPivot, inter.doorMaxRad * interact->doorAnim))
+                : root;
+        case PartGroup::DoorRL:
+            return (interact && interact->doorAnim > 1e-4f && inter.hasRearDoors)
+                ? Mat4::mul(root, pivotRotateY(inter.doorRLPivot, -inter.doorMaxRad * interact->doorAnim))
+                : root;
+        case PartGroup::DoorRR:
+            return (interact && interact->doorAnim > 1e-4f && inter.hasRearDoors)
+                ? Mat4::mul(root, pivotRotateY(inter.doorRRPivot, inter.doorMaxRad * interact->doorAnim))
+                : root;
+        case PartGroup::Hood:
+            return (interact && interact->hoodAnim > 1e-4f)
+                ? Mat4::mul(root, pivotRotateX(inter.hoodPivot, -inter.hoodMaxRad * interact->hoodAnim))
+                : root;
+        case PartGroup::Trunk:
+            return (interact && interact->trunkAnim > 1e-4f)
+                ? Mat4::mul(root, pivotRotateX(inter.trunkPivot, inter.trunkMaxRad * interact->trunkAnim))
+                : root;
+        default:
+            return root;
+    }
+}
+
 void CarAsset::resetState() {
-    // onSurfaceCreated creates a fresh EGL context; old GL names are invalid, not deletable.
     program = 0;
     whiteTex = 0;
     normalTex = 0;
@@ -249,6 +398,8 @@ void CarAsset::resetState() {
     plateFrameVbo = 0;
     u = {};
     for (auto& v : vehicles) v = {};
+    ferrariPreview = {};
+    ferrariPreviewAttempted = false;
     fallback = {};
     for (auto& s : spoilers) s = {};
     for (auto& w : wheels) w = {};
@@ -290,6 +441,7 @@ void CarAsset::cacheUniforms() {
     u.normalScale = loc("uNormalScale");
     u.tint = loc("uTint");
     u.alphaMode = loc("uAlphaMode");
+    u.reflectQuality = loc("uReflectQuality");
     const char* samplerNames[] = { "uBaseTex", "uORM", "uNormal", "uEmissiveTex", "uCoatTex" };
     for (int i = 0; i < 5; i++) u.samplers[i] = loc(samplerNames[i]);
 }
@@ -316,39 +468,78 @@ bool CarAsset::load(AAssetManager* assets) {
     buildPlateGeometry();
 
     static const LoadProfile SU7_PROFILE = {
-        "models/XiaomiSU7.glb", "XiaomiSU7", "Paint1Mtl", "Mesh3Mtl", nullptr,
-        ModelKind::XiaomiSU7, PaintMode::ReplaceBase, 4.5f, true
+        "models/XiaomiSU7.glb", "XiaomiSU7",
+        { "Paint1Mtl", nullptr },
+        { "Mesh3Mtl", nullptr, nullptr, nullptr },
+        { "Mesh62Mtl", "Mesh61Mtl", nullptr, nullptr },
+        { "Mesh19Mtl", nullptr, nullptr, nullptr },
+        nullptr,
+        ModelKind::XiaomiSU7, PaintMode::ReplaceBase, 4.5f, false
     };
     static const LoadProfile LYNK_PROFILE = {
-        "models/LynkCo08.glb", "LynkCo08", "Paint1Mtl", "RimMtl", nullptr,
+        "models/LynkCo08.glb", "LynkCo08",
+        { "Paint1Mtl", nullptr },
+        { "RimMtl", nullptr, nullptr, nullptr },
+        { "HeadlightMtl", nullptr, nullptr, nullptr },
+        { "TaillightMtl", nullptr, nullptr, nullptr },
+        nullptr,
         ModelKind::LynkCo08, PaintMode::ReplaceBase, 4.5f, false
     };
+    static const LoadProfile FERRARI_RACE_PROFILE = {
+        "models/Ferrari458-race.glb", "Ferrari458-race",
+        { "Rosso__natural_clearcoat", "Intake__shaded_return" },
+        { "Paris__anthracite", "Paris__diamond_cut", "Giallo__wheel_enamel", "Decal__rim_black" },
+        { "LED_bianco", "Bi-Xenon__glass", "Projector_Glass", "Turn_Signal_LED" },
+        { "Rosso_LED", "LED_core", nullptr, nullptr },
+        nullptr,
+        ModelKind::Ferrari458, PaintMode::ReplaceBase, 4.5f, false
+    };
     static const LoadProfile TOY_PROFILE = {
-        "models/ToyCar.glb", "ToyCar", "ToyCar", nullptr, "Fabric",
+        "models/ToyCar.glb", "ToyCar",
+        { "ToyCar", nullptr },
+        { nullptr, nullptr, nullptr, nullptr },
+        { nullptr, nullptr, nullptr, nullptr },
+        { nullptr, nullptr, nullptr, nullptr },
+        "Fabric",
         ModelKind::ToyCar, PaintMode::GreenMask, 4.5f, false
     };
 
     const bool su7Ok = loadVehicleProfile(assets, SU7_PROFILE, vehicles[CarCustom::BODY_SU7]);
     const bool lynkOk = loadVehicleProfile(assets, LYNK_PROFILE, vehicles[CarCustom::BODY_LYNK08]);
-    if (!su7Ok && !lynkOk) {
-        ASSET_LOG("SU7 and LynkCo08 unavailable; falling back to ToyCar");
+    const bool ferrariOk = loadVehicleProfile(assets, FERRARI_RACE_PROFILE, vehicles[CarCustom::BODY_FERRARI458]);
+    if (!su7Ok && !lynkOk && !ferrariOk) {
+        ASSET_LOG("SU7, LynkCo08, and Ferrari458 unavailable; falling back to ToyCar");
         loadVehicleProfile(assets, TOY_PROFILE, fallback);
     }
 
-    if (su7Ok || lynkOk) {
+    if (su7Ok || lynkOk || ferrariOk) {
         loadSpoilers(assets);
-        // wheel-rim.glb: axle is +Z outward -> swap Z to +X; tint all 3 rim parts.
         loadWheelAsset(assets, "models/parts/wheel-rim.glb", "WheelRim", true, nullptr, nullptr, wheels[0]);
-        // wheel-work-emotion.glb: axle is +X outward; skip Tire node so car factory tire stays intact; tint Main_color.
         loadWheelAsset(assets, "models/parts/wheel-work-emotion.glb", "WheelWork", false,
                        "Tire_Tire.002_0", "Main_color", wheels[1]);
     }
 
-    ASSET_LOG("garage ready: su7=%d lynk08=%d fallback=%d spoilers=%d/%d/%d/%d wheels=%d/%d",
-              vehicles[0].ready, vehicles[1].ready, fallback.ready,
+    ASSET_LOG("garage ready: su7=%d lynk08=%d ferrari=%d fallback=%d spoilers=%d/%d/%d/%d wheels=%d/%d",
+              vehicles[0].ready, vehicles[1].ready, vehicles[2].ready, fallback.ready,
               spoilers[0].ready, spoilers[1].ready, spoilers[2].ready, spoilers[3].ready,
               wheels[0].ready, wheels[1].ready);
     return ready();
+}
+
+bool CarAsset::ensureFerrariPreview(AAssetManager* assets) {
+    if (ferrariPreview.ready) return true;
+    if (ferrariPreviewAttempted || !assets || !program) return false;
+    ferrariPreviewAttempted = true;
+    static const LoadProfile FERRARI_PREVIEW_PROFILE = {
+        "models/Ferrari458-preview.glb", "Ferrari458-preview",
+        { "Rosso__natural_clearcoat", "Intake__shaded_return" },
+        { "Paris__anthracite", "Paris__diamond_cut", "Giallo__wheel_enamel", "Decal__rim_black" },
+        { "LED_bianco", "Bi-Xenon__glass", "Projector_Glass", "Turn_Signal_LED" },
+        { "Rosso_LED", "LED_core", nullptr, nullptr },
+        nullptr,
+        ModelKind::Ferrari458, PaintMode::ReplaceBase, 4.5f, false
+    };
+    return loadVehicleProfile(assets, FERRARI_PREVIEW_PROFILE, ferrariPreview);
 }
 
 bool CarAsset::loadVehicleProfile(AAssetManager* assets, const LoadProfile& profile, MeshBundle& out) {
@@ -480,10 +671,12 @@ bool CarAsset::loadVehicleProfile(AAssetManager* assets, const LoadProfile& prof
         float phi[3] = { -1e20f, -1e20f, -1e20f };
     };
     std::vector<PartBuilder> builders;
-    std::unordered_map<const cgltf_material*, size_t> materialSlot;
+    // Key by (PartGroup, material pointer) so interactive/wheel parts stay separate from body!
+    std::unordered_map<uint64_t, size_t> slotMap;
 
-    auto initPartFromMaterial = [&](const cgltf_material* material) {
+    auto initPartFromMaterial = [&](const cgltf_material* material, PartGroup group) {
         Part part;
+        part.group = group;
         for (int i = 0; i < 5; i++) part.textures[i] = (i == 2) ? normalTex : whiteTex;
         if (!material) return part;
 
@@ -505,7 +698,7 @@ bool CarAsset::loadVehicleProfile(AAssetManager* assets, const LoadProfile& prof
                       pbr.metallic_roughness_texture.texture != nullptr &&
                       material->occlusion_texture.texture->image == pbr.metallic_roughness_texture.texture->image);
         if (material->has_clearcoat) {
-            part.clearcoat = material->clearcoat.clearcoat_factor;
+            part.clearcoat = std::max(0.75f, material->clearcoat.clearcoat_factor);
             part.textures[4] = texture(material->clearcoat.clearcoat_texture, whiteTex);
         }
         if (pbr.base_color_texture.has_transform) {
@@ -513,18 +706,28 @@ bool CarAsset::loadVehicleProfile(AAssetManager* assets, const LoadProfile& prof
             std::memcpy(part.uvOffset, pbr.base_color_texture.transform.offset, sizeof(part.uvOffset));
         }
 
-        const bool isPaint = profile.paintMaterial && material->name &&
-                             !std::strcmp(material->name, profile.paintMaterial);
-        if (isPaint) {
+        if (matchesAny(material->name, profile.paintMaterials, 2)) {
             part.paintMode = profile.paintMode;
-            if (profile.paintMode == PaintMode::ReplaceBase && !material->has_clearcoat) {
-                part.metallic = std::max(part.metallic, 0.15f);
-                part.roughness = std::max(part.roughness, 0.20f);
-                part.clearcoat = 0.65f;
+            if (profile.paintMode == PaintMode::ReplaceBase) {
+                part.metallic = std::max(part.metallic, 0.22f);
+                part.roughness = std::clamp(part.roughness, 0.16f, 0.26f);
+                part.clearcoat = std::max(part.clearcoat, 0.85f);
             }
         }
-        if (profile.rimMaterial && material->name && !std::strcmp(material->name, profile.rimMaterial)) {
+        if (matchesAny(material->name, profile.rimMaterials, 4)) {
             part.isRim = true;
+        }
+        if (matchesAny(material->name, profile.headlightMaterials, 4)) {
+            part.isHeadlight = true;
+            if (part.emissive[0] + part.emissive[1] + part.emissive[2] < 0.2f) {
+                part.emissive[0] = 0.90f; part.emissive[1] = 0.95f; part.emissive[2] = 1.0f;
+            }
+        }
+        if (matchesAny(material->name, profile.taillightMaterials, 4)) {
+            part.isTaillight = true;
+            if (part.emissive[0] + part.emissive[1] + part.emissive[2] < 0.2f) {
+                part.emissive[0] = 1.15f; part.emissive[1] = 0.08f; part.emissive[2] = 0.08f;
+            }
         }
 
         part.alphaCutoff = material->alpha_cutoff;
@@ -546,6 +749,7 @@ bool CarAsset::loadVehicleProfile(AAssetManager* assets, const LoadProfile& prof
     size_t total = 0;
     for (size_t n = 0; n < data->nodes_count; n++) {
         if (!includeNode(data->nodes[n])) continue;
+        const PartGroup grp = parsePartGroup(data->nodes[n].name);
         float m[16];
         cgltf_node_transform_world(&data->nodes[n], m);
         auto mesh = data->nodes[n].mesh;
@@ -557,18 +761,20 @@ bool CarAsset::loadVehicleProfile(AAssetManager* assets, const LoadProfile& prof
             auto tan = findAttr(primitive, cgltf_attribute_type_tangent);
             if (primitive.type != cgltf_primitive_type_triangles || !pos || !nor) continue;
             size_t count = primitive.indices ? primitive.indices->count : pos->count;
-            if (count == 0 || count > 1000000 || count % 3) {
+            if (count == 0 || count > 1500000 || count % 3) {
                 cgltf_free(data);
                 return false;
             }
 
+            const uintptr_t matKey = reinterpret_cast<uintptr_t>(primitive.material);
+            const uint64_t slotKey = (uint64_t(matKey) << 8) ^ uint64_t(grp);
             size_t slot = 0;
-            auto it = materialSlot.find(primitive.material);
-            if (it == materialSlot.end()) {
+            auto it = slotMap.find(slotKey);
+            if (it == slotMap.end()) {
                 slot = builders.size();
-                materialSlot[primitive.material] = slot;
+                slotMap[slotKey] = slot;
                 PartBuilder pb;
-                pb.part = initPartFromMaterial(primitive.material);
+                pb.part = initPartFromMaterial(primitive.material, grp);
                 builders.push_back(std::move(pb));
             } else {
                 slot = it->second;
@@ -631,6 +837,106 @@ bool CarAsset::loadVehicleProfile(AAssetManager* assets, const LoadProfile& prof
     return true;
 }
 
+size_t CarAsset::bakeGlbIntoMeshBatch(AAssetManager* assets, const char* assetPath,
+                                      const Mat4& xform, MeshBatch& out,
+                                      float scaleX, float scaleY, float scaleZ) {
+    if (!assets || !assetPath) return 0;
+    std::vector<unsigned char> bytes;
+    if (!readAssetBytes(assets, assetPath, bytes)) return 0;
+    cgltf_options options{};
+    cgltf_data* data = nullptr;
+    if (cgltf_parse(&options, bytes.data(), bytes.size(), &data) != cgltf_result_success) return 0;
+    if (cgltf_load_buffers(&options, data, nullptr) != cgltf_result_success) {
+        cgltf_free(data);
+        return 0;
+    }
+
+    // Center X/Z and ground Y=0 of the Kenney prop before applying user scale + world xform
+    float lo[3] = { 1e20f, 1e20f, 1e20f }, hi[3] = { -1e20f, -1e20f, -1e20f };
+    for (size_t n = 0; n < data->nodes_count; n++) {
+        if (!data->nodes[n].mesh) continue;
+        float m[16];
+        cgltf_node_transform_world(&data->nodes[n], m);
+        auto mesh = data->nodes[n].mesh;
+        for (size_t k = 0; k < mesh->primitives_count; k++) {
+            auto pos = findAttr(mesh->primitives[k], cgltf_attribute_type_position);
+            if (!pos) continue;
+            for (size_t i = 0; i < pos->count; i++) {
+                float p[3], v[3];
+                cgltf_accessor_read_float(pos, i, p, 3);
+                transformVec3(m, p, v, true);
+                for (int c = 0; c < 3; c++) {
+                    lo[c] = std::min(lo[c], v[c]);
+                    hi[c] = std::max(hi[c], v[c]);
+                }
+            }
+        }
+    }
+    const float cx = (lo[0] + hi[0]) * 0.5f;
+    const float cy = lo[1];
+    const float cz = (lo[2] + hi[2]) * 0.5f;
+
+    size_t trisAdded = 0;
+    for (size_t n = 0; n < data->nodes_count; n++) {
+        if (!data->nodes[n].mesh) continue;
+        float m[16];
+        cgltf_node_transform_world(&data->nodes[n], m);
+        auto mesh = data->nodes[n].mesh;
+        for (size_t k = 0; k < mesh->primitives_count; k++) {
+            auto& prim = mesh->primitives[k];
+            auto pos = findAttr(prim, cgltf_attribute_type_position);
+            auto nor = findAttr(prim, cgltf_attribute_type_normal);
+            if (prim.type != cgltf_primitive_type_triangles || !pos) continue;
+            size_t count = prim.indices ? prim.indices->count : pos->count;
+            if (count == 0 || count % 3) continue;
+
+            // Convert PBR linear baseColorFactor to vibrant sRGB vertex color for MeshBatch
+            Color c = { 0.85f, 0.88f, 0.94f, 1.f };
+            if (prim.material) {
+                const float* bf = prim.material->pbr_metallic_roughness.base_color_factor;
+                c.r = clampf(powf(std::max(bf[0], 0.0001f), 1.f / 2.2f), 0.08f, 1.f);
+                c.g = clampf(powf(std::max(bf[1], 0.0001f), 1.f / 2.2f), 0.08f, 1.f);
+                c.b = clampf(powf(std::max(bf[2], 0.0001f), 1.f / 2.2f), 0.08f, 1.f);
+                // Bright yellow/red/white light materials get emissive boost in MeshBatch (alpha < 1)
+                const char* mn = prim.material->name ? prim.material->name : "";
+                if (std::strstr(mn, "light") || std::strstr(mn, "Light") || std::strstr(mn, "glow") || std::strstr(mn, "redLight")) {
+                    c.a = 0.08f; // strong self-illumination in MeshBatch shader
+                }
+            }
+
+            for (size_t i = 0; i < count; i += 3) {
+                float vp[3][3], vn[3][3];
+                for (int v = 0; v < 3; v++) {
+                    size_t idx = prim.indices ? cgltf_accessor_read_index(prim.indices, i + v) : (i + v);
+                    float p[3], N[3] = { 0.f, 1.f, 0.f }, wp[3], wn[3];
+                    cgltf_accessor_read_float(pos, idx, p, 3);
+                    if (nor) cgltf_accessor_read_float(nor, idx, N, 3);
+                    transformVec3(m, p, wp, true);
+                    transformVec3(m, N, wn, false);
+                    float lx = (wp[0] - cx) * scaleX;
+                    float ly = (wp[1] - cy) * scaleY;
+                    float lz = (wp[2] - cz) * scaleZ;
+                    vp[v][0] = xform.m[0] * lx + xform.m[4] * ly + xform.m[8] * lz + xform.m[12];
+                    vp[v][1] = xform.m[1] * lx + xform.m[5] * ly + xform.m[9] * lz + xform.m[13];
+                    vp[v][2] = xform.m[2] * lx + xform.m[6] * ly + xform.m[10] * lz + xform.m[14];
+                    float nx = xform.m[0] * wn[0] + xform.m[4] * wn[1] + xform.m[8] * wn[2];
+                    float ny = xform.m[1] * wn[0] + xform.m[5] * wn[1] + xform.m[9] * wn[2];
+                    float nz = xform.m[2] * wn[0] + xform.m[6] * wn[1] + xform.m[10] * wn[2];
+                    float nl = sqrtf(nx * nx + ny * ny + nz * nz);
+                    if (nl < 1e-6f) { nx = 0.f; ny = 1.f; nz = 0.f; } else { nx /= nl; ny /= nl; nz /= nl; }
+                    vn[v][0] = nx; vn[v][1] = ny; vn[v][2] = nz;
+                }
+                for (int v = 0; v < 3; v++) {
+                    out.vert(vp[v][0], vp[v][1], vp[v][2], vn[v][0], vn[v][1], vn[v][2], c);
+                }
+                trisAdded++;
+            }
+        }
+    }
+    cgltf_free(data);
+    return trisAdded;
+}
+
 void CarAsset::loadSpoilers(AAssetManager* assets) {
     std::vector<unsigned char> bytes;
     if (!readAssetBytes(assets, "models/parts/spoiler-pack.glb", bytes)) return;
@@ -643,12 +949,11 @@ void CarAsset::loadSpoilers(AAssetManager* assets) {
         return;
     }
 
-    // 4 curated spoilers from spoiler-pack.glb: {bladeNode, mountNode}
     static const char* SPOILER_NODES[4][2] = {
-        { "Cube.001_Material1_0", nullptr },                // 1: Low racing lip
-        { "Cube.002_Material1_0", "Cube.011_Material2_0" }, // 2: Street wing
-        { "Cube.007_Material1_0", "Cube.016_Material2_0" }, // 3: Dual-plane track wing
-        { "Cube.009_Material1_0", "Cube.018_Material2_0" }, // 4: GT swan-neck wing
+        { "Cube.001_Material1_0", nullptr },
+        { "Cube.002_Material1_0", "Cube.011_Material2_0" },
+        { "Cube.007_Material1_0", "Cube.016_Material2_0" },
+        { "Cube.009_Material1_0", "Cube.018_Material2_0" },
     };
 
     auto findNode = [&](const char* name) -> const cgltf_node* {
@@ -721,13 +1026,11 @@ void CarAsset::loadSpoilers(AAssetManager* assets) {
                 Part part;
                 for (int i = 0; i < 5; i++) part.textures[i] = (i == 2) ? normalTex : whiteTex;
                 if (role == 0) {
-                    // Main blade follows car body paint + wrap shader
                     part.paintMode = PaintMode::ReplaceBase;
                     part.metallic = 0.22f;
                     part.roughness = 0.20f;
-                    part.clearcoat = 0.70f;
+                    part.clearcoat = 0.85f;
                 } else {
-                    // Mounts & endplates in satin carbon-black metallic
                     part.base[0] = 0.06f; part.base[1] = 0.065f; part.base[2] = 0.075f; part.base[3] = 1.f;
                     part.metallic = 0.35f;
                     part.roughness = 0.30f;
@@ -766,16 +1069,11 @@ void CarAsset::loadWheelAsset(AAssetManager* assets, const char* assetPath, cons
         return true;
     };
 
-    // Map raw world point to axle-along-X, outward-face-+X space before normalizing.
     auto mapAxis = [&](const float in[3], float o[3]) {
         if (swapZToX) {
-            o[0] = in[2];
-            o[1] = in[1];
-            o[2] = -in[0];
+            o[0] = in[2]; o[1] = in[1]; o[2] = -in[0];
         } else {
-            o[0] = in[0];
-            o[1] = in[1];
-            o[2] = in[2];
+            o[0] = in[0]; o[1] = in[1]; o[2] = in[2];
         }
     };
 
@@ -850,9 +1148,9 @@ void CarAsset::loadWheelAsset(AAssetManager* assets, const char* assetPath, cons
             const bool shouldTint = (tintMatName == nullptr) || (!std::strcmp(mname, tintMatName));
             if (shouldTint) {
                 part.paintMode = PaintMode::WheelTint;
-                part.metallic = 0.86f;
-                part.roughness = 0.24f;
-                part.clearcoat = 0.35f;
+                part.metallic = 0.88f;
+                part.roughness = 0.22f;
+                part.clearcoat = 0.45f;
             } else if (prim.material) {
                 std::memcpy(part.base, prim.material->pbr_metallic_roughness.base_color_factor, sizeof(part.base));
                 part.metallic = std::max(0.4f, prim.material->pbr_metallic_roughness.metallic_factor);
@@ -873,11 +1171,7 @@ void CarAsset::loadWheelAsset(AAssetManager* assets, const char* assetPath, cons
 }
 
 void CarAsset::buildPlateGeometry() {
-    // Unit plate quad centered at (0,0,0), spanning X[-1,+1], Y[-1,+1], facing -Z.
-    // Viewed from behind the car (looking along +Z): screen-left is +X (u=0), screen-right is -X (u=1),
-    // screen-top is +Y (v=0), screen-bottom is -Y (v=1).
     const float quadVerts[6 * 12] = {
-        // x,    y,    z,   nx,  ny,   nz,   u,   v,   tx,  ty, tz, tw
          1.f,  1.f,  0.f,  0.f, 0.f, -1.f,  0.f, 0.f, -1.f, 0.f, 0.f, 1.f,
         -1.f,  1.f,  0.f,  0.f, 0.f, -1.f,  1.f, 0.f, -1.f, 0.f, 0.f, 1.f,
         -1.f, -1.f,  0.f,  0.f, 0.f, -1.f,  1.f, 1.f, -1.f, 0.f, 0.f, 1.f,
@@ -889,7 +1183,6 @@ void CarAsset::buildPlateGeometry() {
     glBindBuffer(GL_ARRAY_BUFFER, plateQuadVbo);
     glBufferData(GL_ARRAY_BUFFER, sizeof(quadVerts), quadVerts, GL_STATIC_DRAW);
 
-    // Slightly larger backing bezel frame (X[-1.06,+1.06], Y[-1.12,+1.12], Z=+0.006m behind plate face)
     const float fx = 1.06f, fy = 1.12f, fz = 0.006f;
     const float frameVerts[6 * 12] = {
          fx,  fy, fz,  0.f, 0.f, -1.f,  0.f, 0.f, -1.f, 0.f, 0.f, 1.f,
@@ -927,43 +1220,70 @@ bool CarAsset::hasModel(int bodyModel) const {
     return false;
 }
 
-const CarAsset::MeshBundle* CarAsset::resolveBundle(int bodyModel) const {
+const CarAsset::MeshBundle* CarAsset::resolveBundle(int bodyModel, bool usePreviewModel) const {
     const int idx = CarCustom::clampInt(bodyModel, 0, CarCustom::BODY_COUNT - 1);
+    if (idx == CarCustom::BODY_FERRARI458 && usePreviewModel && ferrariPreview.ready) {
+        return &ferrariPreview;
+    }
     if (vehicles[idx].ready) return &vehicles[idx];
-    const int other = 1 - idx;
-    if (vehicles[other].ready) return &vehicles[other];
+    for (int i = 0; i < CarCustom::BODY_COUNT; i++) {
+        if (vehicles[i].ready) return &vehicles[i];
+    }
     if (fallback.ready) return &fallback;
     return nullptr;
 }
 
 CarAsset::ModelKind CarAsset::resolvedKind(int bodyModel) const {
-    const MeshBundle* b = resolveBundle(bodyModel);
+    const MeshBundle* b = resolveBundle(bodyModel, false);
     return b ? b->kind : ModelKind::None;
 }
 
 void CarAsset::drawPartList(const std::vector<Part>& list, const Mat4& root, int wrapMode,
-                            bool hideOriginalRim, bool tintOriginalRim, bool isSpoiler) const {
-    glUniformMatrix4fv(u.root, 1, GL_FALSE, root.m);
+                            bool hideOriginalRim, bool tintOriginalRim, bool isSpoiler,
+                            const CarCustom::VehicleMounts* mounts,
+                            const CarCustom::VehicleInteract* inter,
+                            float wheelSpin,
+                            const CarCustom::InteractState* interact) const {
+    PartGroup lastGrp = PartGroup::Body;
+    bool rootSet = false;
+    const bool lightsOff = (interact != nullptr && !interact->lightsOn);
+
     for (const auto& p : list) {
         if (p.transparent) continue;
         if (p.isRim && hideOriginalRim) continue;
+
+        if (!rootSet || p.group != lastGrp) {
+            if (mounts && inter && p.group != PartGroup::Body) {
+                Mat4 m = groupMatrix(p.group, root, *mounts, *inter, wheelSpin, interact);
+                glUniformMatrix4fv(u.root, 1, GL_FALSE, m.m);
+            } else {
+                glUniformMatrix4fv(u.root, 1, GL_FALSE, root.m);
+            }
+            lastGrp = p.group;
+            rootSet = true;
+        }
 
         float tintMode = float(int(p.paintMode));
         float metallic = p.metallic;
         float roughness = p.roughness;
         if (p.isRim && tintOriginalRim) {
             tintMode = float(int(PaintMode::WheelTint));
-            metallic = std::max(metallic, 0.78f);
-            roughness = std::min(roughness, 0.30f);
+            metallic = std::max(metallic, 0.80f);
+            roughness = std::min(roughness, 0.28f);
         }
 
-        // For spoilers during gradient wrap, match rear gradient tone cleanly
         float ws = float(wrapMode);
         if (isSpoiler && wrapMode == CarCustom::WRAP_GRADIENT) ws = 0.f;
 
+        float em[3] = { p.emissive[0], p.emissive[1], p.emissive[2] };
+        if (p.isHeadlight || p.isTaillight) {
+            const float lightScale = lightsOff ? 0.04f : (interact ? 1.45f : 1.0f);
+            em[0] *= lightScale; em[1] *= lightScale; em[2] *= lightScale;
+        }
+
         glUniform1f(u.wrapStyle, ws);
         glUniform4fv(u.base, 1, p.base);
-        glUniform3fv(u.emissive, 1, p.emissive);
+        glUniform3fv(u.emissive, 1, em);
         glUniform4f(u.material, metallic, roughness, p.clearcoat, p.hasAO ? 1.f : 0.f);
         glUniform4f(u.uv, p.uvScale[0], p.uvScale[1], p.uvOffset[0], p.uvOffset[1]);
         glUniform1f(u.normalScale, p.normalScale);
@@ -999,7 +1319,6 @@ void CarAsset::drawPlate(const Mat4& root, const CarCustom::VehicleMounts& mount
     glUniform1f(u.normalScale, 1.f);
     glUniform2f(u.alphaMode, 0.f, 0.5f);
 
-    // 1. Subtle neon-trimmed dark frame bezel behind the plate
     glUniform4f(u.base, 0.04f, 0.06f, 0.10f, 1.f);
     glUniform3f(u.emissive, 0.08f, 0.42f, 0.65f);
     glUniform4f(u.material, 0.4f, 0.3f, 0.2f, 0.f);
@@ -1015,7 +1334,6 @@ void CarAsset::drawPlate(const Mat4& root, const CarCustom::VehicleMounts& mount
     glVertexAttribPointer(3, 4, GL_FLOAT, GL_FALSE, 48, (const void*)32);
     glDrawArrays(GL_TRIANGLES, 0, 6);
 
-    // 2. Crisp self-illuminated textured license plate face
     glUniform4f(u.base, 0.35f, 0.35f, 0.35f, 1.f);
     glUniform3f(u.emissive, 0.90f, 0.90f, 0.90f);
     glUniform4f(u.material, 0.10f, 0.35f, 0.25f, 0.f);
@@ -1032,25 +1350,37 @@ void CarAsset::drawPlate(const Mat4& root, const CarCustom::VehicleMounts& mount
     for (int i = 0; i < 4; i++) glDisableVertexAttribArray(i);
 }
 
-void CarAsset::draw(const Renderer& r, const Mat4& root, int bodyModel, Color paint, bool glassPass) const {
+void CarAsset::draw(const Renderer& r, const Mat4& root, int bodyModel, Color paint,
+                    bool glassPass, float wheelSpin, float reflectQuality) const {
     CarCustom::Config cfg{};
     cfg.bodyModel = bodyModel;
     uint32_t R = uint32_t(clampf(paint.r, 0.f, 1.f) * 255.f + 0.5f);
     uint32_t G = uint32_t(clampf(paint.g, 0.f, 1.f) * 255.f + 0.5f);
     uint32_t B = uint32_t(clampf(paint.b, 0.f, 1.f) * 255.f + 0.5f);
     cfg.paintRgb = (R << 16) | (G << 8) | B;
-    draw(r, root, cfg, 0.f, false, glassPass);
+    draw(r, root, cfg, wheelSpin, false, glassPass, nullptr, false, reflectQuality);
 }
 
 void CarAsset::draw(const Renderer& r, const Mat4& root, const CarCustom::Config& rawCfg,
-                    float wheelSpin, bool showPlate, bool glassPass) const {
+                    float wheelSpin, bool showPlate, bool glassPass,
+                    const CarCustom::InteractState* interact,
+                    bool usePreviewModel,
+                    float reflectQuality) const {
     if (!ready()) return;
     const CarCustom::Config cfg = CarCustom::sanitize(rawCfg);
-    const MeshBundle* bundle = resolveBundle(cfg.bodyModel);
+    const MeshBundle* bundle = resolveBundle(cfg.bodyModel, usePreviewModel);
     if (!bundle) return;
 
-    const int activeBody = (bundle->kind == ModelKind::LynkCo08) ? CarCustom::BODY_LYNK08 : CarCustom::BODY_SU7;
-    const bool supportsParts = (bundle->kind == ModelKind::XiaomiSU7 || bundle->kind == ModelKind::LynkCo08);
+    int activeBody = CarCustom::BODY_SU7;
+    if (bundle->kind == ModelKind::LynkCo08) activeBody = CarCustom::BODY_LYNK08;
+    else if (bundle->kind == ModelKind::Ferrari458) activeBody = CarCustom::BODY_FERRARI458;
+
+    const bool supportsParts = (bundle->kind == ModelKind::XiaomiSU7 ||
+                                bundle->kind == ModelKind::LynkCo08 ||
+                                bundle->kind == ModelKind::Ferrari458);
+    const CarCustom::VehicleMounts mounts = CarCustom::vehicleMounts(activeBody);
+    const CarCustom::VehicleInteract inter = CarCustom::vehicleInteract(activeBody);
+
     const Color paint = col(cfg.paintRgb);
     const Color paint2 = col(CarCustom::wrapSecondaryRgb(cfg.paintRgb, cfg.wrapStyle));
     const Color wheelCol = col(CarCustom::wheelColorRgb(cfg.wheelColor));
@@ -1077,36 +1407,41 @@ void CarAsset::draw(const Renderer& r, const Mat4& root, const CarCustom::Config
     glUniform3f(u.paint, paint.r, paint.g, paint.b);
     glUniform3f(u.paint2, paint2.r, paint2.g, paint2.b);
     glUniform3f(u.wheelTint, wheelCol.r, wheelCol.g, wheelCol.b);
+    if (u.reflectQuality >= 0) glUniform1f(u.reflectQuality, clampf(reflectQuality, 0.f, 1.f));
     for (int i = 0; i < 5; i++) glUniform1i(u.samplers[i], i);
 
     if (!glassPass) {
         const bool customWheel = supportsParts && cfg.wheelStyle > 0 && wheels[cfg.wheelStyle - 1].ready;
         const bool tintStockRim = !customWheel && cfg.wheelColor != CarCustom::WHEEL_COL_SILVER;
-        drawPartList(bundle->parts, root, cfg.wrapStyle, customWheel, tintStockRim, false);
+        drawPartList(bundle->parts, root, cfg.wrapStyle, customWheel, tintStockRim, false,
+                     &mounts, &inter, wheelSpin, interact);
 
         if (supportsParts) {
-            const CarCustom::VehicleMounts mounts = CarCustom::vehicleMounts(activeBody);
-
-            // 1. Aftermarket Spoiler
+            // 1. Aftermarket Spoiler (follows trunk/liftgate lid on SU7 & Lynk & Co 08 when trunk opens!)
             if (cfg.spoilerStyle > 0 && spoilers[cfg.spoilerStyle - 1].ready) {
-                // GT truss wing has taller vertical aspect; scale slightly tighter so it hugs the roofline cleanly.
                 const float styleScale = (cfg.spoilerStyle == CarCustom::SPOILER_GT) ? 0.88f : 1.0f;
                 const float sw = mounts.spoilerWidth * styleScale;
+                Mat4 spoilerBase = root;
+                if ((activeBody == CarCustom::BODY_SU7 || activeBody == CarCustom::BODY_LYNK08)
+                        && interact && interact->trunkAnim > 1e-4f) {
+                    spoilerBase = groupMatrix(PartGroup::Trunk, root, mounts, inter, 0.f, interact);
+                }
                 Mat4 sRoot = Mat4::mul(
-                    root,
+                    spoilerBase,
                     Mat4::mul(
                         Mat4::translate(mounts.spoilerPos[0], mounts.spoilerPos[1], mounts.spoilerPos[2]),
                         Mat4::mul(Mat4::rotX(mounts.spoilerPitchRad), Mat4::scale(sw, sw, sw))));
                 if (cfg.wrapStyle == CarCustom::WRAP_GRADIENT) {
                     glUniform3f(u.paint, paint2.r, paint2.g, paint2.b);
                 }
-                drawPartList(spoilers[cfg.spoilerStyle - 1].parts, sRoot, cfg.wrapStyle, false, false, true);
+                drawPartList(spoilers[cfg.spoilerStyle - 1].parts, sRoot, cfg.wrapStyle, false, false, true,
+                             nullptr, nullptr, 0.f, nullptr);
                 if (cfg.wrapStyle == CarCustom::WRAP_GRADIENT) {
                     glUniform3f(u.paint, paint.r, paint.g, paint.b);
                 }
             }
 
-            // 2. Aftermarket Rims (4 wheels, keeping factory tires & brake discs intact)
+            // 2. Aftermarket Rims (4 wheels, keeping factory tires & brake discs/calipers intact)
             if (customWheel) {
                 const MeshBundle& wMesh = wheels[cfg.wheelStyle - 1];
                 for (int w = 0; w < 4; w++) {
@@ -1119,7 +1454,8 @@ void CarAsset::draw(const Renderer& r, const Mat4& root, const CarCustom::Config
                     local = Mat4::mul(local, Mat4::rotX(isLeft ? wheelSpin : -wheelSpin));
                     local = Mat4::mul(local, Mat4::scale(mounts.rimWidth, mounts.rimDiam, mounts.rimDiam));
                     Mat4 wRoot = Mat4::mul(root, local);
-                    drawPartList(wMesh.parts, wRoot, 0, false, false, false);
+                    drawPartList(wMesh.parts, wRoot, 0, false, false, false,
+                                 nullptr, nullptr, 0.f, nullptr);
                 }
             }
 
@@ -1129,14 +1465,26 @@ void CarAsset::draw(const Renderer& r, const Mat4& root, const CarCustom::Config
             }
         }
     } else {
-        glUniformMatrix4fv(u.root, 1, GL_FALSE, root.m);
         glUniform1f(u.wrapStyle, 0.f);
         struct TransparentOrder { size_t index; float dist2; };
         TransparentOrder order[64];
         size_t count = 0;
+        const bool lightsOff = (interact != nullptr && !interact->lightsOn);
+
         auto drawTransparent = [&](const Part& p) {
+            if (p.group != PartGroup::Body) {
+                Mat4 m = groupMatrix(p.group, root, mounts, inter, wheelSpin, interact);
+                glUniformMatrix4fv(u.root, 1, GL_FALSE, m.m);
+            } else {
+                glUniformMatrix4fv(u.root, 1, GL_FALSE, root.m);
+            }
+            float em[3] = { p.emissive[0], p.emissive[1], p.emissive[2] };
+            if (p.isHeadlight || p.isTaillight) {
+                const float lightScale = lightsOff ? 0.04f : (interact ? 1.45f : 1.0f);
+                em[0] *= lightScale; em[1] *= lightScale; em[2] *= lightScale;
+            }
             glUniform4fv(u.base, 1, p.base);
-            glUniform3fv(u.emissive, 1, p.emissive);
+            glUniform3fv(u.emissive, 1, em);
             glUniform4f(u.material, p.metallic, p.roughness, p.clearcoat, p.hasAO ? 1.f : 0.f);
             glUniform4f(u.uv, p.uvScale[0], p.uvScale[1], p.uvOffset[0], p.uvOffset[1]);
             glUniform1f(u.normalScale, p.normalScale);

@@ -2,7 +2,6 @@ package com.neonrush.game;
 
 import android.app.AlertDialog;
 import android.content.Context;
-import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
@@ -23,31 +22,35 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 
 /**
- * 汽车工坊全屏覆盖层（夜色霓虹风格，与主菜单统一）：
- * 顶部栏（返回 / 标题与当前方案 / 保存改装）、中部 3D 触摸拖动预览区、
- * 底部 7 分类页签与横向选项卡（支持横屏小屏与大字体，所有按钮 ≥48dp）。
+ * 汽车工坊全屏覆盖层（明亮高饱和霓虹风格，与主菜单/HUD 统一）：
+ * 顶部栏（返回 / 标题与当前方案 / 保存改装）、中部 3D 触摸旋转+双指缩放预览区
+ * （含右侧不挡底栏的车辆交互按钮：车门 / 引擎盖 / 后备箱 / 车灯 / 放大 / 缩小）、
+ * 底部 7 分类页签与横向选项卡（所有按钮 ≥48dp，开合状态仅预览不存档）。
  */
 final class WorkshopOverlay extends LinearLayout {
 
     interface Listener {
         void onPreviewChanged(WorkshopConfig draft, boolean plateChanged);
         void onOrbitDrag(float dxRad, float dyRad);
+        void onZoom(float deltaDist);
+        void onInteractChanged(boolean doorsOpen, boolean hoodOpen, boolean trunkOpen, boolean lightsOn);
         void onTabFocused(int tabIndex, boolean showExhaust);
         void onSave(WorkshopConfig draft);
         void onCancel();
         void onImmersiveRestoreRequested();
     }
 
-    private static final int COLOR_PANEL_TOP = 0xCC0A111C;
-    private static final int COLOR_PANEL_DOCK = 0xE609101B;
-    private static final int COLOR_CARD = 0xD8121D2B;
-    private static final int COLOR_CARD_SELECTED = 0xFF16324B;
-    private static final int COLOR_BORDER = 0xFF344B60;
-    private static final int COLOR_ACCENT = 0xFF208EF5;
-    private static final int COLOR_CYAN = 0xFF38D6FF;
-    private static final int COLOR_AMBER = 0xFFFFB000;
-    private static final int COLOR_WHITE = 0xFFF2F4F7;
-    private static final int COLOR_GREY = 0xFF9AA3AD;
+    private static final int COLOR_PANEL_TOP = 0xD80D162C;
+    private static final int COLOR_PANEL_DOCK = 0xEC0B1428;
+    private static final int COLOR_CARD = 0xE014223D;
+    private static final int COLOR_CARD_SELECTED = 0xFF1A3A63;
+    private static final int COLOR_BORDER = 0xFF3A5C88;
+    private static final int COLOR_ACCENT = 0xFF1A8CFF;
+    private static final int COLOR_CYAN = 0xFF00EAFF;
+    private static final int COLOR_MAGENTA = 0xFFFF38C4;
+    private static final int COLOR_AMBER = 0xFFFFC82E;
+    private static final int COLOR_WHITE = 0xFFF5F8FF;
+    private static final int COLOR_GREY = 0xFFA4B4CC;
 
     private static final String[] TAB_LABELS = {
             "车型", "车色", "车衣", "尾翼", "轮毂", "灯光", "车牌"
@@ -60,11 +63,26 @@ final class WorkshopOverlay extends LinearLayout {
     private final LinearLayout optionStrip;
     private final HorizontalScrollView optionScroll;
 
+    // Preview-only interactive buttons (never persisted)
+    private final Button doorsBtn;
+    private final Button hoodBtn;
+    private final Button trunkBtn;
+    private final Button lightsBtn;
+    private final Button zoomInBtn;
+    private final Button zoomOutBtn;
+
     private WorkshopConfig draft = new WorkshopConfig();
     private int activeTab;
+    private boolean doorsOpen;
+    private boolean hoodOpen;
+    private boolean trunkOpen;
+    private boolean lightsOn = true;
+
     private float lastTouchX;
     private float lastTouchY;
+    private float lastPinchDist;
     private boolean dragging;
+    private boolean pinching;
     private AlertDialog plateDialog;
 
     WorkshopOverlay(Context context, Listener listener) {
@@ -121,25 +139,98 @@ final class WorkshopOverlay extends LinearLayout {
 
         addView(topBar, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        // ---- 2. Center 3D touch-drag showcase area ----
+        // ---- 2. Center 3D touch-drag & pinch-zoom showcase area + interactive tool pills ----
         final FrameLayout dragArea = new FrameLayout(context);
         dragArea.setClickable(true);
-        dragArea.setContentDescription("拖动旋转预览车辆");
+        dragArea.setContentDescription("单指拖动旋转，双指捏合缩放预览车辆");
         dragArea.setOnTouchListener((v, event) -> handlePreviewTouch(v, event));
 
-        final TextView dragHint = makeText("拖动旋转 360° 预览", 10f, 0xCCDFE8F4);
+        // Left-side compact zoom rail (放大 / 缩小, >=48dp)
+        final LinearLayout zoomRail = new LinearLayout(context);
+        zoomRail.setOrientation(VERTICAL);
+        zoomRail.setGravity(Gravity.CENTER_HORIZONTAL);
+        zoomInBtn = makeInteractButton("＋ 放大", false, v -> listener.onZoom(-0.75f));
+        zoomOutBtn = makeInteractButton("－ 缩小", false, v -> listener.onZoom(0.75f));
+        final int zoomW = dpi(compact ? 74 : 82);
+        final int pillH = dpi(48);
+        zoomRail.addView(zoomInBtn, new LayoutParams(zoomW, pillH));
+        final LayoutParams zoLp = new LayoutParams(zoomW, pillH);
+        zoLp.topMargin = dpi(6);
+        zoomRail.addView(zoomOutBtn, zoLp);
+
+        final FrameLayout.LayoutParams zoomRailLp = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.START | Gravity.CENTER_VERTICAL);
+        zoomRailLp.leftMargin = dpi(10);
+        dragArea.addView(zoomRail, zoomRailLp);
+
+        // Right-side interactive panel toggle strip (2x2 grid so it stays compact vertically & never blocks bottom dock)
+        final LinearLayout interactWrap = new LinearLayout(context);
+        interactWrap.setOrientation(VERTICAL);
+        interactWrap.setGravity(Gravity.END);
+
+        final LinearLayout row1 = new LinearLayout(context);
+        row1.setOrientation(HORIZONTAL);
+        final LinearLayout row2 = new LinearLayout(context);
+        row2.setOrientation(HORIZONTAL);
+
+        final int iBtnW = dpi(compact ? 72 : 82);
+        doorsBtn = makeInteractButton("车门", false, v -> {
+            if (!WorkshopConfig.supportsDoors(draft.bodyModel)) return;
+            doorsOpen = !doorsOpen;
+            pushInteractState();
+        });
+        hoodBtn = makeInteractButton("引擎盖", false, v -> {
+            if (!WorkshopConfig.supportsHood(draft.bodyModel)) return;
+            hoodOpen = !hoodOpen;
+            pushInteractState();
+        });
+        trunkBtn = makeInteractButton("后备箱", false, v -> {
+            if (!WorkshopConfig.supportsTrunk(draft.bodyModel)) return;
+            trunkOpen = !trunkOpen;
+            pushInteractState();
+        });
+        lightsBtn = makeInteractButton("车灯", true, v -> {
+            lightsOn = !lightsOn;
+            pushInteractState();
+        });
+
+        row1.addView(doorsBtn, new LayoutParams(iBtnW, pillH));
+        final LayoutParams r1b = new LayoutParams(iBtnW, pillH);
+        r1b.leftMargin = dpi(6);
+        row1.addView(hoodBtn, r1b);
+
+        row2.addView(trunkBtn, new LayoutParams(iBtnW, pillH));
+        final LayoutParams r2b = new LayoutParams(iBtnW, pillH);
+        r2b.leftMargin = dpi(6);
+        row2.addView(lightsBtn, r2b);
+
+        interactWrap.addView(row1);
+        final LayoutParams row2Lp = new LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        row2Lp.topMargin = dpi(6);
+        interactWrap.addView(row2, row2Lp);
+
+        final FrameLayout.LayoutParams interLp = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.END | Gravity.CENTER_VERTICAL);
+        interLp.rightMargin = dpi(10);
+        dragArea.addView(interactWrap, interLp);
+
+        final TextView dragHint = makeText("单指 360° 旋转 · 双指捏合缩放", 10f, 0xCCDFE8F4);
         dragHint.setSingleLine(true);
         dragHint.setPadding(dpi(9), dpi(4), dpi(9), dpi(4));
         final GradientDrawable hintBg = new GradientDrawable();
-        hintBg.setColor(0x80080D15);
+        hintBg.setColor(0x900A1428);
         hintBg.setCornerRadius(dp(10f));
-        hintBg.setStroke(Math.max(1, dpi(1)), 0x55344B60);
+        hintBg.setStroke(Math.max(1, dpi(1)), 0x6600EAFF);
         dragHint.setBackground(hintBg);
         final FrameLayout.LayoutParams hintLp = new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.WRAP_CONTENT,
                 FrameLayout.LayoutParams.WRAP_CONTENT,
-                Gravity.BOTTOM | Gravity.END);
-        hintLp.rightMargin = dpi(12);
+                Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
         hintLp.bottomMargin = dpi(6);
         dragArea.addView(dragHint, hintLp);
 
@@ -149,14 +240,13 @@ final class WorkshopOverlay extends LinearLayout {
         final LinearLayout dock = new LinearLayout(context);
         dock.setOrientation(VERTICAL);
         dock.setBackgroundColor(COLOR_PANEL_DOCK);
-        dock.setClickable(true); // prevent stray taps from falling through to GL
+        dock.setClickable(true);
 
-        // Subtle cyan/blue divider line at top of dock
         final View divider = new View(context);
-        divider.setBackgroundColor(COLOR_BORDER);
-        dock.addView(divider, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dpi(1))));
+        divider.setBackgroundColor(COLOR_CYAN);
+        divider.setAlpha(0.45f);
+        dock.addView(divider, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dpi(1.5f))));
 
-        // Category tabs row
         final HorizontalScrollView tabScroll = new HorizontalScrollView(context);
         tabScroll.setHorizontalScrollBarEnabled(false);
         tabScroll.setFillViewport(true);
@@ -192,7 +282,6 @@ final class WorkshopOverlay extends LinearLayout {
         dock.addView(tabScroll, new LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        // Option strip row
         optionScroll = new HorizontalScrollView(context);
         optionScroll.setHorizontalScrollBarEnabled(false);
         optionStrip = new LinearLayout(context);
@@ -211,15 +300,27 @@ final class WorkshopOverlay extends LinearLayout {
         draft = savedConfig.copy();
         draft.sanitize();
         activeTab = 0;
+        doorsOpen = false;
+        hoodOpen = false;
+        trunkOpen = false;
+        lightsOn = true;
         refreshSummary();
         refreshTabStyles();
+        refreshInteractButtons();
         rebuildOptions();
+        setAlpha(0f);
         setVisibility(VISIBLE);
+        animate().alpha(1f).setDuration(200L).start();
+        listener.onInteractChanged(false, false, false, true);
         listener.onTabFocused(activeTab, false);
     }
 
     void close() {
         dismissPlateDialog();
+        doorsOpen = false;
+        hoodOpen = false;
+        trunkOpen = false;
+        lightsOn = true;
         setVisibility(GONE);
     }
 
@@ -227,16 +328,71 @@ final class WorkshopOverlay extends LinearLayout {
         return getVisibility() == VISIBLE;
     }
 
+    private void pushInteractState() {
+        refreshInteractButtons();
+        listener.onInteractChanged(doorsOpen, hoodOpen, trunkOpen, lightsOn);
+    }
+
+    private void refreshInteractButtons() {
+        final int body = draft.bodyModel;
+        styleInteractToggle(doorsBtn, doorsOpen ? "关车门" : "开车门", doorsOpen, WorkshopConfig.supportsDoors(body));
+        final String hName = WorkshopConfig.hoodLabel(body);
+        styleInteractToggle(hoodBtn, (hoodOpen ? "关" : "开") + hName, hoodOpen, WorkshopConfig.supportsHood(body));
+        final String tName = WorkshopConfig.trunkLabel(body);
+        styleInteractToggle(trunkBtn, (trunkOpen ? "关" : "开") + tName, trunkOpen, WorkshopConfig.supportsTrunk(body));
+        styleInteractToggle(lightsBtn, lightsOn ? "车灯 开" : "车灯 关", lightsOn, true);
+    }
+
+    private void styleInteractToggle(Button b, String label, boolean active, boolean supported) {
+        b.setText(label);
+        b.setEnabled(supported);
+        b.setAlpha(supported ? 1f : 0.38f);
+        b.setTextColor(!supported ? COLOR_GREY : (active ? COLOR_WHITE : 0xFFD6E4F8));
+        final GradientDrawable bg = new GradientDrawable();
+        bg.setCornerRadius(dp(10f));
+        if (!supported) {
+            bg.setColor(0x9910192A);
+            bg.setStroke(Math.max(1, dpi(1)), 0x663A5C88);
+        } else if (active) {
+            bg.setColor(0xE81C4878);
+            bg.setStroke(Math.max(1, dpi(1.8f)), COLOR_CYAN);
+        } else {
+            bg.setColor(0xCC0E1A32);
+            bg.setStroke(Math.max(1, dpi(1.2f)), COLOR_BORDER);
+        }
+        b.setBackground(bg);
+    }
+
     private boolean handlePreviewTouch(View v, MotionEvent event) {
-        switch (event.getActionMasked()) {
+        final int action = event.getActionMasked();
+        switch (action) {
             case MotionEvent.ACTION_DOWN -> {
                 lastTouchX = event.getX();
                 lastTouchY = event.getY();
                 dragging = true;
+                pinching = false;
+                return true;
+            }
+            case MotionEvent.ACTION_POINTER_DOWN -> {
+                if (event.getPointerCount() >= 2) {
+                    lastPinchDist = pointerDist(event);
+                    pinching = true;
+                    dragging = false;
+                }
                 return true;
             }
             case MotionEvent.ACTION_MOVE -> {
-                if (!dragging) return false;
+                if (pinching && event.getPointerCount() >= 2) {
+                    final float dist = pointerDist(event);
+                    if (lastPinchDist > 10f && dist > 10f) {
+                        final float deltaPx = dist - lastPinchDist;
+                        final float minDim = Math.max(1f, Math.min(v.getWidth(), v.getHeight()));
+                        listener.onZoom(-deltaPx / minDim * 5.2f);
+                    }
+                    lastPinchDist = dist;
+                    return true;
+                }
+                if (!dragging || event.getPointerCount() != 1) return false;
                 final float x = event.getX();
                 final float y = event.getY();
                 final float dx = x - lastTouchX;
@@ -248,14 +404,33 @@ final class WorkshopOverlay extends LinearLayout {
                 listener.onOrbitDrag(-dx / w * 4.6f, dy / h * 2.1f);
                 return true;
             }
+            case MotionEvent.ACTION_POINTER_UP -> {
+                if (event.getPointerCount() <= 2) {
+                    pinching = false;
+                    final int remainIdx = event.getActionIndex() == 0 ? 1 : 0;
+                    if (remainIdx < event.getPointerCount()) {
+                        lastTouchX = event.getX(remainIdx);
+                        lastTouchY = event.getY(remainIdx);
+                        dragging = true;
+                    }
+                }
+                return true;
+            }
             case MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 dragging = false;
+                pinching = false;
                 return true;
             }
             default -> {
                 return false;
             }
         }
+    }
+
+    private static float pointerDist(MotionEvent event) {
+        final float dx = event.getX(0) - event.getX(1);
+        final float dy = event.getY(0) - event.getY(1);
+        return (float) Math.hypot(dx, dy);
     }
 
     private void selectTab(int idx) {
@@ -278,8 +453,8 @@ final class WorkshopOverlay extends LinearLayout {
             b.setTextColor(sel ? COLOR_WHITE : COLOR_GREY);
             final GradientDrawable bg = new GradientDrawable();
             bg.setColor(sel ? COLOR_ACCENT : COLOR_CARD);
-            bg.setCornerRadius(dp(6f));
-            bg.setStroke(Math.max(1, dpi(sel ? 1.5f : 1f)), sel ? COLOR_CYAN : COLOR_BORDER);
+            bg.setCornerRadius(dp(8f));
+            bg.setStroke(Math.max(1, dpi(sel ? 1.8f : 1f)), sel ? COLOR_CYAN : COLOR_BORDER);
             b.setBackground(bg);
         }
     }
@@ -287,6 +462,7 @@ final class WorkshopOverlay extends LinearLayout {
     private void notifyDraftChanged(boolean plateChanged) {
         draft.sanitize();
         refreshSummary();
+        refreshInteractButtons();
         rebuildOptions();
         listener.onPreviewChanged(draft, plateChanged);
     }
@@ -314,8 +490,14 @@ final class WorkshopOverlay extends LinearLayout {
                     draft.bodyModel == i,
                     -1,
                     v -> {
-                        draft.bodyModel = idx;
-                        notifyDraftChanged(false);
+                        if (draft.bodyModel != idx) {
+                            draft.bodyModel = idx;
+                            doorsOpen = false;
+                            hoodOpen = false;
+                            trunkOpen = false;
+                            pushInteractState();
+                            notifyDraftChanged(false);
+                        }
                     });
         }
     }
@@ -425,7 +607,6 @@ final class WorkshopOverlay extends LinearLayout {
     }
 
     private void buildPlateOptions() {
-        // 当前车牌显示与编辑按钮
         final Button editBtn = makeActionButton("编辑车牌：" + draft.plateText, true, v -> showPlateEditor());
         editBtn.setSingleLine(true);
         editBtn.setEllipsize(TextUtils.TruncateAt.END);
@@ -601,9 +782,26 @@ final class WorkshopOverlay extends LinearLayout {
     private Drawable optionBackground(boolean selected) {
         final GradientDrawable gd = new GradientDrawable();
         gd.setColor(selected ? COLOR_CARD_SELECTED : COLOR_CARD);
-        gd.setCornerRadius(dp(8f));
+        gd.setCornerRadius(dp(10f));
         gd.setStroke(Math.max(1, dpi(selected ? 2f : 1f)), selected ? COLOR_CYAN : COLOR_BORDER);
         return gd;
+    }
+
+    private Button makeInteractButton(String label, boolean active, OnClickListener click) {
+        final Button b = new Button(getContext());
+        b.setText(label);
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, compact ? 11.5f : 12.5f);
+        b.setTypeface(Typeface.create(Typeface.DEFAULT_BOLD, Typeface.BOLD));
+        b.setAllCaps(false);
+        b.setSingleLine(true);
+        b.setGravity(Gravity.CENTER);
+        b.setMinHeight(dpi(48));
+        b.setMinimumHeight(dpi(48));
+        b.setPadding(dpi(6), dpi(4), dpi(6), dpi(4));
+        styleInteractToggle(b, label, active, true);
+        attachPressFeedback(b);
+        b.setOnClickListener(click);
+        return b;
     }
 
     private Button makeActionButton(String label, boolean primary, OnClickListener click) {
@@ -621,20 +819,33 @@ final class WorkshopOverlay extends LinearLayout {
 
         final GradientDrawable normal = new GradientDrawable();
         normal.setColor(primary ? COLOR_ACCENT : COLOR_CARD_SELECTED);
-        normal.setCornerRadius(dp(6f));
-        normal.setStroke(Math.max(1, dpi(1)), primary ? COLOR_CYAN : COLOR_BORDER);
+        normal.setCornerRadius(dp(10f));
+        normal.setStroke(Math.max(1, dpi(1.5f)), primary ? COLOR_CYAN : COLOR_BORDER);
 
         final GradientDrawable pressed = new GradientDrawable();
-        pressed.setColor(primary ? 0xFF1A73D8 : 0xFF23394D);
-        pressed.setCornerRadius(dp(6f));
-        pressed.setStroke(Math.max(1, dpi(1)), COLOR_WHITE);
+        pressed.setColor(primary ? 0xFF1472D8 : 0xFF234268);
+        pressed.setCornerRadius(dp(10f));
+        pressed.setStroke(Math.max(1, dpi(1.5f)), COLOR_MAGENTA);
 
         final StateListDrawable sld = new StateListDrawable();
         sld.addState(new int[]{android.R.attr.state_pressed}, pressed);
         sld.addState(new int[]{}, normal);
         b.setBackground(sld);
+        attachPressFeedback(b);
         b.setOnClickListener(click);
         return b;
+    }
+
+    private static void attachPressFeedback(View v) {
+        v.setOnTouchListener((view, ev) -> {
+            final int a = ev.getActionMasked();
+            if (a == MotionEvent.ACTION_DOWN) {
+                view.animate().scaleX(0.95f).scaleY(0.95f).setDuration(75L).start();
+            } else if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) {
+                view.animate().scaleX(1f).scaleY(1f).setDuration(110L).start();
+            }
+            return false;
+        });
     }
 
     private TextView makeText(String text, float sp, int color) {

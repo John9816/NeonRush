@@ -1,21 +1,25 @@
 #!/usr/bin/env python3
 """Offline preprocessing pipeline for Lynk & Co 08 GLB asset.
 
-Reads LynkCo08-raw.glb, drops all interior (INT) node groups, assigns PBR
-materials by node hierarchy + geometric rules (preserving Paint1Mtl for runtime
-recoloring, separate RimMtl/TireMtl for wheel swapping, emissive headlights and
-taillights, and dark semi-transparent GlassMtl), normalizes to game space
-(length=4.50m, +Z forward, grounded at Y=0, centered in X/Z), and runs gltfpack
-with floating-point attributes to decimate into the 80k-110k triangle budget.
+Reads packed.glb (from raw Lynk & Co 08 glTF), drops interior (INT) node groups,
+assigns PBR materials by node hierarchy + geometric rules (preserving Paint1Mtl for
+runtime recoloring, separate RimMtl/TireMtl for wheel swapping, emissive headlights
+and taillights, and dark semi-transparent GlassMtl), preserves interactive structural
+nodes (door_fl, door_fr, door_rl, door_rr, hood, trunk) and splits the 4 rolling
+wheels (wheel_fl, wheel_fr, wheel_rl, wheel_rr, keeping calipers on body), adds
+dark interior/engine/trunk backing shells so opening panels never reveals holes,
+normalizes to game space (length=4.50m, +Z forward, grounded at Y=0, centered in X/Z),
+and runs gltfpack with -kn -km -noq into the 80k-120k triangle budget.
 
 Usage:
     python3 scripts/process_lynkco08.py \
-        --input app/src/main/assets/models/LynkCo08-raw.glb \
+        --input ~/workspace/neonrush-assets/lynk08/packed.glb \
         --output app/src/main/assets/models/LynkCo08.glb \
         --gltfpack ~/workspace/tools/gltfpack \
         --simplify 0.50
 """
 import argparse
+from collections import defaultdict
 import json
 from pathlib import Path
 import struct
@@ -252,7 +256,7 @@ def classify_node(path: str, lo: np.ndarray, hi: np.ndarray):
     if "SR_1_" in path or "/SR_" in path:
         return "GlassMtl"
 
-    # Front / Rear wheel & tire groups (keep tires, brakes, calipers, rims cleanly separated)
+    # Front / Rear wheel & tire groups
     if "FTires_" in path or "BTires_" in path:
         if any(k in short for k in ("FTires_4_", "BTires_2_")):
             return "TireMtl"
@@ -310,18 +314,14 @@ def classify_node(path: str, lo: np.ndarray, hi: np.ndarray):
             return "ChromeMtl"
         return "TrimBlackMtl"
 
-    # Main exterior body group (EXT_127): explicit node + cabin/light/trim heuristics
+    # Main exterior body group (EXT_127)
     if "EXT_127" in path:
-        # Upper cabin glass: front windshield (EXT_11), rear quarter glass (EXT_48), rear pano roof (EXT_6)
         if any(k in short for k in ("EXT_11_", "EXT_48_", "EXT_6_")):
             return "GlassMtl"
-        # Painted main body shell, hood, and side charge/fuel flaps
         if any(k in short for k in ("EXT_14_", "EXT_59_", "EXT_53_", "EXT_54_", "EXT_57_")):
             return "Paint1Mtl"
-        # Floating black roof & A/B/C pillar frame + roof surround trim
         if any(k in short for k in ("EXT_50_", "EXT_16_", "EXT_31_", "EXT_78_")):
             return "RoofGlossMtl"
-        # Front LED DRL claws + full-width light bar + main headlights (Z > +1.05, Y in [0.70, 0.98])
         if any(
             k in short
             for k in (
@@ -344,7 +344,6 @@ def classify_node(path: str, lo: np.ndarray, hi: np.ndarray):
             )
         ):
             return "HeadlightMtl"
-        # Rear outer fender taillights + lower bumper vertical reflectors (Z < -1.40)
         if any(
             k in short
             for k in (
@@ -359,10 +358,8 @@ def classify_node(path: str, lo: np.ndarray, hi: np.ndarray):
             )
         ):
             return "TaillightMtl"
-        # Front nose emblem
         if any(k in short for k in ("EXT_9_", "EXT_51_")):
             return "ChromeMtl"
-        # Geometric fallback for any unclassified upper cabin glass panel
         if lo[1] > 0.93 and hi[1] > 1.25 and -1.25 <= lo[2] and hi[2] <= 1.15 and abs(lo[0]) < 0.72 and abs(hi[0]) < 0.72:
             return "RoofGlossMtl"
         return "TrimBlackMtl"
@@ -370,8 +367,57 @@ def classify_node(path: str, lo: np.ndarray, hi: np.ndarray):
     return "TrimBlackMtl"
 
 
-def write_glb(path: Path, buckets: dict):
-    """Serialize merged per-material buckets into a standard float32 GLB."""
+def classify_structural_group(path: str, mat_name: str):
+    """Map raw node path to structural interactive group (or 'wheel_split' for FTires/BTires)."""
+    segs = path.split("/")
+    short = segs[-2] if len(segs) >= 2 else segs[-1]
+
+    if "FLDoor_EXT" in path:
+        return "door_fl"
+    if "FRDoor_EXT" in path:
+        return "door_fr"
+    if "BLDoor_EXT" in path:
+        return "door_rl"
+    if "BRDoor_EXT" in path:
+        return "door_rr"
+    if "Trunk_EXT" in path:
+        return "trunk"
+    if "EXT_127" in path and "EXT_59_" in short:
+        return "hood"
+    if ("FTires_" in path or "BTires_" in path) and mat_name != "CaliperMtl":
+        return "wheel_front" if "FTires_" in path else "wheel_rear"
+    return "body"
+
+
+def make_box_geometry(x0, y0, z0, x1, y1, z1):
+    """Closed box (12 tris, outward normals) for interior/engine-bay/trunk liner backing."""
+    faces = [
+        ([(x0, y0, z1), (x1, y0, z1), (x1, y1, z1), (x0, y1, z1)], (0, 0, 1)),
+        ([(x1, y0, z0), (x0, y0, z0), (x0, y1, z0), (x1, y1, z0)], (0, 0, -1)),
+        ([(x1, y0, z1), (x1, y0, z0), (x1, y1, z0), (x1, y1, z1)], (1, 0, 0)),
+        ([(x0, y0, z0), (x0, y0, z1), (x0, y1, z1), (x0, y1, z0)], (-1, 0, 0)),
+        ([(x0, y1, z1), (x1, y1, z1), (x1, y1, z0), (x0, y1, z0)], (0, 1, 0)),
+        ([(x0, y0, z0), (x1, y0, z0), (x1, y0, z1), (x0, y0, z1)], (0, -1, 0)),
+    ]
+    pos, nor, uv, idx = [], [], [], []
+    base = 0
+    for quad, n in faces:
+        for v in quad:
+            pos.append(v)
+            nor.append(n)
+            uv.append((0.0, 0.0))
+        idx.extend([base, base + 1, base + 2, base, base + 2, base + 3])
+        base += 4
+    return (
+        np.array(pos, dtype=np.float64),
+        np.array(nor, dtype=np.float64),
+        np.array(uv, dtype=np.float64),
+        np.array(idx, dtype=np.uint32),
+    )
+
+
+def write_glb(path: Path, group_buckets: dict):
+    """Serialize structural-group -> material buckets into a standard float32 GLB."""
     mat_index = {name: i for i, (name, _) in enumerate(MATERIALS)}
     materials_json = [spec for _, spec in MATERIALS]
 
@@ -393,80 +439,97 @@ def write_glb(path: Path, buckets: dict):
         buffer_views.append(bv)
         return bv_idx
 
-    for mat_name, _ in MATERIALS:
-        b = buckets.get(mat_name)
-        if not b or len(b["pos"]) == 0:
+    group_order = [
+        "body",
+        "wheel_fl",
+        "wheel_fr",
+        "wheel_rl",
+        "wheel_rr",
+        "door_fl",
+        "door_fr",
+        "door_rl",
+        "door_rr",
+        "hood",
+        "trunk",
+    ]
+    for grp in group_order:
+        mat_map = group_buckets.get(grp)
+        if not mat_map:
             continue
-        pos = np.concatenate(b["pos"], axis=0).astype(np.float32)
-        nor = np.concatenate(b["nor"], axis=0).astype(np.float32)
-        uv = np.concatenate(b["uv"], axis=0).astype(np.float32)
-        idx = np.concatenate(b["idx"], axis=0).astype(np.uint32)
+        prims_json = []
+        for mat_name, _ in MATERIALS:
+            b = mat_map.get(mat_name)
+            if not b or len(b["pos"]) == 0:
+                continue
+            pos = np.concatenate(b["pos"], axis=0).astype(np.float32)
+            nor = np.concatenate(b["nor"], axis=0).astype(np.float32)
+            uv = np.concatenate(b["uv"], axis=0).astype(np.float32)
+            idx = np.concatenate(b["idx"], axis=0).astype(np.uint32)
 
-        bv_pos = append_bytes(pos.tobytes(), 34962)
-        acc_pos = len(accessors)
-        accessors.append(
-            {
-                "bufferView": bv_pos,
-                "componentType": 5126,
-                "count": int(len(pos)),
-                "type": "VEC3",
-                "min": [float(x) for x in pos.min(axis=0)],
-                "max": [float(x) for x in pos.max(axis=0)],
-            }
-        )
+            bv_pos = append_bytes(pos.tobytes(), 34962)
+            acc_pos = len(accessors)
+            accessors.append(
+                {
+                    "bufferView": bv_pos,
+                    "componentType": 5126,
+                    "count": int(len(pos)),
+                    "type": "VEC3",
+                    "min": [float(x) for x in pos.min(axis=0)],
+                    "max": [float(x) for x in pos.max(axis=0)],
+                }
+            )
 
-        bv_nor = append_bytes(nor.tobytes(), 34962)
-        acc_nor = len(accessors)
-        accessors.append(
-            {
-                "bufferView": bv_nor,
-                "componentType": 5126,
-                "count": int(len(nor)),
-                "type": "VEC3",
-            }
-        )
+            bv_nor = append_bytes(nor.tobytes(), 34962)
+            acc_nor = len(accessors)
+            accessors.append(
+                {
+                    "bufferView": bv_nor,
+                    "componentType": 5126,
+                    "count": int(len(nor)),
+                    "type": "VEC3",
+                }
+            )
 
-        bv_uv = append_bytes(uv.tobytes(), 34962)
-        acc_uv = len(accessors)
-        accessors.append(
-            {
-                "bufferView": bv_uv,
-                "componentType": 5126,
-                "count": int(len(uv)),
-                "type": "VEC2",
-            }
-        )
+            bv_uv = append_bytes(uv.tobytes(), 34962)
+            acc_uv = len(accessors)
+            accessors.append(
+                {
+                    "bufferView": bv_uv,
+                    "componentType": 5126,
+                    "count": int(len(uv)),
+                    "type": "VEC2",
+                }
+            )
 
-        bv_idx = append_bytes(idx.tobytes(), 34963)
-        acc_idx = len(accessors)
-        accessors.append(
-            {
-                "bufferView": bv_idx,
-                "componentType": 5125,
-                "count": int(len(idx)),
-                "type": "SCALAR",
-            }
-        )
+            bv_idx = append_bytes(idx.tobytes(), 34963)
+            acc_idx = len(accessors)
+            accessors.append(
+                {
+                    "bufferView": bv_idx,
+                    "componentType": 5125,
+                    "count": int(len(idx)),
+                    "type": "SCALAR",
+                }
+            )
 
+            prims_json.append(
+                {
+                    "attributes": {
+                        "POSITION": acc_pos,
+                        "NORMAL": acc_nor,
+                        "TEXCOORD_0": acc_uv,
+                    },
+                    "indices": acc_idx,
+                    "material": mat_index[mat_name],
+                    "mode": 4,
+                }
+            )
+
+        if not prims_json:
+            continue
         mesh_idx = len(meshes)
-        meshes.append(
-            {
-                "name": mat_name,
-                "primitives": [
-                    {
-                        "attributes": {
-                            "POSITION": acc_pos,
-                            "NORMAL": acc_nor,
-                            "TEXCOORD_0": acc_uv,
-                        },
-                        "indices": acc_idx,
-                        "material": mat_index[mat_name],
-                        "mode": 4,
-                    }
-                ],
-            }
-        )
-        nodes.append({"name": mat_name, "mesh": mesh_idx})
+        meshes.append({"name": grp, "primitives": prims_json})
+        nodes.append({"name": grp, "mesh": mesh_idx})
 
     while len(bin_chunks) % 4 != 0:
         bin_chunks.append(0)
@@ -502,26 +565,35 @@ def inspect_glb_summary(path: Path):
     mats, _ = build_world_matrices(doc)
     total_tris = 0
     by_mat = {}
+    by_node = {}
     all_pts = []
     for ni, node in enumerate(doc["nodes"]):
         if "mesh" not in node:
             continue
         wm = mats[ni]
+        npts = []
+        ntris = 0
         for prim in doc["meshes"][node["mesh"]]["primitives"]:
             pos = read_accessor(doc, binary, prim["attributes"]["POSITION"]).astype(np.float64)
             wp = (wm @ np.hstack([pos, np.ones((len(pos), 1))]).T).T[:, :3]
             all_pts.append(wp)
+            npts.append(wp)
             cnt = doc["accessors"][prim["indices"]]["count"] if "indices" in prim else len(pos)
             tris = cnt // 3
             total_tris += tris
+            ntris += tris
             mname = doc["materials"][prim["material"]]["name"]
             by_mat[mname] = by_mat.get(mname, 0) + tris
+        if npts:
+            arr = np.vstack(npts)
+            by_node[node.get("name", f"node_{ni}")] = (ntris, arr.min(axis=0), arr.max(axis=0))
     pts = np.vstack(all_pts)
     lo, hi = pts.min(axis=0), pts.max(axis=0)
     return {
         "size_bytes": path.stat().st_size,
         "total_tris": total_tris,
         "by_mat": by_mat,
+        "by_node": by_node,
         "lo": lo,
         "hi": hi,
         "span": hi - lo,
@@ -531,8 +603,8 @@ def inspect_glb_summary(path: Path):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Process LynkCo08-raw.glb into game-ready LynkCo08.glb")
-    parser.add_argument("--input", type=Path, default=Path("app/src/main/assets/models/LynkCo08-raw.glb"))
+    parser = argparse.ArgumentParser(description="Process LynkCo08 packed.glb into game-ready LynkCo08.glb")
+    parser.add_argument("--input", type=Path, default=Path.home() / "workspace/neonrush-assets/lynk08/packed.glb")
     parser.add_argument("--output", type=Path, default=Path("app/src/main/assets/models/LynkCo08.glb"))
     parser.add_argument("--gltfpack", type=Path, default=Path.home() / "workspace/tools/gltfpack")
     parser.add_argument("--simplify", type=float, default=0.50)
@@ -567,6 +639,7 @@ def main():
             if mat_name is None:
                 dropped_tris += len(idx) // 3
                 continue
+            grp = classify_structural_group(path, mat_name)
 
             if "NORMAL" in prim["attributes"]:
                 nor = read_accessor(doc, binary, prim["attributes"]["NORMAL"]).astype(np.float64)
@@ -586,7 +659,7 @@ def main():
                 idx = idx.reshape(-1, 3)[:, [0, 2, 1]].ravel()
 
             all_pts.append(wp)
-            kept_prims.append((mat_name, wp, wn, uv, idx))
+            kept_prims.append((grp, mat_name, wp, wn, uv, idx))
 
     all_pts_arr = np.vstack(all_pts)
     lo = all_pts_arr.min(axis=0)
@@ -597,23 +670,48 @@ def main():
     cz = 0.5 * (lo[2] + hi[2])
     min_y = lo[1]
 
-    buckets = {
-        name: {"pos": [], "nor": [], "uv": [], "idx": [], "vcount": 0}
-        for name, _ in MATERIALS
-    }
-    pre_tris = 0
-    for mat_name, wp, wn, uv, idx in kept_prims:
-        gp = np.empty_like(wp)
-        gp[:, 0] = (wp[:, 0] - cx) * scale
-        gp[:, 1] = (wp[:, 1] - min_y) * scale
-        gp[:, 2] = (wp[:, 2] - cz) * scale
-        b = buckets[mat_name]
+    def make_mat_bucket():
+        return {"pos": [], "nor": [], "uv": [], "idx": [], "vcount": 0}
+
+    group_buckets = defaultdict(lambda: defaultdict(make_mat_bucket))
+
+    def append_to(grp, mat_name, gp, wn, uv, idx):
+        b = group_buckets[grp][mat_name]
         b["pos"].append(gp)
         b["nor"].append(wn)
         b["uv"].append(uv)
         b["idx"].append(idx + b["vcount"])
         b["vcount"] += len(gp)
+
+    pre_tris = 0
+    for grp, mat_name, wp, wn, uv, idx in kept_prims:
+        gp = np.empty_like(wp)
+        gp[:, 0] = (wp[:, 0] - cx) * scale
+        gp[:, 1] = (wp[:, 1] - min_y) * scale
+        gp[:, 2] = (wp[:, 2] - cz) * scale
+
+        if grp in ("wheel_front", "wheel_rear"):
+            tris = idx.reshape(-1, 3)
+            tri_cx = gp[tris][:, :, 0].mean(axis=1)
+            for side_mask, suffix in [(tri_cx >= 0.0, "l"), (tri_cx < 0.0, "r")]:
+                t_sub = tris[side_mask]
+                if len(t_sub) == 0:
+                    continue
+                uniq, inv = np.unique(t_sub.ravel(), return_inverse=True)
+                wgrp = f"wheel_{'f' if grp == 'wheel_front' else 'r'}{suffix}"
+                append_to(wgrp, mat_name, gp[uniq], wn[uniq], uv[uniq], inv.astype(np.uint32))
+        else:
+            append_to(grp, mat_name, gp, wn, uv, idx)
         pre_tris += len(idx) // 3
+
+    # Add clean dark backing shells on body so opening doors/hood/trunk never shows transparent holes
+    for box_args in [
+        (-0.68, 0.34, -1.12, 0.68, 1.32, 0.85),   # dark interior cabin bulkhead
+        (-0.62, 0.36, 1.02, 0.62, 0.84, 1.96),    # dark under-hood engine bay cover
+        (-0.64, 0.42, -1.96, 0.64, 1.18, -1.16),  # dark rear trunk cargo liner
+    ]:
+        bp, bn, bu, bi = make_box_geometry(*box_args)
+        append_to("body", "TrimBlackMtl", bp, bn, bu, bi)
 
     print(f"Dropped INT triangles : {dropped_tris}")
     print(f"Kept EXT triangles    : {pre_tris}")
@@ -621,7 +719,7 @@ def main():
 
     with tempfile.TemporaryDirectory() as tmpdir:
         pre_glb = Path(tmpdir) / "LynkCo08-prepack.glb"
-        write_glb(pre_glb, buckets)
+        write_glb(pre_glb, group_buckets)
 
         cmd = [
             str(args.gltfpack),
@@ -652,6 +750,10 @@ def main():
     print(f"Bounds span   : {summary['span'].round(4)} m (W x H x L)")
     print(f"Ext used      : {summary['extensions_used']}")
     print(f"Ext required  : {summary['extensions_required']}")
+    print("Nodes:")
+    for nname, (nt, nlo, nhi) in sorted(summary["by_node"].items()):
+        print(f"  {nname:12s}: {nt:6d} tris lo={nlo.round(3)} hi={nhi.round(3)}")
+    print("Materials:")
     for mname, count in sorted(summary["by_mat"].items(), key=lambda kv: -kv[1]):
         print(f"  {mname:15s}: {count:6d} tris")
 

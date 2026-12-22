@@ -16,7 +16,8 @@ static void testSanitizeBounds() {
     dirty.exhaustColor = -9;
 
     CarCustom::Config clean = CarCustom::sanitize(dirty);
-    assert(clean.bodyModel == CarCustom::BODY_LYNK08);
+    assert(clean.bodyModel == CarCustom::BODY_FERRARI458);
+    assert(clean.bodyModel == CarCustom::BODY_COUNT - 1);
     assert(clean.paintRgb == 0x123456u);
     assert(clean.wrapStyle == 0);
     assert(clean.spoilerStyle == CarCustom::SPOILER_COUNT - 1);
@@ -83,14 +84,65 @@ static void testVehicleMountsSanity() {
     // Lynk & Co 08 is taller than SU7 -> higher roof spoiler & larger wheel diameter
     const auto su7 = CarCustom::vehicleMounts(CarCustom::BODY_SU7);
     const auto lynk = CarCustom::vehicleMounts(CarCustom::BODY_LYNK08);
+    const auto ferrari = CarCustom::vehicleMounts(CarCustom::BODY_FERRARI458);
     assert(lynk.spoilerPos[1] > su7.spoilerPos[1] + 0.4f);
     assert(lynk.rimDiam > su7.rimDiam);
+    // Ferrari 458 is wider track with center exhaust close to X=0
+    assert(ferrari.wheelPos[0][0] > su7.wheelPos[0][0]);
+    assert(ferrari.exhaustX < su7.exhaustX);
+}
+
+static void testVehicleInteractAndAnimation() {
+    for (int body = 0; body < CarCustom::BODY_COUNT; body++) {
+        const auto inter = CarCustom::vehicleInteract(body);
+        assert(inter.hasDoors && inter.hasHood && inter.hasTrunk);
+        assert(inter.hasRearDoors == (body != CarCustom::BODY_FERRARI458));
+        // Symmetric left/right door hinge pivots (+X left, -X right)
+        assert(inter.doorFLPivot[0] > 0.7f && fabsf(inter.doorFLPivot[0] + inter.doorFRPivot[0]) < 1e-4f);
+        assert(inter.hoodPivot[2] > 0.7f && inter.trunkPivot[2] < -0.4f);
+        assert(inter.doorMaxRad > 0.6f && inter.doorMaxRad < 1.3f);
+        assert(inter.hoodMaxRad > 0.4f && inter.hoodMaxRad < 1.0f);
+        assert(inter.trunkMaxRad > 0.4f && inter.trunkMaxRad < 1.1f);
+        assert(inter.headlightPos[0][0] > 0.5f && inter.headlightPos[1][0] < -0.5f);
+        assert(inter.headlightPos[0][2] > 1.6f);
+    }
+
+    // Smooth open & close animation monotonically approaches target within [0, 1]
+    float v = 0.f;
+    for (int i = 0; i < 60; i++) {
+        float next = CarCustom::stepInteractAnim(v, true, 1.f / 60.f);
+        assert(next >= v && next <= 1.f);
+        v = next;
+    }
+    assert(v > 0.98f);
+    for (int i = 0; i < 60; i++) {
+        float next = CarCustom::stepInteractAnim(v, false, 1.f / 60.f);
+        assert(next <= v && next >= 0.f);
+        v = next;
+    }
+    assert(v < 0.02f);
+}
+
+static void testQualityBudgets() {
+    const auto lo = CarCustom::qualityBudget(CarCustom::QUALITY_LOW);
+    const auto med = CarCustom::qualityBudget(CarCustom::QUALITY_MEDIUM);
+    const auto hi = CarCustom::qualityBudget(CarCustom::QUALITY_HIGH);
+    assert(lo.maxParticles < med.maxParticles && med.maxParticles < hi.maxParticles);
+    assert(lo.maxSkids < med.maxSkids && med.maxSkids < hi.maxSkids);
+    assert(!lo.enableShadows && med.enableShadows && hi.enableShadows);
+    assert(lo.reflectionQuality < med.reflectionQuality && med.reflectionQuality < hi.reflectionQuality);
+    assert(lo.detailedCarDist < med.detailedCarDist && med.detailedCarDist < hi.detailedCarDist);
+    // Out-of-bounds tiers clamp safely
+    assert(CarCustom::qualityBudget(-5).maxParticles == lo.maxParticles);
+    assert(CarCustom::qualityBudget(99).maxParticles == hi.maxParticles);
 }
 
 int main() {
     testSanitizeBounds();
     testPalettesDistinct();
     testVehicleMountsSanity();
+    testVehicleInteractAndAnimation();
+    testQualityBudgets();
     std::printf("carcustom_test: ALL PASSED\n");
     return 0;
 }

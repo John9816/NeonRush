@@ -22,6 +22,7 @@
 #include "carcustom.h"
 #include "carasset.h"
 #include "raceinput.h"
+#include "racemechanics.h"
 #include "font.h"
 #include "citylayout.h"
 
@@ -33,13 +34,20 @@
 // ---------------------------------------------------------------------------
 enum State { ST_MENU = 0, ST_PLAYING = 1, ST_PAUSED = 2, ST_RESULT = 3, ST_WORKSHOP = 4 };
 enum Mode { MODE_TIME = 0, MODE_GP = 1, MODE_ELIM = 2 };
-enum Events { EV_CRASH = 1, EV_BOOST = 2, EV_LAP = 4, EV_FINISH = 8, EV_TICK = 16, EV_OFFTRACK = 32 };
+enum Events {
+    EV_CRASH = 1,
+    EV_BOOST = 2,
+    EV_LAP = 4,
+    EV_FINISH = 8,
+    EV_TICK = 16,
+    EV_OFFTRACK = 32,
+    EV_MINI_BOOST = 64,
+    EV_PAD_BOOST = 128,
+    EV_GO = 256,
+};
 
-static const float G = 9.81f;
 static const float PI = 3.14159265358979f;
 static const float WHEELBASE = 2.7f;
-static const float CAR_HALF_W = 0.98f;
-static const float CAR_HALF_L = 2.25f;
 
 struct Rng {
     uint32_t s = 0x1234567u;
@@ -58,7 +66,8 @@ struct TrackDef {
     std::vector<std::pair<float, float>> ctrl; // control points
 };
 
-static TrackDef gTrackDefs[2];
+static constexpr int TRACK_COUNT = 3;
+static TrackDef gTrackDefs[TRACK_COUNT];
 
 static void initTrackDefs() {
     gTrackDefs[0].name = "落日山谷";
@@ -76,6 +85,16 @@ static void initTrackDefs() {
         { -140, -120 }, { 0, -130 }, { 130, -105 }, { 190, -45 }, { 165, 20 }, { 95, 40 },
         { 75, 100 }, { 20, 150 }, { -45, 135 }, { -70, 80 }, { -125, 65 }, { -175, 100 },
         { -225, 60 }, { -215, -10 }, { -185, -80 }
+    };
+    // Track 3: Kenney Racing Kit CC0 Stadium Circuit — wide high-grip neon speedway with
+    // fast sweeping arena turns, technical S-chicane, long main grandstand straight, and 6 boost pads.
+    gTrackDefs[2].name = "霓虹竞技场";
+    gTrackDefs[2].halfWidth = 6.2f;
+    gTrackDefs[2].gripMul = 1.04f;
+    gTrackDefs[2].ctrl = {
+        { -170, -115 }, { 10, -118 }, { 170, -110 }, { 245, -55 }, { 245, 35 }, { 175, 95 },
+        { 95, 75 }, { 35, 125 }, { -40, 145 }, { -120, 115 }, { -145, 50 }, { -215, 35 },
+        { -245, -30 }, { -220, -90 }
     };
 }
 
@@ -126,16 +145,13 @@ struct Track {
         length = total;
         // curvature (signed) from heading change
         for (int i = 0; i < m; i++) {
-            SplinePt& a = raw[(i - 1 + m) % m];
             SplinePt& b = raw[i];
             SplinePt& c = raw[(i + 1) % m];
             float h0 = atan2f(b.tx, b.tz), h1 = atan2f(c.tx, c.tz);
             float dh = h1 - h0;
             while (dh > PI) dh -= 2 * PI;
             while (dh < -PI) dh += 2 * PI;
-            float ds = (c.dist - b.dist + length) * 0.f + 0.f;
             float seg = sqrtf((c.x - b.x) * (c.x - b.x) + (c.z - b.z) * (c.z - b.z)) + 1e-4f;
-            (void)ds;
             b.curvature = dh / seg;
         }
         // smooth curvature a little
@@ -277,6 +293,7 @@ struct Car {
     float lapStart = 0, bestLap = 0, lastLap = 0;
     float progress = 0;      // total distance raced
     float lapDist = 0;       // distance covered since the last start-line crossing
+    RaceMech::CheckpointState checkpoints{}; // ordered Q1/Q2/Q3 sector gate tracker
     int position = 1;
     bool finished = false, out = false;
     float finishTime = 0;
@@ -293,7 +310,17 @@ struct Car {
     float aiBoost = 0.f;
     float boostCharge = 0.f; // 0..1
     bool boosting = false;
+    bool bigNitro = false;
+    float nitroLatchTimer = 0.f;
     float boostTime = 0;
+    // drift & boost-pad state
+    RaceMech::DriftState drift{};
+    bool driftInput = false;
+    float padBoostTimer = 0.f;
+    float padCooldown = 0.f;
+    float smokeEmitAcc = 0.f;
+    float skidEmitAcc = 0.f;
+    float boostSparkAcc = 0.f;
     float wrongWayTimer = 0;
     float crashFlash = 0;
     float invuln = 0;
@@ -303,6 +330,23 @@ struct Car {
 };
 
 struct Popup { float x, y, t, life; Color c; float cell; char txt[32]; };
+
+// Zero-allocation pooled particles & skid marks
+enum ParticleKind : uint8_t { PT_SMOKE = 0, PT_SPARK = 1, PT_BOOST_MOTE = 2 };
+struct Particle {
+    float x = 0, y = 0, z = 0;
+    float vx = 0, vy = 0, vz = 0;
+    float age = 0, life = 0, size = 0.3f;
+    uint32_t rgb = 0xFFFFFF;
+    uint8_t kind = PT_SMOKE;
+    bool alive = false;
+};
+struct SkidMark {
+    float x0 = 0, z0 = 0, x1 = 0, z1 = 0;
+    float nx = 1, nz = 0;
+    float age = 0, life = 0;
+    bool alive = false;
+};
 
 // ---------------------------------------------------------------------------
 // Game
@@ -343,6 +387,15 @@ struct Game {
     std::vector<Popup> popups;
     Rng rng;
 
+    // boost pads (built once per track) & fixed-capacity FX pools (zero per-frame heap alloc)
+    std::vector<RaceMech::BoostPad> boostPads;
+    static constexpr int MAX_PARTICLES = 192;
+    Particle particles[MAX_PARTICLES]{};
+    int particleCursor = 0;
+    static constexpr int MAX_SKIDS = 96;
+    SkidMark skids[MAX_SKIDS]{};
+    int skidCursor = 0;
+
     // controls (UI thread)
     std::atomic<uint32_t> controls{0};
     std::atomic<float> observedHeading{0}, observedSteer{0};
@@ -353,17 +406,90 @@ struct Game {
     size_t staticVertCount = 0;
     bool staticMeshDirty = false;
 
-    // workshop customization & showcase camera
+    // workshop customization, showcase camera, interactive panels & quality tier
+    AAssetManager* assetMgr = nullptr;
     CarCustom::Config playerCustom{};
+    CarCustom::InteractState wsInteract{};
     std::vector<uint8_t> plateRgba;
     int plateW = 0, plateH = 0;
     bool plateTexDirty = false;
     float wsYaw = 0.62f;         // showcase orbit azimuth (0 = front, PI = rear)
     float wsPitch = 0.22f;       // showcase elevation angle
+    float wsDist = 5.55f;        // showcase zoom distance [3.35, 8.20]
     float wsTargetYaw = 0.62f;
     bool wsUseTargetYaw = false;
     float wsAutoDelay = 0.f;
     bool wsShowExhaust = false;
+    int qualityTier = CarCustom::QUALITY_HIGH;
+    float fpsSmooth = 60.f;
+
+    void clearPools() {
+        for (auto& p : particles) p.alive = false;
+        particleCursor = 0;
+        for (auto& s : skids) s.alive = false;
+        skidCursor = 0;
+    }
+
+    void spawnParticle(ParticleKind kind, float x, float y, float z,
+                       float vx, float vy, float vz, float life, float size, uint32_t rgb) {
+        const int cap = std::min(MAX_PARTICLES, CarCustom::qualityBudget(qualityTier).maxParticles);
+        Particle& p = particles[particleCursor % cap];
+        particleCursor = (particleCursor + 1) % cap;
+        p.x = x; p.y = y; p.z = z;
+        p.vx = vx; p.vy = vy; p.vz = vz;
+        p.age = 0.f; p.life = life; p.size = size;
+        p.rgb = rgb; p.kind = kind; p.alive = true;
+    }
+
+    void spawnSkid(float x0, float z0, float x1, float z1, float nx, float nz, float life) {
+        const int cap = std::min(MAX_SKIDS, CarCustom::qualityBudget(qualityTier).maxSkids);
+        SkidMark& sk = skids[skidCursor % cap];
+        skidCursor = (skidCursor + 1) % cap;
+        sk.x0 = x0; sk.z0 = z0; sk.x1 = x1; sk.z1 = z1;
+        sk.nx = nx; sk.nz = nz;
+        sk.age = 0.f; sk.life = life; sk.alive = true;
+    }
+
+    void spawnWallSparks(float x, float y, float z, float wallNx, float wallNz,
+                         float carVx, float carVz, int count) {
+        for (int k = 0; k < count; k++) {
+            float spread = rng.range(-0.9f, 0.9f);
+            float bounce = rng.range(3.5f, 11.f);
+            float svx = -wallNx * bounce + carVx * rng.range(0.15f, 0.45f) + spread * 4.5f;
+            float svz = -wallNz * bounce + carVz * rng.range(0.15f, 0.45f) - spread * 4.5f;
+            float svy = rng.range(2.0f, 6.8f);
+            uint32_t colHex = (k % 3 == 0) ? 0xFFF2B2 : ((k % 3 == 1) ? 0xFFAE24 : 0xFF5A18);
+            spawnParticle(PT_SPARK, x, y + rng.range(0.05f, 0.45f), z,
+                          svx, svy, svz, rng.range(0.22f, 0.48f), rng.range(0.14f, 0.26f), colHex);
+        }
+    }
+
+    void updatePools(float dt) {
+        for (auto& p : particles) {
+            if (!p.alive) continue;
+            p.age += dt;
+            if (p.age >= p.life) { p.alive = false; continue; }
+            p.x += p.vx * dt;
+            p.y += p.vy * dt;
+            p.z += p.vz * dt;
+            if (p.kind == PT_SMOKE) {
+                float damp = expf(-dt * 2.2f);
+                p.vx *= damp; p.vz *= damp;
+                p.vy += dt * 0.45f;
+            } else if (p.kind == PT_SPARK) {
+                p.vy -= 14.5f * dt;
+                if (p.y < 0.04f) { p.y = 0.04f; p.vy = fabsf(p.vy) * 0.35f; }
+            } else {
+                float damp = expf(-dt * 3.5f);
+                p.vx *= damp; p.vy *= damp; p.vz *= damp;
+            }
+        }
+        for (auto& sk : skids) {
+            if (!sk.alive) continue;
+            sk.age += dt;
+            if (sk.age >= sk.life) sk.alive = false;
+        }
+    }
 
     void init() {
         r.init();
@@ -373,31 +499,43 @@ struct Game {
         setupGrid();
         state = ST_MENU;
         ready.store(true); // safe for the UI poll thread now
-        LOGI("engine init, track length %.0f m", track.length);
+        LOGI("engine init, track length %.0f m, boostPads=%zu", track.length, boostPads.size());
     }
 
     void buildTrack(int idx) {
+        idx = CarCustom::clampInt(idx, 0, TRACK_COUNT - 1);
         trackIdx = idx;
         track.build(gTrackDefs[idx]);
-        // dusk-to-night environment palette by track
-        if (idx == 0) { envTime = 0.25f; r.fogColor = col(0x1D1B30); r.fogStart = 95.f; r.fogEnd = 360.f; }
-        else { envTime = 0.62f; r.fogColor = col(0x16182C); r.fogStart = 85.f; r.fogEnd = 330.f; }
+        // Build deterministic boost pads on straight exits after corners (6 pads on Arena track)
+        std::vector<RaceMech::TrackSample> samples;
+        samples.reserve(track.pts.size());
+        for (const auto& p : track.pts) {
+            samples.push_back({ p.x, p.z, p.tx, p.tz, p.nx, p.nz, p.dist, p.curvature });
+        }
+        boostPads = RaceMech::placeBoostPads(samples, track.length, track.def->halfWidth, idx == 2 ? 6 : 5);
+        // brighter vibrant dusk-to-night environment palette by track
+        if (idx == 0) { envTime = 0.22f; r.fogColor = col(0x28264E); r.fogStart = 125.f; r.fogEnd = 460.f; }
+        else if (idx == 1) { envTime = 0.58f; r.fogColor = col(0x20244A); r.fogStart = 115.f; r.fogEnd = 430.f; }
+        else { envTime = 0.14f; r.fogColor = col(0x2A3268); r.fogStart = 140.f; r.fogEnd = 520.f; }
+        clearPools();
         buildStaticWorld();
     }
 
     // ---------------------------------------------------------------- JNI API
     void start(int m, int t) {
         mode = m;
+        t = CarCustom::clampInt(t, 0, TRACK_COUNT - 1);
         if (t != trackIdx || staticMesh.empty()) buildTrack(t);
         controls.store(0);
         totalLaps = (mode == MODE_ELIM) ? 99 : 3;
-        raceTime = 0; countdown = 3.2f; lastCountdownInt = 4; elimTimer = 15.f;
+        raceTime = 0; countdown = 3.0f; lastCountdownInt = 4; elimTimer = 15.f;
         finishTimer = 0; playerFinished = false; raceBestLap = 0;
         popups.clear();
+        clearPools();
         setupGrid();
         state = ST_PLAYING;
         camOrbit = 0;
-        LOGI("start mode=%d track=%d len=%.0f", m, t, track.length);
+        LOGI("start mode=%d track=%d len=%.0f pads=%zu", m, t, track.length, boostPads.size());
     }
     void pause() { controls.store(0); if (state == ST_PLAYING) state = ST_PAUSED; }
     void resume() { controls.store(0); if (state == ST_PAUSED) state = ST_PLAYING; }
@@ -407,13 +545,16 @@ struct Game {
         state = ST_WORKSHOP;
         wsYaw = 0.62f;
         wsPitch = 0.22f;
+        wsDist = 5.55f;
         wsTargetYaw = 0.62f;
         wsUseTargetYaw = false;
         wsAutoDelay = 0.f;
         wsShowExhaust = false;
+        wsInteract = {};
     }
     void exitWorkshop() {
         wsShowExhaust = false;
+        wsInteract = {};
         if (state == ST_WORKSHOP) {
             state = ST_MENU;
             setupGrid();
@@ -425,6 +566,21 @@ struct Game {
         wsPitch = clampf(wsPitch + dyRad, 0.06f, 0.56f);
         wsUseTargetYaw = false;
         wsAutoDelay = 4.0f;
+    }
+    void workshopZoom(float delta) {
+        if (!std::isfinite(delta)) return;
+        wsDist = clampf(wsDist + delta, 3.35f, 8.20f);
+        wsAutoDelay = std::max(wsAutoDelay, 2.0f);
+    }
+    void workshopInteract(bool doors, bool hood, bool trunk, bool lights) {
+        wsInteract.doorsOpen = doors;
+        wsInteract.hoodOpen = hood;
+        wsInteract.trunkOpen = trunk;
+        wsInteract.lightsOn = lights;
+        wsAutoDelay = std::max(wsAutoDelay, 3.0f);
+    }
+    void setQualityTier(int tier) {
+        qualityTier = CarCustom::clampInt(tier, 0, CarCustom::QUALITY_COUNT - 1);
     }
     void workshopFocus(int tabIndex) {
         // Nudge showcase camera toward the most informative angle for each tab (user drag overrides).
@@ -527,12 +683,17 @@ struct Game {
 
         if (state == ST_WORKSHOP) { updateWorkshop(dt); return; }
         if (state == ST_PAUSED || state == ST_RESULT) { updateCamera(dt, true); return; }
+        updatePools(dt);
         if (state == ST_MENU) { updateMenu(dt); updateCamera(dt, false); return; }
         updateRace(dt);
         updateCamera(dt, false);
     }
 
     void updateWorkshop(float dt) {
+        wsInteract.doorAnim = CarCustom::stepInteractAnim(wsInteract.doorAnim, wsInteract.doorsOpen, dt);
+        wsInteract.hoodAnim = CarCustom::stepInteractAnim(wsInteract.hoodAnim, wsInteract.hoodOpen, dt);
+        wsInteract.trunkAnim = CarCustom::stepInteractAnim(wsInteract.trunkAnim, wsInteract.trunkOpen, dt);
+
         if (wsUseTargetYaw) {
             float diff = wsTargetYaw - wsYaw;
             while (diff > PI) diff -= 2.f * PI;
@@ -553,25 +714,42 @@ struct Game {
         Car& c = cars[playerIdx];
         c.ai = true; c.pace = 0.55f;
         envTime += dt * 0.004f; if (envTime > 1.f) envTime -= 1.f;
+        const RaceMech::DriftStepOutput noDrift{};
         for (int i = 0; i < NUM_CARS; i++) {
             if (cars[i].out) continue;
             if (i != playerIdx && i > 2) { cars[i].out = true; continue; }
             driveAI(cars[i], dt, true);
-            integrate(cars[i], dt, true);
+            integrate(cars[i], dt, true, noDrift);
             cars[i].wheelSpin += (cars[i].speed / 0.33f) * dt;
         }
         camOrbit += dt * 0.12f;
     }
 
     void updateRace(float dt) {
+        const RaceInput input = RaceInput::unpack(controls.load());
         bool racing = countdown <= 0.f;
         if (!racing) {
             int ci = int(ceilf(countdown));
-            if (ci != lastCountdownInt) { lastCountdownInt = ci; events |= EV_TICK; }
+            if (ci != lastCountdownInt && ci >= 1 && ci <= 3) {
+                lastCountdownInt = ci;
+                events |= EV_TICK;
+            }
             countdown -= dt;
-            if (countdown <= 0.f) { countdown = 0.f; events |= EV_TICK; }
-            // hold cars on the grid
-            for (int i = 0; i < NUM_CARS; i++) if (!cars[i].out) { cars[i].speed = 0; }
+            if (countdown <= 0.f) {
+                countdown = 0.f;
+                events |= EV_GO;
+            }
+            // Hold cars on the grid, but allow the player to pre-rev engine on gas
+            for (int i = 0; i < NUM_CARS; i++) {
+                if (!cars[i].out) {
+                    cars[i].speed = 0.f;
+                    cars[i].vx = 0.f;
+                    cars[i].vz = 0.f;
+                }
+            }
+            Car& pl = cars[playerIdx];
+            float targetRpm = (!input.brake && input.throttle > 0.1f) ? 0.78f : 0.16f;
+            pl.rpm = lerpf(pl.rpm, targetRpm, 1.f - expf(-dt * 7.5f));
             return;
         }
         raceTime += dt;
@@ -585,35 +763,103 @@ struct Game {
         }
         // player input
         Car& pl = cars[playerIdx];
-        const RaceInput input = RaceInput::unpack(controls.load());
         // A +Z chase camera sees +X on its left: UI right must decrease yaw.
         pl.steerInput = -input.steer;
         pl.brake = input.brake ? 1.f : 0.f;
-        bool wantBoost = input.boost && pl.boostCharge > 0.05f && !pl.finished;
-        if (wantBoost && !pl.boosting) { pl.boosting = true; events |= EV_BOOST; pl.boostTime = 0; }
-        if (!wantBoost) pl.boosting = false;
-        pl.throttle = pl.finished ? 0.25f : input.throttle;
-        if (pl.finished) { pl.ai = true; pl.pace = 0.5f; pl.boosting = false; }
+        pl.driftInput = input.drift && !input.brake && !pl.finished;
+
+        if (!pl.finished) {
+            if (input.boost && !input.brake) {
+                if (!pl.boosting && pl.boostCharge >= 0.94f) {
+                    // Full-tank QQ-Speed big nitro burst: latches automatically!
+                    pl.boosting = true;
+                    pl.bigNitro = true;
+                    pl.nitroLatchTimer = 2.65f;
+                    pl.boostTime = 0.f;
+                    events |= EV_BOOST;
+                } else if (!pl.boosting && pl.boostCharge > 0.05f) {
+                    // Partial nitro while held
+                    pl.boosting = true;
+                    pl.bigNitro = false;
+                    pl.boostTime = 0.f;
+                    events |= EV_BOOST;
+                }
+            }
+            if (pl.nitroLatchTimer > 0.f) {
+                pl.nitroLatchTimer = std::max(0.f, pl.nitroLatchTimer - dt);
+                if (input.brake || pl.boostCharge <= 0.01f) {
+                    pl.nitroLatchTimer = 0.f;
+                    pl.boosting = false;
+                    pl.bigNitro = false;
+                } else {
+                    pl.boosting = true;
+                }
+            } else if (!input.boost || input.brake || pl.boostCharge <= 0.01f) {
+                pl.boosting = false;
+                pl.bigNitro = false;
+            }
+            pl.throttle = (pl.nitroLatchTimer > 0.f && !input.brake) ? 1.f : input.throttle;
+        } else {
+            pl.throttle = 0.25f;
+            pl.ai = true;
+            pl.pace = 0.5f;
+            pl.boosting = false;
+            pl.bigNitro = false;
+            pl.nitroLatchTimer = 0.f;
+            pl.driftInput = false;
+        }
 
         for (int i = 0; i < NUM_CARS; i++) {
             Car& c = cars[i];
             if (c.out) continue;
+            c.padBoostTimer = std::max(0.f, c.padBoostTimer - dt);
+            c.padCooldown = std::max(0.f, c.padCooldown - dt);
+
             if (c.ai) driveAI(c, dt, false);
-            integrate(c, dt, false);
-            c.wheelSpin += (c.speed / 0.33f) * dt;
-            if (c.boosting) {
-                c.boostCharge = std::max(0.f, c.boostCharge - dt * 0.32f);
-                c.boostTime += dt;
-                if (c.boostCharge <= 0.f) c.boosting = false;
-            } else {
-                c.boostCharge = std::min(1.f, c.boostCharge + dt * CAR_SPECS[c.spec].chargeRate);
+
+            // Step drift, mini-boost & nitro charging via pure mechanics module
+            RaceMech::DriftStepOutput driftOut = RaceMech::stepDrift(
+                    c.drift, c.driftInput, c.steerInput, c.speed,
+                    c.brake > 0.1f, c.boosting, CAR_SPECS[c.spec].chargeRate, dt);
+            c.boostCharge = clampf(c.boostCharge + driftOut.chargeGain, 0.f, 1.f);
+            if (driftOut.triggeredMiniBoost && i == playerIdx) {
+                events |= EV_MINI_BOOST;
             }
-            // lap detection: crossing the start line from the end of the lap.
-            // A car only scores a lap if it has covered most of the circuit since
-            // its last crossing (guards against the short roll off the grid).
+
+            integrate(c, dt, false, driftOut);
+            c.wheelSpin += (c.speed / 0.33f) * dt;
+
+            if (c.boosting) {
+                float drain = c.bigNitro ? 0.37f : 0.34f;
+                c.boostCharge = std::max(0.f, c.boostCharge - dt * drain);
+                c.boostTime += dt;
+                if (c.boostCharge <= 0.f) {
+                    c.boosting = false;
+                    c.bigNitro = false;
+                    c.nitroLatchTimer = 0.f;
+                }
+            }
+
+            // Boost-pad check (applies to both player and AI)
+            int padIdx = RaceMech::checkBoostPadTrigger(
+                    c.s, c.lat, c.prevS, track.length, boostPads, c.padCooldown);
+            if (padIdx >= 0) {
+                c.padBoostTimer = 1.25f;
+                c.padCooldown = 1.0f;
+                c.boostCharge = std::min(1.f, c.boostCharge + 0.10f);
+                if (i == playerIdx) {
+                    events |= EV_PAD_BOOST;
+                    camShake = std::max(camShake, 0.22f);
+                }
+            }
+
+            // Emit drift rear-tire smoke, skid marks, and boost trail motes (distance-culled)
+            emitCarParticles(c, i == playerIdx, dt);
+
+            // lap detection: ordered sector checkpoints (Q1 -> Q2 -> Q3) + start/finish crossing.
+            // Prevents reverse/shortcut lap exploits while remaining seamless on normal racing lines.
             float prevWrapped = c.prevS, curWrapped = c.s;
-            bool crossed = prevWrapped > track.length * 0.75f && curWrapped < track.length * 0.25f;
-            if (crossed && c.lapDist > track.length * 0.5f) {
+            if (RaceMech::stepCheckpoints(c.checkpoints, prevWrapped, curWrapped, track.length, c.lapDist)) {
                 c.lap++;
                 float lapT = raceTime - c.lapStart;
                 c.lastLap = lapT;
@@ -652,6 +898,71 @@ struct Game {
         }
     }
 
+    void emitCarParticles(Car& c, bool isPlayer, float dt) {
+        float dx = c.x - camX, dz = c.z - camZ;
+        float distSq = dx * dx + dz * dz;
+        if (!isPlayer && distSq > 65.f * 65.f) return;
+
+        const float visYaw = c.heading + c.drift.angle;
+        const float fx = sinf(visYaw), fz = cosf(visYaw);
+        const float rx = cosf(visYaw), rz = -sinf(visYaw); // car local +X
+
+        // Rear-wheel drift smoke & ground skid marks
+        if (c.drift.drifting && c.speed > 10.f) {
+            c.smokeEmitAcc += dt * (isPlayer ? 36.f : 16.f);
+            while (c.smokeEmitAcc >= 1.f) {
+                c.smokeEmitAcc -= 1.f;
+                for (int side = -1; side <= 1; side += 2) {
+                    float wx = c.x - fx * 1.38f + rx * (float(side) * 0.78f);
+                    float wz = c.z - fz * 1.38f + rz * (float(side) * 0.78f);
+                    float svx = -fx * rng.range(1.5f, 4.0f) + rx * rng.range(-1.4f, 1.4f);
+                    float svz = -fz * rng.range(1.5f, 4.0f) + rz * rng.range(-1.4f, 1.4f);
+                    float svy = rng.range(0.6f, 1.6f);
+                    uint32_t smokeCol = (c.drift.duration > 1.2f) ? 0xD8ECFF : 0xE6ECF5;
+                    spawnParticle(PT_SMOKE, wx, 0.16f, wz, svx, svy, svz,
+                                  rng.range(0.38f, 0.65f), rng.range(0.28f, 0.46f), smokeCol);
+                }
+            }
+            c.skidEmitAcc += c.speed * dt;
+            if (c.skidEmitAcc >= 1.15f) {
+                c.skidEmitAcc = 0.f;
+                float segLen = 1.25f;
+                float vLen = sqrtf(c.vx * c.vx + c.vz * c.vz) + 1e-4f;
+                float dirX = c.vx / vLen, dirZ = c.vz / vLen;
+                float perpX = -dirZ, perpZ = dirX;
+                for (int side = -1; side <= 1; side += 2) {
+                    float wx = c.x - fx * 1.35f + rx * (float(side) * 0.78f);
+                    float wz = c.z - fz * 1.35f + rz * (float(side) * 0.78f);
+                    spawnSkid(wx - dirX * segLen, wz - dirZ * segLen, wx, wz, perpX, perpZ, 4.5f);
+                }
+            }
+        } else {
+            c.smokeEmitAcc = 0.f;
+            c.skidEmitAcc = 0.f;
+        }
+
+        // Boost / mini-boost / boost-pad energy motes
+        const bool anyBoost = c.boosting || c.drift.miniBoostTimer > 0.f || c.padBoostTimer > 0.f;
+        if (anyBoost && c.speed > 12.f) {
+            c.boostSparkAcc += dt * (isPlayer ? (c.bigNitro ? 34.f : 22.f) : 10.f);
+            while (c.boostSparkAcc >= 1.f) {
+                c.boostSparkAcc -= 1.f;
+                float side = (rng.f01() < 0.5f) ? -0.44f : 0.44f;
+                float wx = c.x - fx * 2.25f + rx * side + rng.range(-0.14f, 0.14f);
+                float wz = c.z - fz * 2.25f + rz * side + rng.range(-0.14f, 0.14f);
+                float svx = -fx * rng.range(6.f, 14.f) + rx * rng.range(-1.8f, 1.8f);
+                float svz = -fz * rng.range(6.f, 14.f) + rz * rng.range(-1.8f, 1.8f);
+                float svy = rng.range(0.2f, 1.8f);
+                uint32_t colHex = c.padBoostTimer > 0.f ? 0x44FFCC
+                                : (c.bigNitro ? 0x40F4FF : (c.boosting ? 0x55CCFF : 0xFFB84D));
+                spawnParticle(PT_BOOST_MOTE, wx, 0.28f + rng.range(-0.06f, 0.14f), wz,
+                              svx, svy, svz, rng.range(0.18f, 0.34f), rng.range(0.12f, 0.22f), colHex);
+            }
+        } else {
+            c.boostSparkAcc = 0.f;
+        }
+    }
+
     void eliminateLast() {
         int worst = -1; float worstProg = 1e30f;
         for (int i = 0; i < NUM_CARS; i++) {
@@ -670,14 +981,15 @@ struct Game {
     }
 
     void updatePositions() {
-        std::vector<int> order;
-        for (int i = 0; i < NUM_CARS; i++) if (!cars[i].out) order.push_back(i);
-        std::sort(order.begin(), order.end(), [&](int a, int b) {
-            if (cars[a].finished != cars[b].finished) return cars[a].finished;
-            if (cars[a].finished && cars[b].finished) return cars[a].finishTime < cars[b].finishTime;
-            return cars[a].progress > cars[b].progress;
-        });
-        for (size_t k = 0; k < order.size(); k++) cars[order[k]].position = int(k) + 1;
+        RaceMech::RaceRankEntry entries[NUM_CARS];
+        int positions[NUM_CARS]{};
+        for (int i = 0; i < NUM_CARS; i++) {
+            entries[i] = { i, cars[i].out, cars[i].finished, cars[i].finishTime, cars[i].progress };
+        }
+        RaceMech::computeRaceRankings(entries, NUM_CARS, positions);
+        for (int i = 0; i < NUM_CARS; i++) {
+            if (positions[i] > 0) cars[i].position = positions[i];
+        }
     }
 
     // ---------------------------------------------------------------- physics
@@ -686,7 +998,7 @@ struct Game {
         return lerpf(0.42f, 0.085f, powf(k, 0.75f));
     }
 
-    void integrate(Car& c, float dt, bool attract) {
+    void integrate(Car& c, float dt, bool attract, const RaceMech::DriftStepOutput& driftOut) {
         float grip = track.def->gripMul;
         bool off = fabsf(c.lat) > track.def->halfWidth - 0.4f;
         if (off != c.offTrack) {
@@ -701,47 +1013,61 @@ struct Game {
         c.steer = lerpf(c.steer, steerTarget, 1.f - expf(-dt * 12.f));
         float steerAngle = c.steer * maxSteer;
 
-        // --- drivetrain (per-spec) ---
+        // --- drivetrain (per-spec + nitro / mini-boost / boost-pad) ---
         const CarSpec& sp = CAR_SPECS[c.spec];
+        const bool hasMini = c.drift.miniBoostTimer > 0.f;
+        const bool hasPad = c.padBoostTimer > 0.f;
+        float speedMul = 1.f
+                + (c.boosting ? (c.bigNitro ? 0.30f : 0.20f) : 0.f)
+                + (hasMini ? 0.14f : 0.f)
+                + (hasPad ? 0.18f : 0.f);
+        speedMul = std::min(speedMul, 1.42f);
+
         float enginePower = sp.power;
-        float topSpeed = sp.topSpeed * c.pace * (c.boosting ? 1.16f : 1.f);
+        float topSpeed = sp.topSpeed * c.pace * speedMul;
         float drag = 0.00042f * c.speed * c.speed * sp.topSpeed + (c.speed > 0.f ? 0.35f : 0.f);
         float accel = 0.f;
-        if (c.throttle > 0.f) {
+        float effectiveThrottle = (hasPad || hasMini) ? std::max(c.throttle, 0.85f) : c.throttle;
+        if (effectiveThrottle > 0.f) {
             // Petrol builds power with revs (weak off the line, strong up top);
             // EV has full torque from zero (flat curve, tapers at speed);
             // hybrid sits between the two.
-            float vNorm = clampf(c.speed / sp.topSpeed, 0.f, 1.f);
+            float vNorm = clampf(c.speed / (sp.topSpeed * speedMul), 0.f, 1.f);
             float curve;
-            if (sp.drive == DRV_EV)        curve = 1.f - 0.72f * vNorm;
+            if (sp.drive == DRV_EV)          curve = 1.f - 0.72f * vNorm;
             else if (sp.drive == DRV_PETROL) curve = 0.74f + 0.36f * vNorm - 0.80f * vNorm * vNorm;
-            else                            curve = 0.86f + 0.16f * vNorm - 0.80f * vNorm * vNorm;
-            float power = enginePower * c.throttle * curve;
-            if (c.boosting) power *= sp.boostMul;
+            else                             curve = 0.86f + 0.16f * vNorm - 0.80f * vNorm * vNorm;
+            float power = enginePower * effectiveThrottle * curve;
+            if (c.boosting) power *= (c.bigNitro ? sp.boostMul * 1.18f : sp.boostMul);
             accel += power * surfaceGrip;
         }
+        if (hasMini) accel += 5.8f * surfaceGrip;
+        if (hasPad) accel += 7.5f * surfaceGrip;
         accel -= drag;
+        accel -= driftOut.dragPenalty;
         if (c.brake > 0.f) accel -= sp.brakeG * c.brake * surfaceGrip;
         if (c.speed < 0.f) c.speed = 0.f;
 
         // --- slip angle & lateral grip ---
         float slipAngle = atan2f(c.vx * cosf(c.heading) - c.vz * sinf(c.heading),
                                  c.vz * cosf(c.heading) + c.vx * sinf(c.heading) + 1e-4f);
-        float maxLat = 11.5f * sp.grip * surfaceGrip;
+        float maxLat = 11.5f * sp.grip * surfaceGrip * (c.drift.drifting ? 0.78f : 1.f);
         float latForce = clampf(-slipAngle * 9.0f, -maxLat, maxLat);
-        c.slip = clampf(fabsf(slipAngle) * 3.2f, 0.f, 1.f);
+        c.slip = clampf(std::max(fabsf(slipAngle) * 3.2f, c.drift.intensity), 0.f, 1.f);
 
         // --- integrate velocity in car frame ---
         c.speed += accel * dt;
         c.speed = clampf(c.speed, 0.f, topSpeed);
         float vLat = c.vx * cosf(c.heading) - c.vz * sinf(c.heading);
         vLat += latForce * dt * 1.2f;
-        vLat *= expf(-dt * 2.6f);
+        vLat *= expf(-dt * (c.drift.drifting ? 2.0f : 2.6f));
 
-        // yaw from bicycle model
+        // yaw from bicycle model + drift tighter turning radius
         float yawTarget = 0.f;
-        if (c.speed > 0.5f) yawTarget = (c.speed / WHEELBASE) * tanf(steerAngle);
-        c.yawRate = lerpf(c.yawRate, yawTarget, 1.f - expf(-dt * 7.f));
+        if (c.speed > 0.5f) {
+            yawTarget = (c.speed / WHEELBASE) * tanf(steerAngle) * driftOut.yawMultiplier + driftOut.extraYawBias;
+        }
+        c.yawRate = lerpf(c.yawRate, yawTarget, 1.f - expf(-dt * (c.drift.drifting ? 9.5f : 7.f)));
         c.heading += c.yawRate * dt;
 
         // world velocity from forward + lateral components
@@ -770,6 +1096,12 @@ struct Game {
                 c.vx -= p.nx * sign * into * 1.3f;
                 c.vz -= p.nz * sign * into * 1.3f;
                 c.speed *= (1.f - clampf(into * 0.05f, 0.f, 0.35f));
+                if (!attract && into > 1.8f) {
+                    float sx = c.x + p.nx * sign * 0.95f;
+                    float sz = c.z + p.nz * sign * 0.95f;
+                    int sparkCount = !c.ai ? (into > 6.f ? 20 : 12) : 6;
+                    spawnWallSparks(sx, 0.45f, sz, p.nx * sign, p.nz * sign, c.vx, c.vz, sparkCount);
+                }
                 if (into > 3.f && !c.ai) { camShake = std::max(camShake, 0.5f); c.crashFlash = 1.f; events |= EV_CRASH; }
             }
             // steer back toward the track
@@ -799,6 +1131,7 @@ struct Game {
                         o.vx -= nx * rel * 0.5f; o.vz -= nz * rel * 0.5f;
                         c.speed *= 0.97f; o.speed *= 0.97f;
                         if ((&c == &cars[playerIdx] || j == playerIdx) && fabsf(rel) > 2.f) {
+                            spawnWallSparks((c.x + o.x) * 0.5f, 0.5f, (c.z + o.z) * 0.5f, nx, nz, c.vx, c.vz, 10);
                             camShake = std::max(camShake, 0.3f);
                             if (!c.ai) events |= EV_CRASH;
                         }
@@ -830,6 +1163,7 @@ struct Game {
     void driveAI(Car& c, float dt, bool attract) {
         float lookAhead = 8.f + c.speed * 0.55f;
         SplinePt ahead = track.sample(c.s + lookAhead);
+        SplinePt behind = track.sample(c.s - 28.f);
         // racing line: drift toward the inside of the upcoming corner
         float curv = ahead.curvature;
         float inside = clampf(-curv * 60.f, -1.f, 1.f) * (track.def->halfWidth - 2.2f);
@@ -857,19 +1191,34 @@ struct Game {
         c.steerInput = clampf(diff * 2.4f, -1.f, 1.f);
 
         // speed target from upcoming curvature
-        float maxLatAccel = 11.f * c.skill;
+        float maxLatAccel = 11.5f * c.skill;
         float kAbs = fabsf(curv) + 1e-5f;
         float cornerSpeed = sqrtf(maxLatAccel / kAbs);
         cornerSpeed = std::min(cornerSpeed, 78.f * c.pace);
         if (attract) cornerSpeed = 22.f;
         c.throttle = 1.f;
         c.brake = 0.f;
-        if (c.speed > cornerSpeed * 1.04f) { c.brake = clampf((c.speed - cornerSpeed) * 0.25f, 0.f, 1.f); c.throttle = 0.f; }
-        // AI boost on straights
-        if (!attract && fabsf(curv) < 0.004f && c.speed > 40.f && c.boostCharge > 0.6f) {
-            if (!c.boosting) { c.boosting = true; }
-        } else if (c.boosting && (fabsf(curv) > 0.01f || c.boostCharge <= 0.02f)) {
-            c.boosting = false;
+        if (c.speed > cornerSpeed * 1.06f) { c.brake = clampf((c.speed - cornerSpeed) * 0.25f, 0.f, 1.f); c.throttle = 0.f; }
+
+        // AI drifts through tighter corners to build nitro naturally
+        c.driftInput = !attract && c.brake < 0.05f && fabsf(curv) > 0.013f && fabsf(c.steerInput) > 0.35f && c.speed > 26.f;
+
+        // AI nitro: probabilistic trigger on corner-exit straights
+        if (!attract) {
+            if (!c.boosting && RaceMech::shouldAiTriggerBoost(
+                    fabsf(behind.curvature), fabsf(curv), c.speed, c.boostCharge, rng.f01(), dt)) {
+                c.boosting = true;
+                c.bigNitro = (c.boostCharge >= 0.85f);
+                c.nitroLatchTimer = c.bigNitro ? 2.1f : 1.35f;
+            }
+            if (c.boosting) {
+                c.nitroLatchTimer = std::max(0.f, c.nitroLatchTimer - dt);
+                if (fabsf(curv) > 0.012f || c.boostCharge <= 0.02f || c.nitroLatchTimer <= 0.f) {
+                    c.boosting = false;
+                    c.bigNitro = false;
+                    c.nitroLatchTimer = 0.f;
+                }
+            }
         }
     }
 
@@ -890,15 +1239,27 @@ struct Game {
             camFov = 52.f;
             return;
         }
-        float back = 7.6f + speed * 0.05f;
+        const bool hasMini = p.drift.miniBoostTimer > 0.f;
+        const bool hasPad = p.padBoostTimer > 0.f;
+        float boostStretch = (p.boosting ? (p.bigNitro ? 13.f : 8.5f) : 0.f)
+                + (hasPad ? 6.5f : 0.f)
+                + (hasMini ? 4.5f : 0.f);
+        boostStretch = std::min(boostStretch, 16.f);
+
+        float back = 7.5f + speed * 0.048f + (p.boosting ? 0.55f : 0.f);
         float height = 2.75f + speed * 0.012f;
-        float wantX = p.x - fx * back, wantZ = p.z - fz * back, wantY = height;
+        float driftCamLat = -p.drift.angle * 1.4f;
+        float lx = cosf(p.heading), lz = -sinf(p.heading);
+        float wantX = p.x - fx * back + lx * driftCamLat;
+        float wantZ = p.z - fz * back + lz * driftCamLat;
+        float wantY = height;
         float k = frozen ? 0.f : 1.f - expf(-dt * 9.f);
         camX = lerpf(camX, wantX, k); camY = lerpf(camY, wantY, k); camZ = lerpf(camZ, wantZ, k);
-        float yawTarget = p.heading - p.steer * 0.12f;
+        float yawTarget = p.heading - p.steer * 0.11f + p.drift.angle * 0.26f;
         camYaw = lerpf(camYaw, yawTarget, k);
         camPitch = lerpf(camPitch, -0.105f - clampf(speed / 400.f, 0.f, 0.05f), k);
-        camFov = lerpf(camFov, 56.f + clampf(speed / 78.f, 0.f, 1.f) * 14.f + (p.boosting ? 6.f : 0.f), frozen ? 0.f : 1.f - expf(-dt * 4.f));
+        float targetFov = 56.f + clampf(speed / 78.f, 0.f, 1.f) * 14.f + boostStretch;
+        camFov = lerpf(camFov, targetFov, frozen ? 0.f : 1.f - expf(-dt * 5.0f));
     }
 
     // ---------------------------------------------------------------- render
@@ -923,14 +1284,14 @@ struct Game {
         float tgtZ = camZ + fwdZ * 10.f;
         float tgtY = cy + sinf(pitch) * 10.f;
 
-        // dusk-to-night sky / light palette (smooth loop over envTime without day reset)
+        // vibrant dusk-to-night sky / light palette (QQ-Speed bright neon night)
         float dusk = 0.5f - 0.5f * cosf(envTime * 2.f * PI);
-        Color skyTop = colMix(col(0x0D112B), col(0x07091B), dusk);
-        Color skyMidC = colMix(col(0x25224E), col(0x181B3E), dusk);
-        Color skyHor = colMix(col(0xD4625E), col(0x9C4462), dusk);
-        Color fogC = colMix(col(0x1E1B32), col(0x14172B), dusk);
+        Color skyTop = colMix(col(0x182658), col(0x111A44), dusk);
+        Color skyMidC = colMix(col(0x463488), col(0x2D2C72), dusk);
+        Color skyHor = colMix(col(0xFF7B88), col(0xD85CA8), dusk);
+        Color fogC = colMix(col(0x28264E), col(0x20244A), dusk);
         r.sunDir[0] = lerpf(0.44f, 0.32f, dusk);
-        r.sunDir[1] = lerpf(0.34f, 0.30f, dusk);
+        r.sunDir[1] = lerpf(0.36f, 0.32f, dusk);
         r.sunDir[2] = lerpf(0.52f, 0.54f, dusk);
         r.fogColor = fogC;
         r.skyTime = time;
@@ -954,7 +1315,14 @@ struct Game {
         r.setCamera(vp, camArr, rightArr, upArr, fwdArr, tanY, aspect);
 
         r.begin();
+        // ---- animated boost-pad chevrons & pooled skids / particles ----
+        buildBoostPadFx(r.fxMesh);
+        buildSkidMarks(r.alphaFxMesh);
+        buildParticles(r.alphaFxMesh, r.fxMesh, rx, ry, rz, ux, uy, uz);
+
         // ---- cars & dynamic speed/light effects (zero per-frame heap allocations) ----
+        const CarCustom::QualityBudget qBudget = CarCustom::qualityBudget(qualityTier);
+        const float detailDist2 = qBudget.detailedCarDist * qBudget.detailedCarDist;
         struct CarDraw {
             Mat4 root;
             CarCustom::Config cfg;
@@ -969,20 +1337,27 @@ struct Game {
             if (c.out) continue;
             if (state == ST_MENU && i != playerIdx && i > 2) continue;
             float y = groundY(c.x, c.z) + (c.offTrack ? -0.02f : 0.f);
-            Mat4 root = Mat4::mul(Mat4::translate(c.x, y, c.z), Mat4::mul(Mat4::rotY(c.heading), Mat4::rotZ(-c.steer * 0.035f * clampf(c.speed / 20.f, 0.f, 1.f))));
+            float visYaw = c.heading + c.drift.angle;
+            float bodyRoll = (-c.steer * 0.035f - c.drift.angle * 0.14f) * clampf(c.speed / 18.f, 0.f, 1.f);
+            Mat4 root = Mat4::mul(Mat4::translate(c.x, y, c.z), Mat4::mul(Mat4::rotY(visYaw), Mat4::rotZ(bodyRoll)));
             float dx = c.x - camX, dz = c.z - camZ;
             float distance = dx * dx + dz * dz;
             const bool isPl = (i == playerIdx);
-            bool useDetailed = carAsset.ready() && (isPl || distance < 65.f * 65.f);
+            bool useDetailed = carAsset.ready() && (isPl || distance < detailDist2);
 
             CarCustom::Config drawCfg{};
             if (isPl) {
                 drawCfg = playerCustom;
             } else {
-                // Mix Xiaomi SU7 and Lynk & Co 08 across AI opponents when both models are loaded.
-                drawCfg.bodyModel = (i % 2 == 1 && carAsset.hasModel(CarCustom::BODY_LYNK08))
-                    ? CarCustom::BODY_LYNK08
-                    : CarCustom::BODY_SU7;
+                // Mix Xiaomi SU7, Lynk & Co 08, and Ferrari 458 across AI opponents!
+                int slot = i % CarCustom::BODY_COUNT;
+                if (slot == CarCustom::BODY_FERRARI458 && carAsset.hasModel(CarCustom::BODY_FERRARI458)) {
+                    drawCfg.bodyModel = CarCustom::BODY_FERRARI458;
+                } else if (slot == CarCustom::BODY_LYNK08 && carAsset.hasModel(CarCustom::BODY_LYNK08)) {
+                    drawCfg.bodyModel = CarCustom::BODY_LYNK08;
+                } else {
+                    drawCfg.bodyModel = CarCustom::BODY_SU7;
+                }
                 drawCfg.paintRgb = CAR_SPECS[c.spec].paint;
             }
 
@@ -992,13 +1367,39 @@ struct Game {
                 buildCarMesh(r.mesh, root, c.paint, c.accent, c.style, true);
             }
 
+            // Soft translucent ground shadow ellipse flat on the road (controlled by quality tier)
+            if (qBudget.enableShadows) {
+                Mat4 shadowRoot = Mat4::mul(Mat4::translate(c.x, y, c.z), Mat4::rotY(visYaw));
+                buildCarShadow(r.alphaFxMesh, shadowRoot);
+            }
+
             const CarAsset::ModelKind kind = useDetailed ? carAsset.resolvedKind(drawCfg.bodyModel) : CarAsset::ModelKind::None;
             if (isPl && playerCustom.underglowColor > 0) {
                 buildUnderglow(r.fxMesh, root, CarCustom::underglowRgb(playerCustom.underglowColor), time);
             }
-            if (c.boosting) {
+            // Drift rear-wheel neon charge arcs for clear visual drift feedback
+            if (c.drift.drifting && c.speed > 10.f) {
+                buildDriftGlow(r.fxMesh, root, c.drift.intensity, c.drift.duration, time);
+            }
+            // Nitro / mini-boost / boost-pad flames (bigger & brighter on full-tank big nitro!)
+            const bool hasMini = c.drift.miniBoostTimer > 0.f;
+            const bool hasPad = c.padBoostTimer > 0.f;
+            if (c.boosting || hasMini || hasPad) {
                 const int exIdx = isPl ? playerCustom.exhaustColor : CarCustom::EXHAUST_BLUE;
-                buildNitroFlame(r.fxMesh, root, c.speed, time, i, kind, CarCustom::exhaustPalette(exIdx));
+                CarCustom::ExhaustPalette pal = CarCustom::exhaustPalette(exIdx);
+                float flameScale = 1.0f;
+                if (c.boosting) {
+                    flameScale = c.bigNitro ? 1.50f : 1.18f;
+                } else if (hasPad) {
+                    flameScale = 1.10f;
+                    pal = { 0x18F2C4, 0xE6FFF8, 0x44FFCC };
+                } else {
+                    flameScale = 0.88f;
+                    if (!isPl || playerCustom.exhaustColor == CarCustom::EXHAUST_BLUE) {
+                        pal = { 0xFF8C24, 0xFFF4CC, 0x38E8FF };
+                    }
+                }
+                buildNitroFlame(r.fxMesh, root, c.speed, time, i, kind, pal, flameScale);
             }
             if (c.brake > 0.1f) {
                 buildBrakeGlow(r.fxMesh, root, c.brake, kind);
@@ -1012,16 +1413,17 @@ struct Game {
         r.drawWorld(staticVertCount, Mat4::identity());
         for (int i = 0; i < detailedCount; i++) {
             carAsset.draw(r, detailedCars[i].root, detailedCars[i].cfg, detailedCars[i].wheelSpin,
-                          detailedCars[i].isPlayer, false);
+                          detailedCars[i].isPlayer, false, nullptr, false, qBudget.reflectionQuality);
         }
+        r.drawAlphaFx();
         std::sort(detailedCars, detailedCars + detailedCount, [](const CarDraw& a, const CarDraw& b) { return a.distance > b.distance; });
         for (int i = 0; i < detailedCount; i++) {
             carAsset.draw(r, detailedCars[i].root, detailedCars[i].cfg, detailedCars[i].wheelSpin,
-                          detailedCars[i].isPlayer, true);
+                          detailedCars[i].isPlayer, true, nullptr, false, qBudget.reflectionQuality);
         }
         r.drawFx();
 
-        // ---- subtle outer-edge speed streaks at high speed / nitro ----
+        // ---- peripheral radial speed streaks at high speed / nitro / pad / mini-boost ----
         if (state == ST_PLAYING) {
             drawSpeedLines(cars[playerIdx]);
         }
@@ -1035,10 +1437,13 @@ struct Game {
 
     // ---------------------------------------------------------------- workshop 3D showcase
     void renderWorkshop() {
+        // Lazy-load high-poly Ferrari 458 preview model on GL thread when user selects Ferrari in workshop.
+        if (playerCustom.bodyModel == CarCustom::BODY_FERRARI458 && assetMgr) {
+            carAsset.ensureFerrariPreview(assetMgr);
+        }
         const float aspect = float(r.W) / float(r.H);
         const float fov = 44.f;
-        const float dist = 5.55f;
-        // Shift target slightly downward so the car sits in the upper-middle viewport above the bottom dock.
+        const float dist = wsDist;
         const float tgtX = 0.f, tgtY = 0.44f, tgtZ = 0.f;
         const float cp = cosf(wsPitch), sp = sinf(wsPitch);
         const float ex = sinf(wsYaw) * cp * dist;
@@ -1046,10 +1451,10 @@ struct Game {
         const float ez = cosf(wsYaw) * cp * dist;
 
         r.sunDir[0] = 0.45f; r.sunDir[1] = 0.72f; r.sunDir[2] = 0.52f;
-        r.skyZenith = col(0x070B1C);
-        r.skyMid = col(0x161D3A);
-        r.skyHorizon = col(0x2B3B62);
-        r.fogColor = col(0x0D1224);
+        r.skyZenith = col(0x0B122E);
+        r.skyMid = col(0x1E2A56);
+        r.skyHorizon = col(0x3E5288);
+        r.fogColor = col(0x121933);
         r.fogStart = 28.f;
         r.fogEnd = 85.f;
         r.skyTime = time;
@@ -1124,30 +1529,210 @@ struct Game {
         if (!carAsset.ready()) {
             buildCarMesh(r.mesh, carRoot, col(playerCustom.paintRgb), col(0xE8ECEF), 0, true);
         }
+        buildCarShadow(r.alphaFxMesh, carRoot);
         if (playerCustom.underglowColor > 0) {
             buildUnderglow(r.fxMesh, carRoot, CarCustom::underglowRgb(playerCustom.underglowColor), time);
         }
+        if (wsInteract.lightsOn) {
+            buildWorkshopHeadlights(r.fxMesh, carRoot, playerCustom.bodyModel);
+        }
         if (wsShowExhaust) {
             const CarAsset::ModelKind kind = carAsset.resolvedKind(playerCustom.bodyModel);
-            buildNitroFlame(r.fxMesh, carRoot, 48.f, time, 0, kind, CarCustom::exhaustPalette(playerCustom.exhaustColor));
+            buildNitroFlame(r.fxMesh, carRoot, 48.f, time, 0, kind, CarCustom::exhaustPalette(playerCustom.exhaustColor), 1.25f);
         }
 
+        const float wsReflect = std::max(0.65f, CarCustom::qualityBudget(qualityTier).reflectionQuality);
         r.uploadMesh();
         r.drawDynamicWorld(Mat4::identity());
         if (carAsset.ready()) {
-            carAsset.draw(r, carRoot, playerCustom, 0.f, true, false);
-            carAsset.draw(r, carRoot, playerCustom, 0.f, true, true);
+            carAsset.draw(r, carRoot, playerCustom, 0.f, true, false, &wsInteract, true, wsReflect);
+            r.drawAlphaFx();
+            carAsset.draw(r, carRoot, playerCustom, 0.f, true, true, &wsInteract, true, wsReflect);
+        } else {
+            r.drawAlphaFx();
         }
         r.drawFx();
         // Restore race fog defaults for when user exits workshop
-        r.fogStart = 95.f;
-        r.fogEnd = 360.f;
+        r.fogStart = 125.f;
+        r.fogEnd = 460.f;
+    }
+
+    // Additive showroom headlight beams & ground light pools when workshop lights are ON.
+    static void buildWorkshopHeadlights(MeshBatch& fx, const Mat4& root, int bodyModel) {
+        const CarCustom::VehicleInteract inter = CarCustom::vehicleInteract(bodyModel);
+        const Color coreLens = col(0xF4FAFF, 0.78f);
+        const Color beamCol = col(0xB8E6FF, 0.16f);
+        const Color poolCol = col(0xD8F2FF, 0.24f);
+        const Color poolOuter = col(0x70C8FF, 0.10f);
+        for (int s = 0; s < 2; s++) {
+            const float lx = inter.headlightPos[s][0];
+            const float ly = inter.headlightPos[s][1];
+            const float lz = inter.headlightPos[s][2];
+            // Bright headlamp flare halo
+            float H0[3], H1[3], H2[3], H3[3];
+            transformPoint(root, lx - 0.16f, ly - 0.08f, lz + 0.06f, H0);
+            transformPoint(root, lx + 0.16f, ly - 0.08f, lz + 0.06f, H1);
+            transformPoint(root, lx + 0.16f, ly + 0.08f, lz + 0.06f, H2);
+            transformPoint(root, lx - 0.16f, ly + 0.08f, lz + 0.06f, H3);
+            fx.quad3(H0, H1, H2, H3, coreLens);
+
+            // Soft volumetric light cone projecting forward & downward onto turntable/floor
+            const float zFar = lz + 4.4f;
+            const float xSpread = 0.85f;
+            float B0[3], B1[3], B2[3], B3[3];
+            transformPoint(root, lx - 0.10f, ly, lz + 0.05f, B0);
+            transformPoint(root, lx + 0.10f, ly, lz + 0.05f, B1);
+            transformPoint(root, lx + xSpread, 0.04f, zFar, B2);
+            transformPoint(root, lx - xSpread, 0.04f, zFar, B3);
+            fx.quad3(B0, B1, B2, B3, beamCol);
+
+            // Ground light pool on turntable & showroom floor (inner + outer glow)
+            float G0[3], G1[3], G2[3], G3[3];
+            transformPoint(root, lx - 0.28f, 0.014f, lz + 0.35f, G0);
+            transformPoint(root, lx + 0.28f, 0.014f, lz + 0.35f, G1);
+            transformPoint(root, lx + 0.95f, 0.014f, zFar + 0.4f, G2);
+            transformPoint(root, lx - 0.95f, 0.014f, zFar + 0.4f, G3);
+            fx.quad3(G0, G1, G2, G3, poolCol);
+
+            transformPoint(root, lx - 0.48f, 0.012f, lz + 0.20f, G0);
+            transformPoint(root, lx + 0.48f, 0.012f, lz + 0.20f, G1);
+            transformPoint(root, lx + 1.45f, 0.012f, zFar + 1.2f, G2);
+            transformPoint(root, lx - 1.45f, 0.012f, zFar + 1.2f, G3);
+            fx.quad3(G0, G1, G2, G3, poolOuter);
+        }
     }
 
     static inline void transformPoint(const Mat4& m, float lx, float ly, float lz, float out[3]) {
         out[0] = m.m[0] * lx + m.m[4] * ly + m.m[8] * lz + m.m[12];
         out[1] = m.m[1] * lx + m.m[5] * ly + m.m[9] * lz + m.m[13];
         out[2] = m.m[2] * lx + m.m[6] * ly + m.m[10] * lz + m.m[14];
+    }
+
+    // Soft layered translucent elliptical ground shadow under each car.
+    static void buildCarShadow(MeshBatch& alphaFx, const Mat4& root) {
+        const int segs = 12;
+        const float yOuter = 0.018f;
+        const float yInner = 0.021f;
+        const Color outerCol = { 0.01f, 0.015f, 0.03f, 0.28f };
+        const Color innerCol = { 0.01f, 0.015f, 0.03f, 0.44f };
+        float centerOut[3], centerIn[3];
+        transformPoint(root, 0.f, yOuter, 0.f, centerOut);
+        transformPoint(root, 0.f, yInner, 0.f, centerIn);
+        for (int s = 0; s < segs; s++) {
+            float a0 = 2.f * PI * float(s) / float(segs);
+            float a1 = 2.f * PI * float(s + 1) / float(segs);
+            float c0 = cosf(a0), s0 = sinf(a0);
+            float c1 = cosf(a1), s1 = sinf(a1);
+            float o0[3], o1[3], i0[3], i1[3];
+            transformPoint(root, c0 * 1.24f, yOuter, s0 * 2.48f, o0);
+            transformPoint(root, c1 * 1.24f, yOuter, s1 * 2.48f, o1);
+            alphaFx.tri(centerOut[0], centerOut[1], centerOut[2], o0[0], o0[1], o0[2], o1[0], o1[1], o1[2], 0.f, 1.f, 0.f, outerCol);
+
+            transformPoint(root, c0 * 0.94f, yInner, s0 * 2.04f, i0);
+            transformPoint(root, c1 * 0.94f, yInner, s1 * 2.04f, i1);
+            alphaFx.tri(centerIn[0], centerIn[1], centerIn[2], i0[0], i0[1], i0[2], i1[0], i1[1], i1[2], 0.f, 1.f, 0.f, innerCol);
+        }
+    }
+
+    // Glowing rear-tire drift charge flare so drift state has unmistakable visual feedback.
+    static void buildDriftGlow(MeshBatch& fx, const Mat4& root, float intensity, float duration, float t) {
+        const float k = clampf(intensity, 0.2f, 1.f);
+        const bool charged = duration >= 0.45f;
+        const float pulse = 0.80f + 0.20f * sinf(t * 28.f);
+        const Color glowCol = charged ? col(0xFF44D8, 0.52f * k * pulse) : col(0x38D8FF, 0.44f * k * pulse);
+        for (int side = -1; side <= 1; side += 2) {
+            float cx = float(side) * 0.82f;
+            float P[4][3];
+            transformPoint(root, cx - 0.22f, 0.045f, -1.72f, P[0]);
+            transformPoint(root, cx + 0.22f, 0.045f, -1.72f, P[1]);
+            transformPoint(root, cx + 0.22f, 0.045f, -1.05f, P[2]);
+            transformPoint(root, cx - 0.22f, 0.045f, -1.05f, P[3]);
+            fx.quad3(P[0], P[1], P[2], P[3], glowCol);
+        }
+    }
+
+    // Animated scrolling neon chevrons on every track boost pad.
+    void buildBoostPadFx(MeshBatch& fx) const {
+        if (boostPads.empty()) return;
+        const float scroll = fmodf(time * 2.8f, 1.f);
+        for (const auto& pad : boostPads) {
+            // Distance-cull far pads for performance
+            float dx = pad.x - camX, dz = pad.z - camZ;
+            if (dx * dx + dz * dz > 260.f * 260.f) continue;
+            const float hw = pad.halfWidth * 0.78f;
+            const int chevrons = 4;
+            const float step = pad.length / float(chevrons);
+            for (int c = 0; c < chevrons; c++) {
+                float u = (float(c) + scroll) / float(chevrons);
+                if (u > 1.f) u -= 1.f;
+                float sPos = track.wrap(pad.sStart + u * pad.length);
+                SplinePt p0 = track.sample(sPos);
+                SplinePt pTip = track.sample(sPos + 1.85f);
+                SplinePt pBack = track.sample(sPos - 0.75f);
+                float fade = sinf(u * PI);
+                Color chevCol = colMix(col(0x00F5D4, 0.88f * fade), col(0xFFE84D, 0.92f * fade), u);
+                const float y = 0.032f;
+                // Left wing of '>' chevron
+                float L0[3] = { p0.x + p0.nx * (pad.latCenter - hw), y, p0.z + p0.nz * (pad.latCenter - hw) };
+                float L1[3] = { pTip.x + pTip.nx * pad.latCenter, y, pTip.z + pTip.nz * pad.latCenter };
+                float L2[3] = { p0.x + p0.nx * pad.latCenter, y, p0.z + p0.nz * pad.latCenter };
+                float L3[3] = { pBack.x + pBack.nx * (pad.latCenter - hw), y, pBack.z + pBack.nz * (pad.latCenter - hw) };
+                fx.quad3(L0, L1, L2, L3, chevCol);
+                // Right wing of '>' chevron
+                float R0[3] = { p0.x + p0.nx * (pad.latCenter + hw), y, p0.z + p0.nz * (pad.latCenter + hw) };
+                float R1[3] = { pBack.x + pBack.nx * (pad.latCenter + hw), y, pBack.z + pBack.nz * (pad.latCenter + hw) };
+                fx.quad3(R0, L1, L2, R1, chevCol);
+            }
+            (void)step;
+        }
+    }
+
+    // Pooled translucent ground skid marks laid behind drifting rear tires.
+    void buildSkidMarks(MeshBatch& alphaFx) const {
+        for (const auto& sk : skids) {
+            if (!sk.alive) continue;
+            float fade = 1.f - clampf(sk.age / sk.life, 0.f, 1.f);
+            Color c = { 0.05f, 0.06f, 0.09f, 0.42f * fade };
+            const float w = 0.14f;
+            const float y = 0.022f;
+            float P0[3] = { sk.x0 - sk.nx * w, y, sk.z0 - sk.nz * w };
+            float P1[3] = { sk.x0 + sk.nx * w, y, sk.z0 + sk.nz * w };
+            float P2[3] = { sk.x1 + sk.nx * w, y, sk.z1 + sk.nz * w };
+            float P3[3] = { sk.x1 - sk.nx * w, y, sk.z1 - sk.nz * w };
+            alphaFx.quad3(P0, P1, P2, P3, c);
+        }
+    }
+
+    // Pooled camera-facing smoke puffs (alpha) and wall/boost sparks (additive).
+    void buildParticles(MeshBatch& alphaFx, MeshBatch& addFx,
+                        float rx, float ry, float rz,
+                        float ux, float uy, float uz) const {
+        for (const auto& p : particles) {
+            if (!p.alive) continue;
+            float k = clampf(p.age / std::max(0.01f, p.life), 0.f, 1.f);
+            if (p.kind == PT_SMOKE) {
+                float sz = p.size * (0.65f + 1.35f * k);
+                float a = (1.f - k) * (1.f - k) * 0.48f;
+                Color c = col(p.rgb, a);
+                float P0[3] = { p.x - rx * sz - ux * sz, p.y - ry * sz - uy * sz, p.z - rz * sz - uz * sz };
+                float P1[3] = { p.x + rx * sz - ux * sz, p.y + ry * sz - uy * sz, p.z + rz * sz - uz * sz };
+                float P2[3] = { p.x + rx * sz + ux * sz, p.y + ry * sz + uy * sz, p.z + rz * sz + uz * sz };
+                float P3[3] = { p.x - rx * sz + ux * sz, p.y - ry * sz + uy * sz, p.z - rz * sz + uz * sz };
+                alphaFx.quad3(P0, P1, P2, P3, c);
+            } else {
+                // Velocity-stretched additive spark streak (wall sparks & boost motes)
+                float a = (1.f - k) * 0.92f;
+                Color c = col(p.rgb, a);
+                float w = p.size * (1.f - 0.55f * k) * 0.45f;
+                float trail = (p.kind == PT_SPARK) ? 0.055f : 0.040f;
+                float tx = p.x - p.vx * trail, ty = p.y - p.vy * trail, tz = p.z - p.vz * trail;
+                float P0[3] = { p.x - rx * w, p.y - ry * w, p.z - rz * w };
+                float P1[3] = { p.x + rx * w, p.y + ry * w, p.z + rz * w };
+                float P2[3] = { tx + rx * w * 0.4f, ty + ry * w * 0.4f, tz + rz * w * 0.4f };
+                float P3[3] = { tx - rx * w * 0.4f, ty - ry * w * 0.4f, tz - rz * w * 0.4f };
+                addFx.quad3(P0, P1, P2, P3, c);
+            }
+        }
     }
 
     // Soft layered additive neon underglow pool + under-sill light strips.
@@ -1188,9 +1773,10 @@ struct Game {
         }
     }
 
-    // Flickering dual nitro exhaust cones + glow fins (supports custom exhaust flame color & model nozzles).
+    // Flickering dual nitro exhaust cones + glow fins (supports custom exhaust flame color, model nozzles & scale).
     static void buildNitroFlame(MeshBatch& fx, const Mat4& root, float speed, float t, int carIdx,
-                                CarAsset::ModelKind kind, CarCustom::ExhaustPalette pal) {
+                                CarAsset::ModelKind kind, CarCustom::ExhaustPalette pal,
+                                float flameScale = 1.0f) {
         const float speedK = clampf(speed / 72.f, 0.f, 1.f);
         float nozzleX = 0.46f, nozzleY = 0.26f, nozzleZ = -2.24f;
         if (kind == CarAsset::ModelKind::XiaomiSU7) {
@@ -1199,20 +1785,23 @@ struct Game {
         } else if (kind == CarAsset::ModelKind::LynkCo08) {
             const auto m = CarCustom::vehicleMounts(CarCustom::BODY_LYNK08);
             nozzleX = m.exhaustX; nozzleY = m.exhaustY; nozzleZ = m.exhaustZ;
+        } else if (kind == CarAsset::ModelKind::Ferrari458) {
+            const auto m = CarCustom::vehicleMounts(CarCustom::BODY_FERRARI458);
+            nozzleX = m.exhaustX; nozzleY = m.exhaustY; nozzleZ = m.exhaustZ;
         }
         const int segs = 6;
         for (int side = -1; side <= 1; side += 2) {
             const float nx = float(side) * nozzleX;
             const float phase = float(carIdx) * 2.13f + float(side) * 1.47f;
             const float flick = 0.80f + 0.18f * sinf(t * 58.f + phase) + 0.10f * cosf(t * 97.f + phase * 1.7f);
-            const float outerLen = (1.10f + 0.65f * speedK) * flick;
-            const float innerLen = outerLen * 0.56f;
-            const float outerR = 0.145f * (0.90f + 0.15f * flick);
-            const float innerR = 0.072f;
+            const float outerLen = (1.15f + 0.72f * speedK) * flick * flameScale;
+            const float innerLen = outerLen * 0.58f;
+            const float outerR = 0.155f * (0.90f + 0.15f * flick) * (0.75f + 0.25f * flameScale);
+            const float innerR = 0.078f * (0.78f + 0.22f * flameScale);
 
-            const Color outerCol = col(pal.outer, 0.52f);
-            const Color innerCol = col(pal.inner, 0.88f);
-            const Color finCol = col(pal.fin, 0.36f);
+            const Color outerCol = col(pal.outer, clampf(0.56f * flameScale, 0.45f, 0.78f));
+            const Color innerCol = col(pal.inner, 0.92f);
+            const Color finCol = col(pal.fin, clampf(0.40f * flameScale, 0.32f, 0.58f));
 
             float tipOuter[3], tipInner[3];
             transformPoint(root, nx, nozzleY, nozzleZ - outerLen, tipOuter);
@@ -1287,6 +1876,27 @@ struct Game {
             }
             return;
         }
+        if (kind == CarAsset::ModelKind::Ferrari458) {
+            // Ferrari 458 iconic twin circular LED taillights at (±0.77, 0.82, -2.06)
+            float A[3], B[3], C[3], D[3];
+            for (int side = -1; side <= 1; side += 2) {
+                const float lx = float(side) * 0.77f;
+                const float ly = 0.82f;
+                const float lz = -2.08f;
+                transformPoint(root, lx - 0.085f, ly - 0.085f, lz, A);
+                transformPoint(root, lx + 0.085f, ly - 0.085f, lz, B);
+                transformPoint(root, lx + 0.085f, ly + 0.085f, lz, C);
+                transformPoint(root, lx - 0.085f, ly + 0.085f, lz, D);
+                fx.quad3(A, B, C, D, core);
+
+                transformPoint(root, lx - 0.16f, ly - 0.16f, lz - 0.025f, A);
+                transformPoint(root, lx + 0.16f, ly - 0.16f, lz - 0.025f, B);
+                transformPoint(root, lx + 0.16f, ly + 0.16f, lz - 0.025f, C);
+                transformPoint(root, lx - 0.16f, ly + 0.16f, lz - 0.025f, D);
+                fx.quad3(A, B, C, D, halo);
+            }
+            return;
+        }
         if (kind == CarAsset::ModelKind::LynkCo08) {
             // Lynk & Co 08 full-width energy-crystal taillight bar at Y~1.01m, Z=-2.21m
             float A[3], B[3], C[3], D[3];
@@ -1332,25 +1942,32 @@ struct Game {
         }
     }
 
-    // Restrained peripheral radial speed streaks at high velocity or during nitro.
+    // Vivid peripheral radial speed streaks at high velocity / nitro / pad boost / mini-boost.
     void drawSpeedLines(const Car& pl) {
-        float speedFactor = clampf((pl.speed - 50.f) / 30.f, 0.f, 1.f);
-        float intensity = clampf(speedFactor * 0.75f + (pl.boosting ? 0.45f : 0.f), 0.f, 1.f);
+        const bool hasMini = pl.drift.miniBoostTimer > 0.f;
+        const bool hasPad = pl.padBoostTimer > 0.f;
+        float speedFactor = clampf((pl.speed - 44.f) / 30.f, 0.f, 1.f);
+        float boostAdd = (pl.boosting ? (pl.bigNitro ? 0.85f : 0.58f) : 0.f)
+                + (hasPad ? 0.55f : 0.f) + (hasMini ? 0.38f : 0.f);
+        float intensity = clampf(speedFactor * 0.72f + boostAdd, 0.f, 1.f);
         if (intensity <= 0.02f) return;
         const float cx = float(r.W) * 0.5f;
         const float cy = float(r.H) * 0.5f;
         const float diag = sqrtf(cx * cx + cy * cy);
-        const int count = 16;
-        const Color lineCol = pl.boosting
-            ? col(0x66EEFF, 0.22f * intensity)
-            : col(0xDCEBFF, 0.14f * intensity);
+        const int count = (pl.bigNitro || hasPad) ? 26 : 18;
+        const Color lineCol = pl.bigNitro
+            ? col(0x3CF4FF, 0.34f * intensity)
+            : (hasPad ? col(0x44FFCC, 0.30f * intensity)
+                      : (pl.boosting ? col(0x66EEFF, 0.26f * intensity)
+                                     : (hasMini ? col(0xFFD266, 0.22f * intensity)
+                                                : col(0xDCEBFF, 0.16f * intensity))));
         for (int i = 0; i < count; i++) {
             float angle = (2.f * PI * float(i)) / float(count) + 0.11f * sinf(float(i) * 3.7f);
-            float phase = fmodf(time * (pl.boosting ? 4.2f : 2.6f) + float(i) * 0.37f, 1.f);
-            float rInner = diag * (0.76f + 0.16f * phase);
-            float rOuter = rInner + diag * (0.14f + 0.10f * intensity);
+            float phase = fmodf(time * (pl.boosting || hasPad ? 5.2f : 2.8f) + float(i) * 0.37f, 1.f);
+            float rInner = diag * ((pl.bigNitro ? 0.64f : 0.74f) + 0.16f * phase);
+            float rOuter = rInner + diag * (0.16f + 0.14f * intensity);
             float ca = cosf(angle), sa = sinf(angle);
-            float px = -sa * 2.2f, py = ca * 2.2f;
+            float px = -sa * (pl.bigNitro ? 3.0f : 2.3f), py = ca * (pl.bigNitro ? 3.0f : 2.3f);
             float ix = cx + ca * rInner, iy = cy + sa * rInner;
             float ox = cx + ca * rOuter, oy = cy + sa * rOuter;
             r.ui.tri(ix, iy, ox + px, oy + py, ox - px, oy - py, lineCol);
@@ -1413,41 +2030,41 @@ struct Game {
     void buildRoad(MeshBatch& mb) {
         int n = track.count();
         float hw = track.def->halfWidth;
-        Color asphaltA = col(0x262932), asphaltB = col(0x2F333E);
-        Color kerbRed = colEmissive(0xC81C38, 0.35f), kerbWhite = colEmissive(0xDDE4EE, 0.35f);
-        Color edgeLine = colEmissive(0xDCE8F5, 0.48f);
-        Color centerDash = colEmissive(0xF0C878, 0.45f);
-        Color sidewalkA = col(0x262A36), sidewalkB = col(0x303544);
+        Color asphaltA = col(0x363C50), asphaltB = col(0x41485F);
+        Color kerbRed = colEmissive(0xFF2855, 0.58f), kerbWhite = colEmissive(0xF0F6FF, 0.55f);
+        Color edgeLine = colEmissive(0x7CF4FF, 0.72f);
+        Color centerDash = colEmissive(0xFFD858, 0.68f);
+        Color sidewalkA = col(0x31374A), sidewalkB = col(0x3D445B);
         for (int i = 0; i < n; i++) {
             const SplinePt& a = track.pts[i];
             const SplinePt& b = track.pts[(i + 1) % n];
             float segT = float(i) / n;
-            // dark wet-look urban night asphalt with subtle longitudinal sheen
+            // crisp urban night asphalt with subtle longitudinal sheen
             Color asph = colMix(asphaltA, asphaltB, 0.5f + 0.5f * sinf(segT * 900.f));
             float A[3] = { a.x - a.nx * hw, 0.f, a.z - a.nz * hw };
             float B[3] = { a.x + a.nx * hw, 0.f, a.z + a.nz * hw };
             float C[3] = { b.x + b.nx * hw, 0.f, b.z + b.nz * hw };
             float D[3] = { b.x - b.nx * hw, 0.f, b.z - b.nz * hw };
             mb.quad3(A, B, C, D, asph);
-            // crisp semi-emissive edge lines
+            // crisp emissive edge lines
             for (int side = -1; side <= 1; side += 2) {
-                float e0 = side * (hw - 0.12f), e1 = side * (hw - 0.32f);
+                float e0 = side * (hw - 0.10f), e1 = side * (hw - 0.34f);
                 float E0[3] = { a.x + a.nx * e0, 0.01f, a.z + a.nz * e0 };
                 float E1[3] = { a.x + a.nx * e1, 0.01f, a.z + a.nz * e1 };
                 float E2[3] = { b.x + b.nx * e1, 0.01f, b.z + b.nz * e1 };
                 float E3[3] = { b.x + b.nx * e0, 0.01f, b.z + b.nz * e0 };
                 mb.quad3(E0, E1, E2, E3, edgeLine);
             }
-            // warm-amber night highway centre dashes
+            // vivid gold night highway centre dashes
             if ((i / 3) % 2 == 0) {
-                float c0 = 0.14f;
+                float c0 = 0.16f;
                 float C0[3] = { a.x + a.nx * c0, 0.012f, a.z + a.nz * c0 };
                 float C1[3] = { a.x - a.nx * c0, 0.012f, a.z - a.nz * c0 };
                 float C2[3] = { b.x - b.nx * c0, 0.012f, b.z - b.nz * c0 };
                 float C3[3] = { b.x + b.nx * c0, 0.012f, b.z + b.nz * c0 };
                 mb.quad3(C0, C1, C2, C3, centerDash);
             }
-            // kerbs + dark urban concrete sidewalk shoulder
+            // kerbs + urban concrete sidewalk shoulder
             bool red = ((i / 2) % 2) == 0;
             Color kc = red ? kerbRed : kerbWhite;
             for (int side = -1; side <= 1; side += 2) {
@@ -1472,7 +2089,7 @@ struct Game {
                     float l0 = -hw + (2.f * hw) * cc / cols, l1 = -hw + (2.f * hw) * (cc + 1) / cols;
                     for (int rr = 0; rr < 2; rr++) {
                         float z0 = rr * 0.9f, z1 = (rr + 1) * 0.9f;
-                        Color ck = ((cc + rr) % 2) ? col(0x11131A) : colEmissive(0xE8EEF5, 0.45f);
+                        Color ck = ((cc + rr) % 2) ? col(0x141724) : colEmissive(0xFFFFFF, 0.65f);
                         float Q0[3] = { a.x + a.nx * l0 + a.tx * z0, 0.015f, a.z + a.nz * l0 + a.tz * z0 };
                         float Q1[3] = { a.x + a.nx * l1 + a.tx * z0, 0.015f, a.z + a.nz * l1 + a.tz * z0 };
                         float Q2[3] = { a.x + a.nx * l1 + a.tx * z1, 0.015f, a.z + a.nz * l1 + a.tz * z1 };
@@ -1482,17 +2099,47 @@ struct Game {
                 }
             }
         }
+
+        // Static boost-pad deck & glowing side rails (animated chevrons rendered per-frame in fxMesh)
+        const Color padDeck = colEmissive(0x12324A, 0.45f);
+        const Color padRail = colEmissive(0x00F5D4, 0.96f);
+        for (const auto& pad : boostPads) {
+            const int sub = 6;
+            const float phw = pad.halfWidth;
+            for (int k = 0; k < sub; k++) {
+                float s0 = track.wrap(pad.sStart + pad.length * float(k) / float(sub));
+                float s1 = track.wrap(pad.sStart + pad.length * float(k + 1) / float(sub));
+                SplinePt p0 = track.sample(s0);
+                SplinePt p1 = track.sample(s1);
+                float l0 = pad.latCenter - phw, l1 = pad.latCenter + phw;
+                float A[3] = { p0.x + p0.nx * l0, 0.015f, p0.z + p0.nz * l0 };
+                float B[3] = { p0.x + p0.nx * l1, 0.015f, p0.z + p0.nz * l1 };
+                float C[3] = { p1.x + p1.nx * l1, 0.015f, p1.z + p1.nz * l1 };
+                float D[3] = { p1.x + p1.nx * l0, 0.015f, p1.z + p1.nz * l0 };
+                mb.quad3(A, B, C, D, padDeck);
+                // Side neon edge rails
+                for (int side = -1; side <= 1; side += 2) {
+                    float rOut = pad.latCenter + float(side) * phw;
+                    float rIn = pad.latCenter + float(side) * (phw - 0.16f);
+                    float R0[3] = { p0.x + p0.nx * rIn,  0.020f, p0.z + p0.nz * rIn };
+                    float R1[3] = { p0.x + p0.nx * rOut, 0.020f, p0.z + p0.nz * rOut };
+                    float R2[3] = { p1.x + p1.nx * rOut, 0.020f, p1.z + p1.nz * rOut };
+                    float R3[3] = { p1.x + p1.nx * rIn,  0.020f, p1.z + p1.nz * rIn };
+                    mb.quad3(R0, R1, R2, R3, padRail);
+                }
+            }
+        }
     }
 
     void buildTerrain(MeshBatch& mb) {
-        // dark urban asphalt / concrete city ground with subtle city-block variation
+        // vibrant deep-indigo urban city ground with crisp city-block variation
         float bx0 = track.minX - 260.f, bx1 = track.maxX + 260.f;
         float bz0 = track.minZ - 260.f, bz1 = track.maxZ + 260.f;
         int NX = 46, NZ = 46;
-        Color blockAsphalt = col(0x181B24);
-        Color blockConcrete = col(0x212532);
-        Color blockPlaza = col(0x272B3A);
-        Color curbZone = col(0x2A2F3D);
+        Color blockAsphalt = col(0x22273C);
+        Color blockConcrete = col(0x2B314A);
+        Color blockPlaza = col(0x333A56);
+        Color curbZone = col(0x394260);
         for (int ix = 0; ix < NX; ix++) {
             for (int iz = 0; iz < NZ; iz++) {
                 float x0 = lerpf(bx0, bx1, float(ix) / NX), x1 = lerpf(bx0, bx1, float(ix + 1) / NX);
@@ -1506,10 +2153,10 @@ struct Game {
                 int hash = ((gx * 73856093) ^ (gz * 19349663)) & 3;
                 Color c = (hash == 0) ? blockAsphalt : (hash == 1 ? blockConcrete : blockPlaza);
                 if ((gx & 3) == 0 || (gz & 3) == 0) {
-                    // subtle dark arterial cross-street grid tone
-                    c = colMix(c, blockAsphalt, 0.55f);
+                    // arterial cross-street grid tone
+                    c = colMix(c, blockAsphalt, 0.50f);
                 }
-                if (d < track.def->halfWidth + 14.f) c = colMix(c, curbZone, 0.35f);
+                if (d < track.def->halfWidth + 14.f) c = colMix(c, curbZone, 0.38f);
                 float A[3] = { x0, y00, z0 }, B[3] = { x1, y10, z0 }, C[3] = { x1, y11, z1 }, D[3] = { x0, y01, z1 };
                 mb.quad3(A, D, C, B, c);
             }
@@ -1518,21 +2165,291 @@ struct Game {
 
     static inline Color neonColorFor(NeonPalette pal) {
         switch (pal) {
-            case NeonPalette::Cyan:    return colEmissive(0x22E2F8, 0.95f);
-            case NeonPalette::Magenta: return colEmissive(0xEC3EA4, 0.95f);
-            case NeonPalette::Amber:   return colEmissive(0xFFA62B, 0.95f);
-            default:                   return col(0x222634);
+            case NeonPalette::Cyan:    return colEmissive(0x18F2FF, 0.98f);
+            case NeonPalette::Magenta: return colEmissive(0xFF38B8, 0.98f);
+            case NeonPalette::Amber:   return colEmissive(0xFFB830, 0.98f);
+            default:                   return col(0x2E3552);
         }
+    }
+
+    // Procedural stroke-box Chinese glyphs on neon billboards (zero external textures, no brand names).
+    // Each stroke is {x0, y0, x1, y1} in normalized glyph box [0..1] x [0..1] (y up).
+    static void emitBillboardGlyph(MeshBatch& mb, const Mat4& xf, float gx0, float gy0, float gw, float gh,
+                                   float zFace, int glyphId, Color c) {
+        struct Stroke { float x0, y0, x1, y1; };
+        // 0: 极, 1: 速, 2: 弯, 3: 道, 4: 漂, 5: 移, 6: 狂, 7: 飙
+        static const Stroke G_JI[] = { // 极
+            {0.05f,0.68f,0.42f,0.78f}, {0.20f,0.06f,0.30f,0.94f}, {0.06f,0.22f,0.22f,0.52f},
+            {0.46f,0.76f,0.92f,0.86f}, {0.50f,0.12f,0.60f,0.82f}, {0.52f,0.46f,0.92f,0.56f},
+            {0.80f,0.20f,0.90f,0.54f}, {0.54f,0.08f,0.94f,0.20f},
+        };
+        static const Stroke G_SU[] = { // 速
+            {0.34f,0.78f,0.92f,0.88f}, {0.40f,0.48f,0.88f,0.70f}, {0.59f,0.18f,0.69f,0.94f},
+            {0.40f,0.24f,0.88f,0.34f}, {0.08f,0.72f,0.22f,0.86f}, {0.06f,0.44f,0.24f,0.56f},
+            {0.14f,0.16f,0.24f,0.48f}, {0.06f,0.06f,0.95f,0.16f},
+        };
+        static const Stroke G_WAN[] = { // 弯
+            {0.44f,0.86f,0.56f,0.96f}, {0.10f,0.76f,0.90f,0.85f}, {0.34f,0.52f,0.44f,0.78f},
+            {0.56f,0.52f,0.66f,0.78f}, {0.14f,0.54f,0.26f,0.72f}, {0.74f,0.54f,0.86f,0.72f},
+            {0.16f,0.40f,0.84f,0.49f}, {0.74f,0.26f,0.84f,0.44f}, {0.18f,0.24f,0.84f,0.33f},
+            {0.18f,0.08f,0.86f,0.18f}, {0.74f,0.06f,0.86f,0.24f},
+        };
+        static const Stroke G_DAO[] = { // 道
+            {0.42f,0.82f,0.52f,0.94f}, {0.70f,0.82f,0.80f,0.94f}, {0.34f,0.72f,0.92f,0.81f},
+            {0.42f,0.24f,0.86f,0.68f}, {0.48f,0.50f,0.80f,0.57f}, {0.48f,0.36f,0.80f,0.43f},
+            {0.08f,0.74f,0.22f,0.88f}, {0.06f,0.44f,0.24f,0.56f}, {0.14f,0.16f,0.24f,0.48f},
+            {0.06f,0.06f,0.95f,0.16f},
+        };
+        static const Stroke G_PIAO[] = { // 漂
+            {0.08f,0.76f,0.20f,0.88f}, {0.06f,0.46f,0.18f,0.58f}, {0.08f,0.12f,0.20f,0.34f},
+            {0.30f,0.82f,0.92f,0.92f}, {0.34f,0.54f,0.88f,0.76f}, {0.32f,0.36f,0.90f,0.46f},
+            {0.56f,0.08f,0.66f,0.42f}, {0.32f,0.14f,0.46f,0.30f}, {0.76f,0.14f,0.90f,0.30f},
+        };
+        static const Stroke G_YI[] = { // 移
+            {0.08f,0.80f,0.40f,0.90f}, {0.06f,0.54f,0.42f,0.64f}, {0.20f,0.08f,0.30f,0.86f},
+            {0.06f,0.20f,0.22f,0.50f}, {0.50f,0.74f,0.90f,0.86f}, {0.54f,0.50f,0.88f,0.64f},
+            {0.48f,0.32f,0.92f,0.44f}, {0.52f,0.08f,0.90f,0.24f},
+        };
+        static const Stroke G_KUANG[] = { // 狂
+            {0.10f,0.72f,0.36f,0.86f}, {0.20f,0.10f,0.32f,0.82f}, {0.08f,0.26f,0.24f,0.48f},
+            {0.44f,0.76f,0.92f,0.86f}, {0.48f,0.44f,0.88f,0.54f}, {0.42f,0.10f,0.94f,0.20f},
+            {0.63f,0.14f,0.73f,0.82f},
+        };
+        static const Stroke G_BIAO[] = { // 飙
+            {0.08f,0.72f,0.44f,0.82f}, {0.22f,0.58f,0.32f,0.92f},
+            {0.06f,0.30f,0.44f,0.40f}, {0.14f,0.10f,0.38f,0.50f},
+            {0.52f,0.76f,0.92f,0.86f}, {0.52f,0.14f,0.62f,0.82f},
+            {0.82f,0.16f,0.92f,0.82f}, {0.64f,0.32f,0.80f,0.64f}, {0.52f,0.08f,0.94f,0.18f},
+        };
+
+        const Stroke* list = G_JI;
+        int count = int(sizeof(G_JI) / sizeof(G_JI[0]));
+        switch (glyphId % 8) {
+            case 1: list = G_SU;    count = int(sizeof(G_SU) / sizeof(G_SU[0])); break;
+            case 2: list = G_WAN;   count = int(sizeof(G_WAN) / sizeof(G_WAN[0])); break;
+            case 3: list = G_DAO;   count = int(sizeof(G_DAO) / sizeof(G_DAO[0])); break;
+            case 4: list = G_PIAO;  count = int(sizeof(G_PIAO) / sizeof(G_PIAO[0])); break;
+            case 5: list = G_YI;    count = int(sizeof(G_YI) / sizeof(G_YI[0])); break;
+            case 6: list = G_KUANG; count = int(sizeof(G_KUANG) / sizeof(G_KUANG[0])); break;
+            case 7: list = G_BIAO;  count = int(sizeof(G_BIAO) / sizeof(G_BIAO[0])); break;
+            default: break;
+        }
+        for (int i = 0; i < count; i++) {
+            float x0 = gx0 + list[i].x0 * gw;
+            float x1 = gx0 + list[i].x1 * gw;
+            float y0 = gy0 + list[i].y0 * gh;
+            float y1 = gy0 + list[i].y1 * gh;
+            float P0[3], P1[3], P2[3], P3[3];
+            transformPoint(xf, x0, y0, zFace, P0);
+            transformPoint(xf, x1, y0, zFace, P1);
+            transformPoint(xf, x1, y1, zFace, P2);
+            transformPoint(xf, x0, y1, zFace, P3);
+            mb.quad3(P0, P1, P2, P3, c);
+        }
+    }
+
+    // Trackside corner warning chevron boards along outer radius of sharp turns.
+    void buildCornerSigns(MeshBatch& mb) const {
+        const int n = track.count();
+        const float hw = track.def->halfWidth;
+        const Color postCol = col(0x2B3348);
+        const Color boardCol = col(0x161B2E);
+        const Color chevronCol = colEmissive(0xFFD628, 0.96f);
+        const Color rimCol = colEmissive(0xFF4878, 0.92f);
+
+        int lastPlaced = -99;
+        for (int i = 10; i < n - 10; i += 4) {
+            const SplinePt& p = track.pts[i];
+            if (fabsf(p.curvature) < 0.0115f) continue;
+            if (i - lastPlaced < 6) continue;
+            // Place on the outside of the turn: curvature > 0 bends right (-n), so outside is +n.
+            int outSide = (p.curvature > 0.f) ? 1 : -1;
+            float off = float(outSide) * (hw + 2.95f);
+            float sx = p.x + p.nx * off;
+            float sz = p.z + p.nz * off;
+            float sy = groundY(sx, sz);
+            // Face oncoming traffic (angle board slightly toward approaching cars)
+            float yaw = atan2f(p.tx, p.tz) - float(outSide) * 0.28f;
+            Mat4 xf = Mat4::mul(Mat4::translate(sx, sy, sz), Mat4::rotY(yaw));
+
+            // Support posts
+            mb.box(xf, -0.06f, -0.3f, -0.75f, 0.06f, 2.5f, -0.63f, postCol);
+            mb.box(xf, -0.06f, -0.3f,  0.63f, 0.06f, 2.5f,  0.75f, postCol);
+            // Sign board facing road (local X = -outSide faces the road)
+            mb.box(xf, -0.10f, 1.45f, -1.10f, 0.10f, 2.55f, 1.10f, boardCol);
+            float faceX = (outSide > 0) ? 0.12f : -0.12f;
+            // Top & bottom neon accent strips
+            mb.box(xf, faceX - 0.02f, 2.48f, -1.10f, faceX + 0.02f, 2.56f, 1.10f, rimCol);
+            mb.box(xf, faceX - 0.02f, 1.44f, -1.10f, faceX + 0.02f, 1.52f, 1.10f, rimCol);
+            // Twin glowing chevron bars pointing in the turn direction along board
+            float dirZ = (p.curvature > 0.f) ? 1.f : -1.f;
+            for (int k = -1; k <= 0; k++) {
+                float zc = float(k) * 0.85f + 0.42f;
+                float A[3], B[3], C[3], D[3];
+                // Upper arm of '>'
+                transformPoint(xf, faceX, 2.38f, zc - 0.26f * dirZ, A);
+                transformPoint(xf, faceX, 2.38f, zc + 0.06f * dirZ, B);
+                transformPoint(xf, faceX, 2.00f, zc + 0.34f * dirZ, C);
+                transformPoint(xf, faceX, 2.00f, zc + 0.02f * dirZ, D);
+                mb.quad3(A, B, C, D, chevronCol);
+                // Lower arm of '>'
+                transformPoint(xf, faceX, 2.00f, zc + 0.02f * dirZ, A);
+                transformPoint(xf, faceX, 2.00f, zc + 0.34f * dirZ, B);
+                transformPoint(xf, faceX, 1.62f, zc + 0.06f * dirZ, C);
+                transformPoint(xf, faceX, 1.62f, zc - 0.26f * dirZ, D);
+                mb.quad3(A, B, C, D, chevronCol);
+            }
+            lastPlaced = i;
+        }
+    }
+
+    // Vibrant roadside neon billboards with geometric blocks & Chinese text (极速/弯道/漂移/狂飙).
+    void buildBillboards(MeshBatch& mb, const std::vector<CityTrackPt>& cityPts,
+                         const std::vector<CityExclusionZone>& exclusions) const {
+        const int n = track.count();
+        const float hw = track.def->halfWidth;
+        const Color frameCol = col(0x1C2236);
+        const Color panelBg = col(0x12182C);
+
+        static const uint32_t BORDER_COLORS[4] = { 0x00F5FF, 0xFF38B8, 0xFFD628, 0x36FF8C };
+        static const uint32_t BLOCK_COLORS[4]  = { 0xFF38B8, 0x00F5FF, 0x38D8FF, 0xFFB830 };
+        static const int WORD_PAIRS[4][2] = { {0, 1}, {2, 3}, {4, 5}, {6, 7} }; // 极速, 弯道, 漂移, 狂飙
+
+        int placed = 0;
+        const int step = std::max(28, n / 9);
+        for (int i = 22; i < n - 18 && placed < 8; i += step) {
+            const SplinePt& p = track.pts[i];
+            int side = (placed % 2 == 0) ? 1 : -1;
+            float dist = hw + 5.2f;
+            float bx = p.x + p.nx * float(side) * dist;
+            float bz = p.z + p.nz * float(side) * dist;
+            if (cityMinDistToTrack(bx, bz, cityPts) < hw + 3.6f) {
+                side = -side;
+                bx = p.x + p.nx * float(side) * dist;
+                bz = p.z + p.nz * float(side) * dist;
+                if (cityMinDistToTrack(bx, bz, cityPts) < hw + 3.6f) continue;
+            }
+            bool blocked = false;
+            for (const auto& z : exclusions) {
+                float dx = bx - z.x, dz = bz - z.z;
+                if (dx * dx + dz * dz < (z.radius + 4.5f) * (z.radius + 4.5f)) { blocked = true; break; }
+            }
+            if (blocked) continue;
+
+            float by = groundY(bx, bz);
+            // Angle billboard toward oncoming drivers along the track
+            float yaw = atan2f(-p.tx, -p.tz) + float(side) * 0.42f;
+            Mat4 xf = Mat4::mul(Mat4::translate(bx, by, bz), Mat4::rotY(yaw));
+
+            const Color neonA = colEmissive(BORDER_COLORS[placed % 4], 0.96f);
+            const Color neonB = colEmissive(BLOCK_COLORS[placed % 4], 0.94f);
+            const Color textCol = colEmissive(0xFFFFFF, 0.98f);
+
+            // Twin steel legs
+            mb.box(xf, -2.6f, -0.6f, -0.22f, -2.2f, 3.2f, 0.22f, frameCol);
+            mb.box(xf,  2.2f, -0.6f, -0.22f,  2.6f, 3.2f, 0.22f, frameCol);
+            // Main billboard backing box (width 7.6m, height 3.2m, elevated 3.0..6.2m)
+            mb.box(xf, -3.8f, 3.0f, -0.24f, 3.8f, 6.2f, 0.24f, panelBg);
+            // Neon frame border (front +Z face)
+            mb.box(xf, -3.90f, 6.12f, 0.20f, 3.90f, 6.28f, 0.30f, neonA);
+            mb.box(xf, -3.90f, 2.92f, 0.20f, 3.90f, 3.08f, 0.30f, neonA);
+            mb.box(xf, -3.90f, 3.00f, 0.20f, -3.74f, 6.20f, 0.30f, neonB);
+            mb.box(xf,  3.74f, 3.00f, 0.20f,  3.90f, 6.20f, 0.30f, neonB);
+            // Geometric decorative accent bars on left & right of Chinese text
+            mb.box(xf, -3.50f, 3.45f, 0.24f, -2.75f, 5.75f, 0.29f, neonB);
+            mb.box(xf,  2.75f, 4.75f, 0.24f,  3.50f, 5.75f, 0.29f, neonA);
+            mb.box(xf,  2.75f, 3.45f, 0.24f,  3.50f, 4.45f, 0.29f, neonB);
+            // Crisp glowing Chinese two-character word in center
+            int g0 = WORD_PAIRS[placed % 4][0];
+            int g1 = WORD_PAIRS[placed % 4][1];
+            emitBillboardGlyph(mb, xf, -2.35f, 3.45f, 2.05f, 2.30f, 0.29f, g0, textCol);
+            emitBillboardGlyph(mb, xf,  0.30f, 3.45f, 2.05f, 2.30f, 0.29f, g1, neonA);
+            placed++;
+        }
+    }
+
+    // Bake curated Kenney Racing Kit (CC0) 3D props into Track 3 ("霓虹竞技场") static VBO.
+    void buildKenneyArenaProps(MeshBatch& mb) const {
+        if (!assetMgr || track.pts.empty()) return;
+        const int n = track.count();
+        const float hw = track.def->halfWidth;
+
+        std::vector<CityTrackPt> cpts;
+        cpts.reserve(size_t(n));
+        for (int i = 0; i < n; i++) {
+            const SplinePt& p = track.pts[i];
+            cpts.push_back({ p.x, p.z, p.tx, p.tz, p.nx, p.nz, p.curvature });
+        }
+
+        // 1. Kenney overhead start-light arch spanning the start/finish straight
+        {
+            const SplinePt& p = track.pts[0];
+            const float yaw = atan2f(p.tx, p.tz);
+            Mat4 gm = Mat4::mul(Mat4::translate(p.x, 0.f, p.z), Mat4::rotY(yaw));
+            CarAsset::bakeGlbIntoMeshBatch(assetMgr, "models/kenney/overheadLights.glb", gm, mb, 16.5f, 11.5f, 12.f);
+        }
+
+        // 2. Covered Kenney grandstands along the main straight (+n side, facing track)
+        for (int k = -1; k <= 1; k++) {
+            const float sPos = track.wrap(float(k) * 16.f + 4.f);
+            const SplinePt p = track.sample(sPos);
+            const float off = hw + 10.5f;
+            const float bx = p.x + p.nx * off, bz = p.z + p.nz * off;
+            const float yaw = atan2f(p.tx, p.tz) + PI * 0.5f;
+            Mat4 xm = Mat4::mul(Mat4::translate(bx, 0.f, bz), Mat4::rotY(yaw));
+            CarAsset::bakeGlbIntoMeshBatch(assetMgr, "models/kenney/grandStandCovered.glb", xm, mb, 13.f, 10.5f, 10.f);
+        }
+
+        // 3. Kenney Pit Office tower on -n side opposite main grandstand
+        {
+            const SplinePt p = track.sample(track.wrap(12.f));
+            const float off = -(hw + 12.5f);
+            const float bx = p.x + p.nx * off, bz = p.z + p.nz * off;
+            const float yaw = atan2f(p.tx, p.tz) - PI * 0.5f;
+            Mat4 xm = Mat4::mul(Mat4::translate(bx, 0.f, bz), Mat4::rotY(yaw));
+            CarAsset::bakeGlbIntoMeshBatch(assetMgr, "models/kenney/pitsOffice.glb", xm, mb, 12.f, 12.f, 12.f);
+        }
+
+        // 4. Perimeter Kenney props around the circuit: banner towers, paddock tents, modern floodlights,
+        //    stylized racing trees, and alternating red/white safety barriers (all clearance-checked).
+        size_t totalTris = 0;
+        for (int i = 14; i < n - 12; i += 9) {
+            const SplinePt& p = track.pts[i];
+            const float yaw = atan2f(p.tx, p.tz);
+            const int side = ((i / 9) % 2 == 0) ? 1 : -1;
+            const float baseOff = hw + 6.8f;
+            const float px = p.x + p.nx * (float(side) * baseOff);
+            const float pz = p.z + p.nz * (float(side) * baseOff);
+            if (cityMinDistToTrack(px, pz, cpts) < hw + 5.2f) continue;
+
+            const int kind = (i / 9) % 5;
+            const float baseY = groundY(px, pz);
+            Mat4 xm = Mat4::mul(Mat4::translate(px, baseY, pz), Mat4::rotY(yaw + (side > 0 ? PI * 0.5f : -PI * 0.5f)));
+            if (kind == 0) {
+                const char* tower = ((i / 9) % 2 == 0) ? "models/kenney/bannerTowerRed.glb" : "models/kenney/bannerTowerGreen.glb";
+                totalTris += CarAsset::bakeGlbIntoMeshBatch(assetMgr, tower, xm, mb, 11.f, 12.f, 11.f);
+            } else if (kind == 1) {
+                totalTris += CarAsset::bakeGlbIntoMeshBatch(assetMgr, "models/kenney/lightPostModern.glb", xm, mb, 12.f, 12.f, 12.f);
+            } else if (kind == 2) {
+                totalTris += CarAsset::bakeGlbIntoMeshBatch(assetMgr, "models/kenney/tentClosed.glb", xm, mb, 8.5f, 8.5f, 8.5f);
+            } else if (kind == 3) {
+                totalTris += CarAsset::bakeGlbIntoMeshBatch(assetMgr, "models/kenney/treeLarge.glb", xm, mb, 7.5f, 7.5f, 7.5f);
+            } else {
+                const char* bar = ((i / 9) % 2 == 0) ? "models/kenney/barrierRed.glb" : "models/kenney/barrierWhite.glb";
+                totalTris += CarAsset::bakeGlbIntoMeshBatch(assetMgr, bar, xm, mb, 12.f, 10.f, 10.f);
+            }
+        }
+        LOGI("Kenney Arena Track 3 props baked: +%zu tris", totalTris);
     }
 
     void buildTrackside(MeshBatch& mb) {
         int n = track.count();
         float hw = track.def->halfWidth;
 
-        // ---- 1. Urban barriers with restrained cyan / magenta neon edge strips ----
-        Color barrierA = col(0x252A36), barrierB = col(0x2F3544), barrierPost = col(0x1B1F29);
-        Color neonLeft = colEmissive(0x1EC8E8, 0.90f);
-        Color neonRight = colEmissive(0xD83A8C, 0.90f);
+        // ---- 1. Urban barriers with bright cyan / magenta neon edge strips ----
+        Color barrierA = col(0x2F364C), barrierB = col(0x3B445E), barrierPost = col(0x22283A);
+        Color neonLeft = colEmissive(0x00F0FF, 0.96f);
+        Color neonRight = colEmissive(0xFF2EC4, 0.96f);
         for (int i = 0; i < n; i += 2) {
             const SplinePt& a = track.pts[i];
             const SplinePt& b = track.pts[(i + 2) % n];
@@ -1544,11 +2461,11 @@ struct Game {
                 float A[3] = { px, 0.f, pz }, B[3] = { qx, 0.f, qz }, C[3] = { qx, 0.95f, qz }, D[3] = { px, 0.95f, pz };
                 mb.quad3(A, B, C, D, bc);
                 Color stripCol = (side > 0) ? neonLeft : neonRight;
-                float A2[3] = { px, 0.95f, pz }, B2[3] = { qx, 0.95f, qz }, C2[3] = { qx, 1.05f, qz }, D2[3] = { px, 1.05f, pz };
+                float A2[3] = { px, 0.94f, pz }, B2[3] = { qx, 0.94f, qz }, C2[3] = { qx, 1.12f, qz }, D2[3] = { px, 1.12f, pz };
                 mb.quad3(A2, B2, C2, D2, stripCol);
                 if (i % 8 == 0) {
                     Mat4 m = Mat4::translate(px, 0.f, pz);
-                    mb.box(m, -0.09f, 0.f, -0.09f, 0.09f, 1.05f, 0.09f, barrierPost);
+                    mb.box(m, -0.09f, 0.f, -0.09f, 0.09f, 1.12f, 0.09f, barrierPost);
                 }
             }
         }
@@ -1566,15 +2483,27 @@ struct Game {
         auto exclusions = cityStartAreaExclusions(cityPts[0], hw);
         CityLayout city = buildCityLayout(cityPts, exclusions, cityCfg);
 
-        static const uint32_t FACADE_HEX[5] = { 0x222634, 0x282C3C, 0x2E3140, 0x1E2330, 0x323442 };
-        static const uint32_t ROOF_HEX[5]   = { 0x161924, 0x1A1E2B, 0x1E212E, 0x141822, 0x212330 };
+        // Corner chevron warning signs & vibrant trackside neon billboards
+        buildCornerSigns(mb);
+        buildBillboards(mb, cityPts, exclusions);
+
+        // ---- 2b. Track 3 ("霓虹竞技场"): bake genuine Kenney Racing Kit CC0 3D stadium props ----
+        if (trackIdx == 2 && assetMgr) {
+            buildKenneyArenaProps(mb);
+        }
+
+        // ---- 3. Procedural city buildings ----
+        static const uint32_t FACADE_HEX[5] = { 0x2E3552, 0x353D5E, 0x3C4366, 0x28314D, 0x42476C };
+        static const uint32_t ROOF_HEX[5]   = { 0x1E2438, 0x242A42, 0x282E48, 0x1B2134, 0x2C314C };
         const Color winColors[3] = {
-            colEmissive(0xFFD47A, 0.96f), // warm yellow
-            colEmissive(0xF2A64E, 0.94f), // warm amber
-            colEmissive(0xCBE2FF, 0.96f), // cool white-blue
+            colEmissive(0xFFE088, 0.98f), // warm yellow
+            colEmissive(0xFFB454, 0.96f), // warm amber
+            colEmissive(0xB8E6FF, 0.98f), // bright cool cyan-white
         };
 
         for (const auto& b : city.buildings) {
+            // Track 3 ("霓虹竞技场") keeps roadside clear for Kenney stadium props and retains distant skyline towers.
+            if (trackIdx == 2 && b.tier == 0) continue;
             float baseY = groundY(b.cx, b.cz);
             Mat4 xf = Mat4::mul(Mat4::translate(b.cx, baseY, b.cz), Mat4::rotY(b.yaw));
             Color wallCol = col(FACADE_HEX[b.facadeStyle % 5]);
@@ -1682,6 +2611,8 @@ struct Game {
             mb.box(xf, tipX - 0.34f, lamp.height - 0.24f, -0.15f, tipX + 0.34f, lamp.height - 0.08f, 0.15f, headCol);
             mb.box(xf, tipX - 0.28f, lamp.height - 0.30f, -0.11f, tipX + 0.28f, lamp.height - 0.23f, 0.11f, lampGlow);
         }
+
+        if (trackIdx == 2 && assetMgr) return; // Track 3 uses Kenney Racing Kit overheadLights/grandStand/pitsOffice at pts[0]
 
         // ---- 4. Start / Finish neon gantry spanning pts[0] ----
         {
@@ -1810,16 +2741,24 @@ static std::mutex gMutex; // serialise UI state commands with GL simulation, not
 // ---------------------------------------------------------------------------
 // JNI
 // ---------------------------------------------------------------------------
+static jobject gAssetsGlobalRef = nullptr;
+
 extern "C" {
 
 JNIEXPORT void JNICALL Java_com_neonrush_game_MainActivity_nativeInit(JNIEnv* env, jclass, jobject assets) { std::lock_guard<std::mutex> lock(gMutex);
     static bool done = false;
+    if (assets) {
+        if (gAssetsGlobalRef) env->DeleteGlobalRef(gAssetsGlobalRef);
+        gAssetsGlobalRef = env->NewGlobalRef(assets);
+        g.assetMgr = AAssetManager_fromJava(env, gAssetsGlobalRef);
+    }
     if (!done) { g.init(); done = true; }
     else { g.r.init(); g.staticMeshDirty = true; } // recreate GPU resources after EGL context loss
-    g.carAsset.load(AAssetManager_fromJava(env, assets));
+    g.carAsset.load(g.assetMgr);
     if (!g.plateRgba.empty()) g.plateTexDirty = true;
-    LOGI("nativeInit done, detailed=%d su7=%d lynk08=%d",
-         g.carAsset.ready(), g.carAsset.hasModel(CarCustom::BODY_SU7), g.carAsset.hasModel(CarCustom::BODY_LYNK08));
+    LOGI("nativeInit done, detailed=%d su7=%d lynk08=%d ferrari=%d",
+         g.carAsset.ready(), g.carAsset.hasModel(CarCustom::BODY_SU7),
+         g.carAsset.hasModel(CarCustom::BODY_LYNK08), g.carAsset.hasModel(CarCustom::BODY_FERRARI458));
 }
 
 JNIEXPORT void JNICALL Java_com_neonrush_game_MainActivity_nativeResize(JNIEnv*, jclass, jint w, jint h) { std::lock_guard<std::mutex> lock(gMutex);
@@ -1828,6 +2767,10 @@ JNIEXPORT void JNICALL Java_com_neonrush_game_MainActivity_nativeResize(JNIEnv*,
 }
 
 JNIEXPORT void JNICALL Java_com_neonrush_game_MainActivity_nativeFrame(JNIEnv*, jclass, jfloat dt) { std::lock_guard<std::mutex> lock(gMutex);
+    if (dt > 0.0005f && dt < 0.25f) {
+        float instFps = 1.f / dt;
+        g.fpsSmooth = g.fpsSmooth * 0.90f + instFps * 0.10f;
+    }
     if (dt < 0.f) dt = 0.f;
     if (dt > 0.05f) dt = 0.05f;
     g.update(dt);
@@ -1841,8 +2784,8 @@ JNIEXPORT void JNICALL Java_com_neonrush_game_MainActivity_nativePause(JNIEnv*, 
 JNIEXPORT void JNICALL Java_com_neonrush_game_MainActivity_nativeResume(JNIEnv*, jclass) { std::lock_guard<std::mutex> lock(gMutex); g.resume(); }
 JNIEXPORT void JNICALL Java_com_neonrush_game_MainActivity_nativeToMenu(JNIEnv*, jclass) { std::lock_guard<std::mutex> lock(gMutex); g.toMenu(); }
 
-JNIEXPORT void JNICALL Java_com_neonrush_game_MainActivity_nativeSetControls(JNIEnv*, jclass, jfloat steer, jfloat throttle, jboolean brake, jboolean boost) {
-    g.controls.store(RaceInput::pack(steer, throttle, brake, boost));
+JNIEXPORT void JNICALL Java_com_neonrush_game_MainActivity_nativeSetControls(JNIEnv*, jclass, jfloat steer, jfloat throttle, jboolean brake, jboolean boost, jboolean drift) {
+    g.controls.store(RaceInput::pack(steer, throttle, brake, boost, drift));
 }
 JNIEXPORT jfloatArray JNICALL Java_com_neonrush_game_MainActivity_nativeControlTelemetry(JNIEnv* env, jclass) {
     RaceInput input = RaceInput::unpack(g.controls.load());
@@ -1851,6 +2794,23 @@ JNIEXPORT jfloatArray JNICALL Java_com_neonrush_game_MainActivity_nativeControlT
     jfloatArray out = env->NewFloatArray(6);
     if (out) env->SetFloatArrayRegion(out, 0, 6, values);
     return out;
+}
+
+JNIEXPORT jfloat JNICALL Java_com_neonrush_game_MainActivity_nativeDriftIntensity(JNIEnv*, jclass) {
+    std::lock_guard<std::mutex> lock(gMutex);
+    const Car& pl = g.cars[g.playerIdx];
+    return pl.drift.drifting ? pl.drift.intensity : 0.f;
+}
+JNIEXPORT jint JNICALL Java_com_neonrush_game_MainActivity_nativeBoostState(JNIEnv*, jclass) {
+    std::lock_guard<std::mutex> lock(gMutex);
+    const Car& pl = g.cars[g.playerIdx];
+    int bits = 0;
+    if (pl.drift.drifting) bits |= 1;
+    if (pl.drift.miniBoostTimer > 0.f) bits |= 2;
+    if (pl.boosting && pl.bigNitro) bits |= 4;
+    else if (pl.boosting) bits |= 8;
+    if (pl.padBoostTimer > 0.f) bits |= 16;
+    return bits;
 }
 
 JNIEXPORT jint JNICALL Java_com_neonrush_game_MainActivity_nativeState(JNIEnv*, jclass) { std::lock_guard<std::mutex> lock(gMutex); return int(g.state); }
@@ -1908,7 +2868,7 @@ JNIEXPORT void JNICALL Java_com_neonrush_game_MainActivity_nativeGetCars(JNIEnv*
         tmp.push_back((c.z - g.track.minZ) / h);
         tmp.push_back(c.paint.r); tmp.push_back(c.paint.g); tmp.push_back(c.paint.b);
         tmp.push_back(i == g.playerIdx ? 1.f : 0.f);
-        tmp.push_back(0.f); tmp.push_back(0.f);
+        tmp.push_back(c.heading); tmp.push_back(0.f);
     }
     env->SetFloatArrayRegion(out, 0, jint(tmp.size()), tmp.data());
 }
@@ -1959,6 +2919,23 @@ JNIEXPORT void JNICALL Java_com_neonrush_game_MainActivity_nativeExitWorkshop(JN
 JNIEXPORT void JNICALL Java_com_neonrush_game_MainActivity_nativeWorkshopDrag(JNIEnv*, jclass, jfloat dxRad, jfloat dyRad) {
     std::lock_guard<std::mutex> lock(gMutex);
     g.workshopDrag(dxRad, dyRad);
+}
+JNIEXPORT void JNICALL Java_com_neonrush_game_MainActivity_nativeWorkshopZoom(JNIEnv*, jclass, jfloat delta) {
+    std::lock_guard<std::mutex> lock(gMutex);
+    g.workshopZoom(delta);
+}
+JNIEXPORT void JNICALL Java_com_neonrush_game_MainActivity_nativeWorkshopInteract(
+        JNIEnv*, jclass, jboolean doors, jboolean hood, jboolean trunk, jboolean lights) {
+    std::lock_guard<std::mutex> lock(gMutex);
+    g.workshopInteract(doors == JNI_TRUE, hood == JNI_TRUE, trunk == JNI_TRUE, lights == JNI_TRUE);
+}
+JNIEXPORT void JNICALL Java_com_neonrush_game_MainActivity_nativeSetQuality(JNIEnv*, jclass, jint tier) {
+    std::lock_guard<std::mutex> lock(gMutex);
+    g.setQualityTier(tier);
+}
+JNIEXPORT jfloat JNICALL Java_com_neonrush_game_MainActivity_nativeFps(JNIEnv*, jclass) {
+    std::lock_guard<std::mutex> lock(gMutex);
+    return g.fpsSmooth;
 }
 JNIEXPORT void JNICALL Java_com_neonrush_game_MainActivity_nativeWorkshopFocus(JNIEnv*, jclass, jint tabIndex) {
     std::lock_guard<std::mutex> lock(gMutex);

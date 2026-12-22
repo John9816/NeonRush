@@ -1,0 +1,10 @@
+Kenney Racing Kit — CC0 1.0 Universal (Public Domain Dedication)
+
+Asset pack: Racing Kit by Kenney (https://kenney.nl/assets/racing-kit)
+Author: Kenney Vleugels (https://kenney.nl)
+License: Creative Commons Zero (CC0 1.0 Universal)
+         https://creativecommons.org/publicdomain/zero/1.0/
+
+You may copy, modify, distribute and perform the work, even for commercial
+purposes, all without asking permission. Attribution is voluntarily included
+in NeonRush's THIRD_PARTY_NOTICES.txt and documentation.
