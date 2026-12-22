@@ -21,6 +21,10 @@ static inline Color colMix(Color x, Color y, float t) {
 static inline Color colMul(Color c, float k) { return { c.r * k, c.g * k, c.b * k, c.a }; }
 static inline Color colA(Color c, float a) { c.a = a; return c; }
 static inline float clampf(float v, float lo, float hi) { return v < lo ? lo : (v > hi ? hi : v); }
+// Emissive colour for 3D world MeshBatch: alpha stores (1 - emissive), so 1 = lit, 0 = full self-lit.
+static inline Color colEmissive(uint32_t hex, float strength = 1.f) {
+    return col(hex, 1.f - clampf(strength, 0.f, 1.f));
+}
 static inline float lerpf(float a, float b, float t) { return a + (b - a) * t; }
 static inline float smoothstepf(float a, float b, float x) {
     float t = clampf((x - a) / (b - a), 0.f, 1.f);
@@ -146,6 +150,23 @@ struct MeshBatch {
         quad3(p[0], p[2], p[6], p[4], c); // x0 face
         quad3(p[1], p[5], p[7], p[3], c); // x1 face
     }
+    // 5-face grounded box (omits y0 bottom face) with optional distinct roof colour
+    void boxNoBottom(const Mat4& xf, float x0, float y0, float z0, float x1, float y1, float z1,
+                     Color wallCol, Color roofCol) {
+        float p[8][3];
+        const float xs[2] = { x0, x1 }, ys[2] = { y0, y1 }, zs[2] = { z0, z1 };
+        for (int i = 0; i < 8; i++) {
+            float lx = xs[i & 1], ly = ys[(i >> 1) & 1], lz = zs[(i >> 2) & 1];
+            p[i][0] = xf.m[0] * lx + xf.m[4] * ly + xf.m[8] * lz + xf.m[12];
+            p[i][1] = xf.m[1] * lx + xf.m[5] * ly + xf.m[9] * lz + xf.m[13];
+            p[i][2] = xf.m[2] * lx + xf.m[6] * ly + xf.m[10] * lz + xf.m[14];
+        }
+        quad3(p[0], p[1], p[3], p[2], wallCol); // z0 face
+        quad3(p[4], p[6], p[7], p[5], wallCol); // z1 face
+        quad3(p[2], p[3], p[7], p[6], roofCol); // y1 roof
+        quad3(p[0], p[2], p[6], p[4], wallCol); // x0 face
+        quad3(p[1], p[5], p[7], p[3], wallCol); // x1 face
+    }
 };
 
 // ---------------------------------------------------------------------------
@@ -199,28 +220,34 @@ public:
     int W = 0, H = 0;
     bool ready = false;
 
-    // 3D
-    GLuint meshProg = 0, meshVbo = 0;
+    // 3D lit (static VBO uploaded once + dynamic VBO for fallback cars)
+    GLuint meshProg = 0, meshVbo = 0, staticVbo = 0;
+    size_t staticVertCount = 0;
     GLint mPos = -1, mNor = -1, mCol = -1, mMVP = -1, mModel = -1, mCam = -1, mFog = -1, mSun = -1;
+    // 3D additive FX (nitro exhaust cones, brake light flares)
+    GLuint fxProg = 0, fxVbo = 0;
+    GLint fxPos = -1, fxCol = -1, fxMVP = -1;
     // 2D
     GLuint flatProg = 0, flatVbo = 0;
     GLint fPos = -1, fCol = -1, fRes = -1;
     // sky
     GLuint skyProg = 0, skyVbo = 0;
     GLint sPos = -1, sInvVP = -1, sSunDir = -1, sTime = -1, sCam = -1;
+    GLint sFwd = -1, sTanY = -1, sAspect = -1, sZenith = -1, sMid = -1, sHorizon = -1;
 
     MeshBatch mesh;
+    MeshBatch fxMesh;
     Batch ui;
 
     Mat4 viewProj;
     float camPos[3] = { 0, 1, 0 };
     float camRight[3] = { 1, 0, 0 }, camUp[3] = { 0, 1, 0 }, camFwd[3] = { 0, 0, 1 };
     float camTanY = 0.6f, camAspect = 1.7f;
-    float sunDir[3] = { 0.3f, 0.5f, 0.8f };
-    Color sunColor = col(0xFFF2D8);
-    Color fogColor = col(0xB7C4D6);
-    Color skyZenith = col(0x1F4C9E), skyMid = col(0x5C8FD6), skyHorizon = col(0xDBD2C0);
-    float fogStart = 90.f, fogEnd = 320.f;
+    float sunDir[3] = { 0.42f, 0.36f, 0.50f };
+    Color sunColor = col(0xFF9C78);
+    Color fogColor = col(0x1D1B30);
+    Color skyZenith = col(0x0B0E24), skyMid = col(0x1D1E42), skyHorizon = col(0xC25A62);
+    float fogStart = 95.f, fogEnd = 360.f;
     float skyTime = 0.f;
 
     static GLuint compile(GLenum type, const char* src) {
@@ -240,26 +267,30 @@ public:
     }
 
     void init() {
-        // ---- 3D lit pass ----
+        // ---- 3D lit pass (dusk/night ambient + warm horizon key + alpha-encoded emissive) ----
         static const char* MVS =
             "attribute vec3 aPos; attribute vec3 aNor; attribute vec4 aCol;\n"
             "uniform mat4 uMVP; uniform mat4 uModel; uniform vec3 uCam; uniform vec2 uFog;\n"
-            "varying vec3 vCol; varying float vFog; varying float vShade;\n"
+            "varying vec3 vCol; varying float vFog;\n"
             "void main(){\n"
             "  vec4 wp = uModel * vec4(aPos, 1.0);\n"
             "  gl_Position = uMVP * wp;\n"
             "  vec3 N = normalize((uModel * vec4(aNor, 0.0)).xyz);\n"
-            "  float d = max(dot(N, normalize(vec3(0.42, 0.78, 0.46))), 0.0);\n"
+            "  float d = max(dot(N, normalize(vec3(0.42, 0.52, 0.46))), 0.0);\n"
             "  float sky = 0.5 + 0.5 * N.y;\n"
-            "  vShade = 0.55 + 0.45 * d + 0.12 * sky;\n"
-            "  vCol = aCol.rgb;\n"
+            "  vec3 ambient = mix(vec3(0.24, 0.25, 0.36), vec3(0.38, 0.36, 0.54), sky);\n"
+            "  vec3 direct = vec3(0.54, 0.44, 0.48) * d;\n"
+            "  vec3 lit = aCol.rgb * (ambient + direct);\n"
+            "  float emissive = 1.0 - clamp(aCol.a, 0.0, 1.0);\n"
+            "  vCol = mix(lit, aCol.rgb, emissive);\n"
             "  float dist = length(wp.xyz - uCam);\n"
-            "  vFog = clamp((dist - uFog.x) / max(1.0, uFog.y - uFog.x), 0.0, 1.0);\n"
+            "  float rawFog = clamp((dist - uFog.x) / max(1.0, uFog.y - uFog.x), 0.0, 1.0);\n"
+            "  vFog = rawFog * (1.0 - 0.35 * emissive);\n"
             "}\n";
         static const char* MFS =
-            "precision mediump float; varying vec3 vCol; varying float vFog; varying float vShade;\n"
+            "precision mediump float; varying vec3 vCol; varying float vFog;\n"
             "uniform vec3 uFogColor;\n"
-            "void main(){ vec3 c = vCol * vShade; c = mix(c, uFogColor, vFog * vFog); gl_FragColor = vec4(c, 1.0); }\n";
+            "void main(){ vec3 c = mix(vCol, uFogColor, vFog * vFog); gl_FragColor = vec4(c, 1.0); }\n";
         const char* mAttribs[] = { "aPos", "aNor", "aCol" };
         meshProg = link(MVS, MFS, mAttribs, 3);
         mPos = glGetAttribLocation(meshProg, "aPos");
@@ -271,7 +302,26 @@ public:
         mFog = glGetUniformLocation(meshProg, "uFog");
         mSun = glGetUniformLocation(meshProg, "uFogColor");
         glGenBuffers(1, &meshVbo);
-        mesh.reserve(40000);
+        glGenBuffers(1, &staticVbo);
+        staticVertCount = 0;
+        mesh.reserve(16000);
+
+        // ---- 3D additive FX pass (nitro exhaust flames & brake light flares) ----
+        static const char* FXVS =
+            "attribute vec3 aPos; attribute vec4 aCol;\n"
+            "uniform mat4 uMVP;\n"
+            "varying vec4 vCol;\n"
+            "void main(){ gl_Position = uMVP * vec4(aPos, 1.0); vCol = aCol; }\n";
+        static const char* FXFS =
+            "precision mediump float; varying vec4 vCol;\n"
+            "void main(){ gl_FragColor = vCol; }\n";
+        const char* fxAttribs[] = { "aPos", "aCol" };
+        fxProg = link(FXVS, FXFS, fxAttribs, 2);
+        fxPos = glGetAttribLocation(fxProg, "aPos");
+        fxCol = glGetAttribLocation(fxProg, "aCol");
+        fxMVP = glGetUniformLocation(fxProg, "uMVP");
+        glGenBuffers(1, &fxVbo);
+        fxMesh.reserve(4000);
 
         // ---- 2D flat pass ----
         static const char* FVS =
@@ -288,7 +338,7 @@ public:
         glGenBuffers(1, &flatVbo);
         ui.reserve(8000);
 
-        // ---- procedural sky dome (fullscreen triangle; ray built from camera basis) ----
+        // ---- procedural dusk-to-night sky dome (fullscreen triangle; ray built from camera basis) ----
         static const char* SVS =
             "attribute vec2 aPos; varying vec2 vNdc; void main(){ vNdc = aPos; gl_Position = vec4(aPos, 0.0, 1.0); }\n";
         static const char* SFS =
@@ -299,24 +349,31 @@ public:
             "float noise(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.0-2.0*f);\n"
             "  float a = hash(i), b = hash(i+vec2(1.0,0.0)), c = hash(i+vec2(0.0,1.0)), d = hash(i+vec2(1.0,1.0));\n"
             "  return mix(mix(a,b,f.x), mix(c,d,f.x), f.y); }\n"
-            "float fbm(vec2 p){ float v = 0.0, a = 0.5; for (int i = 0; i < 5; i++){ v += a * noise(p); p = p * 2.03 + 7.1; a *= 0.5; } return v; }\n"
+            "float fbm(vec2 p){ float v = 0.0, a = 0.5; for (int i = 0; i < 4; i++){ v += a * noise(p); p = p * 2.03 + 7.1; a *= 0.5; } return v; }\n"
             "void main(){\n"
             "  vec3 dir = normalize(uFwd + uRight * (vNdc.x * uAspect * uTanY) + uUp * (vNdc.y * uTanY));\n"
             "  float h = clamp(dir.y, -0.2, 1.0);\n"
-            "  vec3 sky = mix(uHorizon, uMid, smoothstep(0.0, 0.22, h));\n"
-            "  sky = mix(sky, uZenith, smoothstep(0.18, 0.75, h));\n"
-            "  float sd = max(dot(dir, normalize(uSunDir)), 0.0);\n"
-            "  sky += vec3(1.0, 0.86, 0.62) * pow(sd, 8.0) * 0.35;\n"
-            "  sky += vec3(1.0, 0.95, 0.82) * pow(sd, 200.0) * 0.9;\n"
+            "  vec3 sky = mix(uHorizon, uMid, smoothstep(-0.02, 0.20, h));\n"
+            "  sky = mix(sky, uZenith, smoothstep(0.16, 0.68, h));\n"
+            "  float sd = max(dot(dir, normalize(uSunDir)), 0.0001);\n"
+            "  float horBand = 1.0 - smoothstep(-0.04, 0.45, dir.y);\n"
+            "  sky += vec3(0.95, 0.42, 0.36) * pow(sd, 4.0) * 0.30 * horBand;\n"
+            "  sky += vec3(1.0, 0.68, 0.48) * pow(sd, 24.0) * 0.22 * horBand;\n"
             "  if (dir.y > 0.02) {\n"
-            "    vec2 uv = dir.xz / (dir.y + 0.12) * 0.55 + vec2(uTime * 0.004, 0.0);\n"
+            "    vec2 uv = dir.xz / (dir.y + 0.14) * 0.52 + vec2(uTime * 0.003, 0.0);\n"
             "    float c = fbm(uv * 1.4);\n"
-            "    c = smoothstep(0.52, 0.78, c);\n"
-            "    float fade = smoothstep(0.02, 0.22, dir.y);\n"
-            "    vec3 cloudCol = mix(vec3(0.72,0.74,0.80), vec3(1.0,0.95,0.86), pow(sd, 3.0));\n"
-            "    sky = mix(sky, cloudCol, c * fade * 0.85);\n"
+            "    c = smoothstep(0.54, 0.80, c);\n"
+            "    float fade = smoothstep(0.02, 0.20, dir.y) * (1.0 - smoothstep(0.25, 0.85, dir.y));\n"
+            "    vec3 cloudCol = mix(vec3(0.14, 0.13, 0.26), vec3(0.82, 0.42, 0.46), pow(sd, 2.5) * 0.72);\n"
+            "    sky = mix(sky, cloudCol, c * fade * 0.46);\n"
             "  }\n"
-            "  if (dir.y < 0.0) sky = mix(sky, vec3(0.42, 0.44, 0.46), smoothstep(0.0, -0.06, dir.y));\n"
+            "  if (dir.y > 0.20) {\n"
+            "    vec2 sg = floor((dir.xz / (dir.y + 0.25)) * 120.0);\n"
+            "    float st = step(0.9965, hash(sg));\n"
+            "    float twinkle = 0.65 + 0.35 * sin(uTime * 2.2 + hash(sg + vec2(19.3, 7.1)) * 6.283);\n"
+            "    sky += vec3(0.82, 0.88, 1.0) * st * twinkle * smoothstep(0.20, 0.60, dir.y) * 0.70;\n"
+            "  }\n"
+            "  if (dir.y < 0.0) sky = mix(sky, vec3(0.08, 0.08, 0.14), smoothstep(0.0, 0.08, -dir.y));\n"
             "  gl_FragColor = vec4(sky, 1.0);\n"
             "}\n";
         const char* sAttribs[] = { "aPos" };
@@ -324,8 +381,14 @@ public:
         sPos = glGetAttribLocation(skyProg, "aPos");
         sInvVP = glGetUniformLocation(skyProg, "uRight");
         sCam = glGetUniformLocation(skyProg, "uUp");
+        sFwd = glGetUniformLocation(skyProg, "uFwd");
+        sTanY = glGetUniformLocation(skyProg, "uTanY");
+        sAspect = glGetUniformLocation(skyProg, "uAspect");
         sSunDir = glGetUniformLocation(skyProg, "uSunDir");
         sTime = glGetUniformLocation(skyProg, "uTime");
+        sZenith = glGetUniformLocation(skyProg, "uZenith");
+        sMid = glGetUniformLocation(skyProg, "uMid");
+        sHorizon = glGetUniformLocation(skyProg, "uHorizon");
         glGenBuffers(1, &skyVbo);
         static const float TRI[] = { -1.f, -1.f, 3.f, -1.f, -1.f, 3.f };
         glBindBuffer(GL_ARRAY_BUFFER, skyVbo);
@@ -346,17 +409,75 @@ public:
         camTanY = tanY; camAspect = aspect;
     }
 
-    void begin() { mesh.clear(); ui.clear(); }
+    void begin() { mesh.clear(); fxMesh.clear(); ui.clear(); }
 
-    // Upload the whole mesh batch once per frame (call before drawMeshRange).
-    void uploadMesh() {
-        if (!ready || mesh.empty()) return;
-        glBindBuffer(GL_ARRAY_BUFFER, meshVbo);
-        glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(mesh.v.size() * sizeof(float)), mesh.v.data(), GL_DYNAMIC_DRAW);
+    // Upload the static world mesh once on track build or GL context recreation.
+    void uploadStaticMesh(const std::vector<float>& data) {
+        staticVertCount = data.size() / 10;
+        if (!ready || data.empty()) return;
+        glBindBuffer(GL_ARRAY_BUFFER, staticVbo);
+        glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(data.size() * sizeof(float)), data.data(), GL_STATIC_DRAW);
+        glBindBuffer(GL_ARRAY_BUFFER, 0);
     }
 
-    // Clear colour + depth, then draw the sky dome and the uploaded mesh batch.
+    // Upload dynamic per-frame geometry (fallback cars + 3D additive FX).
+    void uploadMesh() {
+        if (!ready) return;
+        if (!mesh.empty()) {
+            glBindBuffer(GL_ARRAY_BUFFER, meshVbo);
+            glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(mesh.v.size() * sizeof(float)), mesh.v.data(), GL_DYNAMIC_DRAW);
+        }
+        if (!fxMesh.empty()) {
+            glBindBuffer(GL_ARRAY_BUFFER, fxVbo);
+            glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(fxMesh.v.size() * sizeof(float)), fxMesh.v.data(), GL_DYNAMIC_DRAW);
+        }
+        glBindBuffer(GL_ARRAY_BUFFER, 0);
+    }
+
+    // Clear colour + depth, then draw the sky dome, the static world VBO, and any dynamic lit meshes.
     void drawWorld(size_t staticVerts, const Mat4& model) {
+        if (!ready || W <= 0 || H <= 0) return;
+        glViewport(0, 0, W, H);
+        glClearColor(fogColor.r, fogColor.g, fogColor.b, 1.f);
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        drawSky();
+        const size_t drawStatic = staticVerts > 0 ? staticVerts : staticVertCount;
+        if (drawStatic == 0 && mesh.empty()) return;
+        glEnable(GL_DEPTH_TEST);
+        glDepthMask(GL_TRUE);
+        glDisable(GL_BLEND);
+        glUseProgram(meshProg);
+        glUniformMatrix4fv(mMVP, 1, GL_FALSE, viewProj.m);
+        glUniformMatrix4fv(mModel, 1, GL_FALSE, model.m);
+        glUniform3f(mCam, camPos[0], camPos[1], camPos[2]);
+        glUniform2f(mFog, fogStart, fogEnd);
+        glUniform3f(mSun, fogColor.r, fogColor.g, fogColor.b);
+        const int stride = 10 * sizeof(float);
+        glEnableVertexAttribArray(0);
+        glEnableVertexAttribArray(1);
+        glEnableVertexAttribArray(2);
+        if (drawStatic > 0 && staticVertCount > 0) {
+            glBindBuffer(GL_ARRAY_BUFFER, staticVbo);
+            glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, stride, (const void*)0);
+            glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, stride, (const void*)(3 * sizeof(float)));
+            glVertexAttribPointer(2, 4, GL_FLOAT, GL_FALSE, stride, (const void*)(6 * sizeof(float)));
+            glDrawArrays(GL_TRIANGLES, 0, GLsizei(staticVertCount));
+        }
+        if (!mesh.empty()) {
+            glBindBuffer(GL_ARRAY_BUFFER, meshVbo);
+            glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, stride, (const void*)0);
+            glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, stride, (const void*)(3 * sizeof(float)));
+            glVertexAttribPointer(2, 4, GL_FLOAT, GL_FALSE, stride, (const void*)(6 * sizeof(float)));
+            glDrawArrays(GL_TRIANGLES, 0, GLsizei(mesh.v.size() / 10));
+        }
+        glDisableVertexAttribArray(0);
+        glDisableVertexAttribArray(1);
+        glDisableVertexAttribArray(2);
+        glBindBuffer(GL_ARRAY_BUFFER, 0);
+    }
+
+    // Clear colour + depth, draw sky dome + dynamic lit mesh only (used by 3D workshop showcase).
+    void drawDynamicWorld(const Mat4& model) {
         if (!ready || W <= 0 || H <= 0) return;
         glViewport(0, 0, W, H);
         glClearColor(fogColor.r, fogColor.g, fogColor.b, 1.f);
@@ -372,11 +493,11 @@ public:
         glUniform3f(mCam, camPos[0], camPos[1], camPos[2]);
         glUniform2f(mFog, fogStart, fogEnd);
         glUniform3f(mSun, fogColor.r, fogColor.g, fogColor.b);
-        glBindBuffer(GL_ARRAY_BUFFER, meshVbo);
         const int stride = 10 * sizeof(float);
         glEnableVertexAttribArray(0);
         glEnableVertexAttribArray(1);
         glEnableVertexAttribArray(2);
+        glBindBuffer(GL_ARRAY_BUFFER, meshVbo);
         glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, stride, (const void*)0);
         glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, stride, (const void*)(3 * sizeof(float)));
         glVertexAttribPointer(2, 4, GL_FLOAT, GL_FALSE, stride, (const void*)(6 * sizeof(float)));
@@ -384,7 +505,30 @@ public:
         glDisableVertexAttribArray(0);
         glDisableVertexAttribArray(1);
         glDisableVertexAttribArray(2);
-        (void)staticVerts;
+        glBindBuffer(GL_ARRAY_BUFFER, 0);
+    }
+
+    // Additive depth-tested 3D speed/light effects (nitro flames, brake light glow).
+    void drawFx() {
+        if (!ready || fxMesh.empty() || fxPos < 0 || fxCol < 0 || W <= 0 || H <= 0) return;
+        glEnable(GL_DEPTH_TEST);
+        glDepthMask(GL_FALSE);
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE);
+        glUseProgram(fxProg);
+        glUniformMatrix4fv(fxMVP, 1, GL_FALSE, viewProj.m);
+        glBindBuffer(GL_ARRAY_BUFFER, fxVbo);
+        const int stride = 10 * sizeof(float);
+        glEnableVertexAttribArray(fxPos);
+        glEnableVertexAttribArray(fxCol);
+        glVertexAttribPointer(fxPos, 3, GL_FLOAT, GL_FALSE, stride, (const void*)0);
+        glVertexAttribPointer(fxCol, 4, GL_FLOAT, GL_FALSE, stride, (const void*)(6 * sizeof(float)));
+        glDrawArrays(GL_TRIANGLES, 0, GLsizei(fxMesh.v.size() / 10));
+        glDisableVertexAttribArray(fxPos);
+        glDisableVertexAttribArray(fxCol);
+        glBindBuffer(GL_ARRAY_BUFFER, 0);
+        glDepthMask(GL_TRUE);
+        glDisable(GL_BLEND);
     }
 
     void drawSky() {
@@ -394,14 +538,14 @@ public:
         glUseProgram(skyProg);
         glUniform3f(sInvVP, camRight[0], camRight[1], camRight[2]);
         glUniform3f(sCam, camUp[0], camUp[1], camUp[2]);
-        glUniform3f(glGetUniformLocation(skyProg, "uFwd"), camFwd[0], camFwd[1], camFwd[2]);
-        glUniform1f(glGetUniformLocation(skyProg, "uTanY"), camTanY);
-        glUniform1f(glGetUniformLocation(skyProg, "uAspect"), camAspect);
+        glUniform3f(sFwd, camFwd[0], camFwd[1], camFwd[2]);
+        glUniform1f(sTanY, camTanY);
+        glUniform1f(sAspect, camAspect);
         glUniform3f(sSunDir, sunDir[0], sunDir[1], sunDir[2]);
         glUniform1f(sTime, skyTime);
-        glUniform3f(glGetUniformLocation(skyProg, "uZenith"), skyZenith.r, skyZenith.g, skyZenith.b);
-        glUniform3f(glGetUniformLocation(skyProg, "uMid"), skyMid.r, skyMid.g, skyMid.b);
-        glUniform3f(glGetUniformLocation(skyProg, "uHorizon"), skyHorizon.r, skyHorizon.g, skyHorizon.b);
+        glUniform3f(sZenith, skyZenith.r, skyZenith.g, skyZenith.b);
+        glUniform3f(sMid, skyMid.r, skyMid.g, skyMid.b);
+        glUniform3f(sHorizon, skyHorizon.r, skyHorizon.g, skyHorizon.b);
         glBindBuffer(GL_ARRAY_BUFFER, skyVbo);
         glEnableVertexAttribArray(sPos);
         glVertexAttribPointer(sPos, 2, GL_FLOAT, GL_FALSE, 0, (const void*)0);

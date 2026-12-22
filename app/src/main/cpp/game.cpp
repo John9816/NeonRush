@@ -19,9 +19,11 @@
 
 #include "glrender.h"
 #include "carmodel.h"
+#include "carcustom.h"
 #include "carasset.h"
 #include "raceinput.h"
 #include "font.h"
+#include "citylayout.h"
 
 #define LOG_TAG "ApexCircuit"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
@@ -29,7 +31,7 @@
 // ---------------------------------------------------------------------------
 // Enums / tuning
 // ---------------------------------------------------------------------------
-enum State { ST_MENU = 0, ST_PLAYING = 1, ST_PAUSED = 2, ST_RESULT = 3 };
+enum State { ST_MENU = 0, ST_PLAYING = 1, ST_PAUSED = 2, ST_RESULT = 3, ST_WORKSHOP = 4 };
 enum Mode { MODE_TIME = 0, MODE_GP = 1, MODE_ELIM = 2 };
 enum Events { EV_CRASH = 1, EV_BOOST = 2, EV_LAP = 4, EV_FINISH = 8, EV_TICK = 16, EV_OFFTRACK = 32 };
 
@@ -236,18 +238,18 @@ struct CarSpec {
 };
 
 static const CarSpec CAR_SPECS[6] = {
-    // 0 — entry EV hatchback
-    { "雷霆·新锐",      "纯电 · 都市新锐", DRV_EV,     129, 7.6f, 62.f, 1.02f, 1.28f, 15.f, 1.7f, 0.050f, 0, 0x2F9E8F, 0xE8ECEF },
-    // 1 — premium EV sports saloon
-    { "雷霆·疾电",   "纯电 · 高性能轿跑", DRV_EV,     359, 10.4f, 72.f, 1.06f, 1.42f, 17.f, 1.9f, 0.058f, 1, 0x1F6FEB, 0xE8ECEF },
-    // 2 — entry hybrid hatch
-    { "凌风·先锋",    "混动 · 全能先锋",     DRV_HYBRID, 189, 8.3f, 64.f, 1.03f, 1.22f, 15.5f, 1.8f, 0.042f, 0, 0xE8A317, 0x1B1E24 },
-    // 3 — performance hybrid coupe
-    { "凌风·破晓", "混动 · 性能旗舰",  DRV_HYBRID, 429, 10.8f, 74.f, 1.08f, 1.30f, 17.5f, 2.0f, 0.046f, 1, 0x2EA043, 0xE8ECEF },
-    // 4 — entry petrol sports coupe
-    { "烈焰·追影",    "燃油 · 运动轿跑", DRV_PETROL, 249, 8.8f, 68.f, 1.05f, 1.16f, 16.f, 1.9f, 0.032f, 0, 0xE10600, 0xE8ECEF },
-    // 5 — flagship petrol supercar
-    { "烈焰·极夜", "燃油 · 超级跑车",     DRV_PETROL, 1299, 11.6f, 82.f, 1.10f, 1.14f, 18.f, 2.2f, 0.026f, 1, 0x8E44AD, 0xFFD23D },
+    // 0 — entry EV hatchback (SU7 海湾蓝 Aqua Blue)
+    { "雷霆·新锐",      "纯电 · 都市新锐", DRV_EV,     129, 7.6f, 62.f, 1.02f, 1.28f, 15.f, 1.7f, 0.050f, 0, 0x1CA6D4, 0xE8ECEF },
+    // 1 — premium EV sports saloon (SU7 寒武岩灰 Basalt Gray)
+    { "雷霆·疾电",   "纯电 · 高性能轿跑", DRV_EV,     359, 10.4f, 72.f, 1.06f, 1.42f, 17.f, 1.9f, 0.058f, 1, 0x596573, 0xE8ECEF },
+    // 2 — entry hybrid hatch (SU7 橄榄绿 Olive Green)
+    { "凌风·先锋",    "混动 · 全能先锋",     DRV_HYBRID, 189, 8.3f, 64.f, 1.03f, 1.22f, 15.5f, 1.8f, 0.042f, 0, 0x5B7B58, 0x1B1E24 },
+    // 3 — performance hybrid coupe (SU7 雅灰 Elegant Gray)
+    { "凌风·破晓", "混动 · 性能旗舰",  DRV_HYBRID, 429, 10.8f, 74.f, 1.08f, 1.30f, 17.5f, 2.0f, 0.046f, 1, 0x9CA4AD, 0xE8ECEF },
+    // 4 — entry petrol sports coupe (SU7 熔岩橙 Lava Orange)
+    { "烈焰·追影",    "燃油 · 运动轿跑", DRV_PETROL, 249, 8.8f, 68.f, 1.05f, 1.16f, 16.f, 1.9f, 0.032f, 0, 0xE8531E, 0xE8ECEF },
+    // 5 — flagship petrol supercar (SU7 霞光紫 Radiant Purple)
+    { "烈焰·极夜", "燃油 · 超级跑车",     DRV_PETROL, 1299, 11.6f, 82.f, 1.10f, 1.14f, 18.f, 2.2f, 0.026f, 1, 0x8A5CA8, 0xFFD23D },
 };
 static const int NUM_SPECS = 6;
 
@@ -347,8 +349,21 @@ struct Game {
     std::atomic<int> events{0};
 
     int storedBestLapMs = 0;
-    std::vector<float> staticMesh; // uploaded once
+    std::vector<float> staticMesh; // uploaded once on GL thread
     size_t staticVertCount = 0;
+    bool staticMeshDirty = false;
+
+    // workshop customization & showcase camera
+    CarCustom::Config playerCustom{};
+    std::vector<uint8_t> plateRgba;
+    int plateW = 0, plateH = 0;
+    bool plateTexDirty = false;
+    float wsYaw = 0.62f;         // showcase orbit azimuth (0 = front, PI = rear)
+    float wsPitch = 0.22f;       // showcase elevation angle
+    float wsTargetYaw = 0.62f;
+    bool wsUseTargetYaw = false;
+    float wsAutoDelay = 0.f;
+    bool wsShowExhaust = false;
 
     void init() {
         r.init();
@@ -364,9 +379,9 @@ struct Game {
     void buildTrack(int idx) {
         trackIdx = idx;
         track.build(gTrackDefs[idx]);
-        // environment palette by track
-        if (idx == 0) { envTime = 0.28f; r.fogColor = col(0xC9D6E6); r.fogStart = 110.f; r.fogEnd = 380.f; }
-        else { envTime = 0.18f; r.fogColor = col(0xB9C9DC); r.fogStart = 90.f; r.fogEnd = 330.f; }
+        // dusk-to-night environment palette by track
+        if (idx == 0) { envTime = 0.25f; r.fogColor = col(0x1D1B30); r.fogStart = 95.f; r.fogEnd = 360.f; }
+        else { envTime = 0.62f; r.fogColor = col(0x16182C); r.fogStart = 85.f; r.fogEnd = 330.f; }
         buildStaticWorld();
     }
 
@@ -387,6 +402,52 @@ struct Game {
     void pause() { controls.store(0); if (state == ST_PLAYING) state = ST_PAUSED; }
     void resume() { controls.store(0); if (state == ST_PAUSED) state = ST_PLAYING; }
     void toMenu() { controls.store(0); state = ST_MENU; setupGrid(); }
+    void enterWorkshop() {
+        controls.store(0);
+        state = ST_WORKSHOP;
+        wsYaw = 0.62f;
+        wsPitch = 0.22f;
+        wsTargetYaw = 0.62f;
+        wsUseTargetYaw = false;
+        wsAutoDelay = 0.f;
+        wsShowExhaust = false;
+    }
+    void exitWorkshop() {
+        wsShowExhaust = false;
+        if (state == ST_WORKSHOP) {
+            state = ST_MENU;
+            setupGrid();
+        }
+    }
+    void workshopDrag(float dxRad, float dyRad) {
+        if (!std::isfinite(dxRad) || !std::isfinite(dyRad)) return;
+        wsYaw += dxRad;
+        wsPitch = clampf(wsPitch + dyRad, 0.06f, 0.56f);
+        wsUseTargetYaw = false;
+        wsAutoDelay = 4.0f;
+    }
+    void workshopFocus(int tabIndex) {
+        // Nudge showcase camera toward the most informative angle for each tab (user drag overrides).
+        float target = 0.62f; // front 3/4 for body / paint / wrap
+        if (tabIndex == 3) target = 2.48f;      // spoiler -> rear 3/4
+        else if (tabIndex == 4) target = 1.38f; // wheels -> side 3/4
+        else if (tabIndex == 5) target = 2.30f; // lights & exhaust -> low rear 3/4
+        else if (tabIndex == 6) target = 3.05f; // plate -> rear close view
+        wsTargetYaw = target;
+        wsUseTargetYaw = true;
+        wsAutoDelay = 2.8f;
+    }
+    void setPlayerCustom(const CarCustom::Config& cfg) {
+        playerCustom = CarCustom::sanitize(cfg);
+        cars[playerIdx].paint = col(playerCustom.paintRgb);
+    }
+    void setPlateTexture(const uint8_t* rgba, int w, int h) {
+        if (!rgba || w <= 0 || h <= 0 || w > 1024 || h > 512) return;
+        plateRgba.assign(rgba, rgba + size_t(w) * size_t(h) * 4);
+        plateW = w;
+        plateH = h;
+        plateTexDirty = true;
+    }
     int consumeEvents() { return events.exchange(0); }
 
     // --------------------------------------------------------------- grid
@@ -397,15 +458,19 @@ struct Game {
     void setupGrid() {
         for (auto& c : cars) { c = Car(); c.ai = true; }
         int n = NUM_CARS;
-        // Rivals are drawn from the catalogue; the player uses the selected spec.
-        // 0..3 are the other specs so the grid always mixes drivetrains.
-        static const int RIVAL_SPECS[5] = { 5, 1, 3, 0, 2 };
+        // Rivals take the remaining 5 specs so all 6 cars always wear distinct SU7 paints.
+        static const int RIVAL_ORDER[NUM_SPECS] = { 5, 1, 3, 0, 2, 4 };
+        int rivalSpecs[NUM_SPECS - 1]{};
+        int rCount = 0;
+        for (int idx : RIVAL_ORDER) {
+            if (idx != playerSpec && rCount < NUM_SPECS - 1) rivalSpecs[rCount++] = idx;
+        }
         for (int i = 0; i < n; i++) {
             Car& c = cars[i];
-            int specIdx = (i == 0) ? playerSpec : RIVAL_SPECS[(i - 1) % 5];
+            int specIdx = (i == 0) ? playerSpec : rivalSpecs[(i - 1) % (NUM_SPECS - 1)];
             c.spec = specIdx;
             const CarSpec& sp = CAR_SPECS[specIdx];
-            c.paint = col(sp.paint);
+            c.paint = (i == 0) ? col(playerCustom.paintRgb) : col(sp.paint);
             c.accent = col(sp.accent);
             c.style = sp.style;
             c.ai = (i != 0);
@@ -460,10 +525,27 @@ struct Game {
         for (auto& c : cars) c.crashFlash = std::max(0.f, c.crashFlash - dt * 2.5f);
         camShake = std::max(0.f, camShake - dt * 3.f);
 
+        if (state == ST_WORKSHOP) { updateWorkshop(dt); return; }
         if (state == ST_PAUSED || state == ST_RESULT) { updateCamera(dt, true); return; }
         if (state == ST_MENU) { updateMenu(dt); updateCamera(dt, false); return; }
         updateRace(dt);
         updateCamera(dt, false);
+    }
+
+    void updateWorkshop(float dt) {
+        if (wsUseTargetYaw) {
+            float diff = wsTargetYaw - wsYaw;
+            while (diff > PI) diff -= 2.f * PI;
+            while (diff < -PI) diff += 2.f * PI;
+            wsYaw += diff * (1.f - expf(-dt * 5.5f));
+            if (fabsf(diff) < 0.015f) wsUseTargetYaw = false;
+        } else if (wsAutoDelay > 0.f) {
+            wsAutoDelay = std::max(0.f, wsAutoDelay - dt);
+        } else {
+            wsYaw += dt * 0.28f;
+        }
+        if (wsYaw > 2.f * PI) wsYaw -= 2.f * PI;
+        if (wsYaw < -2.f * PI) wsYaw += 2.f * PI;
     }
 
     void updateMenu(float dt) {
@@ -476,6 +558,7 @@ struct Game {
             if (i != playerIdx && i > 2) { cars[i].out = true; continue; }
             driveAI(cars[i], dt, true);
             integrate(cars[i], dt, true);
+            cars[i].wheelSpin += (cars[i].speed / 0.33f) * dt;
         }
         camOrbit += dt * 0.12f;
     }
@@ -517,6 +600,7 @@ struct Game {
             if (c.out) continue;
             if (c.ai) driveAI(c, dt, false);
             integrate(c, dt, false);
+            c.wheelSpin += (c.speed / 0.33f) * dt;
             if (c.boosting) {
                 c.boostCharge = std::max(0.f, c.boostCharge - dt * 0.32f);
                 c.boostTime += dt;
@@ -820,6 +904,14 @@ struct Game {
     // ---------------------------------------------------------------- render
     void render() {
         if (r.W <= 0 || r.H <= 0) return;
+        if (plateTexDirty && carAsset.ready() && !plateRgba.empty()) {
+            carAsset.updatePlateTexture(plateRgba.data(), plateW, plateH);
+            plateTexDirty = false;
+        }
+        if (state == ST_WORKSHOP) {
+            renderWorkshop();
+            return;
+        }
         float aspect = float(r.W) / float(r.H);
         float shake = camShake;
         float sx = shake > 0.001f ? sinf(time * 61.f) * shake * 0.05f : 0.f;
@@ -831,23 +923,15 @@ struct Game {
         float tgtZ = camZ + fwdZ * 10.f;
         float tgtY = cy + sinf(pitch) * 10.f;
 
-        // environment sky / light palette from envTime
-        Color skyTop, skyHor, skyMidC, fogC;
-        if (envTime < 0.5f) {
-            float t = envTime / 0.5f;
-            skyTop = colMix(col(0x2A5FB8), col(0x1F4C9E), t);
-            skyMidC = colMix(col(0x7FA8DC), col(0x5C8FD6), t);
-            skyHor = colMix(col(0xF4D9B0), col(0xDBD2C0), t);
-            fogC = colMix(col(0xDCCFB8), col(0xC9D6E6), t);
-            r.sunDir[0] = 0.42f; r.sunDir[1] = 0.62f - 0.2f * t; r.sunDir[2] = 0.46f;
-        } else {
-            float t = (envTime - 0.5f) / 0.5f;
-            skyTop = colMix(col(0x1F4C9E), col(0x1B2C57), t);
-            skyMidC = colMix(col(0x5C8FD6), col(0x4A5E96), t);
-            skyHor = colMix(col(0xDBD2C0), col(0xE7A766), t);
-            fogC = colMix(col(0xC9D6E6), col(0xD8B48C), t);
-            r.sunDir[0] = 0.42f - 0.2f * t; r.sunDir[1] = 0.42f - 0.3f * t; r.sunDir[2] = 0.46f;
-        }
+        // dusk-to-night sky / light palette (smooth loop over envTime without day reset)
+        float dusk = 0.5f - 0.5f * cosf(envTime * 2.f * PI);
+        Color skyTop = colMix(col(0x0D112B), col(0x07091B), dusk);
+        Color skyMidC = colMix(col(0x25224E), col(0x181B3E), dusk);
+        Color skyHor = colMix(col(0xD4625E), col(0x9C4462), dusk);
+        Color fogC = colMix(col(0x1E1B32), col(0x14172B), dusk);
+        r.sunDir[0] = lerpf(0.44f, 0.32f, dusk);
+        r.sunDir[1] = lerpf(0.34f, 0.30f, dusk);
+        r.sunDir[2] = lerpf(0.52f, 0.54f, dusk);
         r.fogColor = fogC;
         r.skyTime = time;
         r.skyZenith = skyTop; r.skyMid = skyMidC; r.skyHorizon = skyHor;
@@ -870,11 +954,16 @@ struct Game {
         r.setCamera(vp, camArr, rightArr, upArr, fwdArr, tanY, aspect);
 
         r.begin();
-        // ---- static world geometry ----
-        r.mesh.v.insert(r.mesh.v.end(), staticMesh.begin(), staticMesh.end());
-        // ---- cars ----
-        struct CarDraw { Mat4 root; Color paint; float distance; };
-        std::vector<CarDraw> detailedCars;
+        // ---- cars & dynamic speed/light effects (zero per-frame heap allocations) ----
+        struct CarDraw {
+            Mat4 root;
+            CarCustom::Config cfg;
+            float wheelSpin;
+            bool isPlayer;
+            float distance;
+        };
+        CarDraw detailedCars[NUM_CARS];
+        int detailedCount = 0;
         for (int i = 0; i < NUM_CARS; i++) {
             Car& c = cars[i];
             if (c.out) continue;
@@ -883,17 +972,59 @@ struct Game {
             Mat4 root = Mat4::mul(Mat4::translate(c.x, y, c.z), Mat4::mul(Mat4::rotY(c.heading), Mat4::rotZ(-c.steer * 0.035f * clampf(c.speed / 20.f, 0.f, 1.f))));
             float dx = c.x - camX, dz = c.z - camZ;
             float distance = dx * dx + dz * dz;
-            if (carAsset.ready() && (i == playerIdx || distance < 65.f * 65.f))
-                detailedCars.push_back({root, c.paint, distance});
-            else
+            const bool isPl = (i == playerIdx);
+            bool useDetailed = carAsset.ready() && (isPl || distance < 65.f * 65.f);
+
+            CarCustom::Config drawCfg{};
+            if (isPl) {
+                drawCfg = playerCustom;
+            } else {
+                // Mix Xiaomi SU7 and Lynk & Co 08 across AI opponents when both models are loaded.
+                drawCfg.bodyModel = (i % 2 == 1 && carAsset.hasModel(CarCustom::BODY_LYNK08))
+                    ? CarCustom::BODY_LYNK08
+                    : CarCustom::BODY_SU7;
+                drawCfg.paintRgb = CAR_SPECS[c.spec].paint;
+            }
+
+            if (useDetailed) {
+                detailedCars[detailedCount++] = { root, drawCfg, c.wheelSpin, isPl, distance };
+            } else {
                 buildCarMesh(r.mesh, root, c.paint, c.accent, c.style, true);
+            }
+
+            const CarAsset::ModelKind kind = useDetailed ? carAsset.resolvedKind(drawCfg.bodyModel) : CarAsset::ModelKind::None;
+            if (isPl && playerCustom.underglowColor > 0) {
+                buildUnderglow(r.fxMesh, root, CarCustom::underglowRgb(playerCustom.underglowColor), time);
+            }
+            if (c.boosting) {
+                const int exIdx = isPl ? playerCustom.exhaustColor : CarCustom::EXHAUST_BLUE;
+                buildNitroFlame(r.fxMesh, root, c.speed, time, i, kind, CarCustom::exhaustPalette(exIdx));
+            }
+            if (c.brake > 0.1f) {
+                buildBrakeGlow(r.fxMesh, root, c.brake, kind);
+            }
+        }
+        if (staticMeshDirty) {
+            r.uploadStaticMesh(staticMesh);
+            staticMeshDirty = false;
         }
         r.uploadMesh();
         r.drawWorld(staticVertCount, Mat4::identity());
-        for (const auto& car : detailedCars) carAsset.draw(r, car.root, car.paint, false);
-        std::sort(detailedCars.begin(), detailedCars.end(), [](const CarDraw& a, const CarDraw& b) { return a.distance > b.distance; });
-        for (const auto& car : detailedCars) carAsset.draw(r, car.root, car.paint, true);
+        for (int i = 0; i < detailedCount; i++) {
+            carAsset.draw(r, detailedCars[i].root, detailedCars[i].cfg, detailedCars[i].wheelSpin,
+                          detailedCars[i].isPlayer, false);
+        }
+        std::sort(detailedCars, detailedCars + detailedCount, [](const CarDraw& a, const CarDraw& b) { return a.distance > b.distance; });
+        for (int i = 0; i < detailedCount; i++) {
+            carAsset.draw(r, detailedCars[i].root, detailedCars[i].cfg, detailedCars[i].wheelSpin,
+                          detailedCars[i].isPlayer, true);
+        }
+        r.drawFx();
 
+        // ---- subtle outer-edge speed streaks at high speed / nitro ----
+        if (state == ST_PLAYING) {
+            drawSpeedLines(cars[playerIdx]);
+        }
         // ---- HUD overlay drawn by the native side (countdown popups etc.) ----
         if (state == ST_PAUSED || state == ST_RESULT) {
             r.ui.rect(0, 0, float(r.W), float(r.H), { 0.02f, 0.02f, 0.03f, 0.55f });
@@ -902,10 +1033,334 @@ struct Game {
         r.drawUi();
     }
 
-    // ground height at a world position: track is flat at y=0, terrain gently undulates away from the road
+    // ---------------------------------------------------------------- workshop 3D showcase
+    void renderWorkshop() {
+        const float aspect = float(r.W) / float(r.H);
+        const float fov = 44.f;
+        const float dist = 5.55f;
+        // Shift target slightly downward so the car sits in the upper-middle viewport above the bottom dock.
+        const float tgtX = 0.f, tgtY = 0.44f, tgtZ = 0.f;
+        const float cp = cosf(wsPitch), sp = sinf(wsPitch);
+        const float ex = sinf(wsYaw) * cp * dist;
+        const float ey = tgtY + sp * dist + 0.18f;
+        const float ez = cosf(wsYaw) * cp * dist;
+
+        r.sunDir[0] = 0.45f; r.sunDir[1] = 0.72f; r.sunDir[2] = 0.52f;
+        r.skyZenith = col(0x070B1C);
+        r.skyMid = col(0x161D3A);
+        r.skyHorizon = col(0x2B3B62);
+        r.fogColor = col(0x0D1224);
+        r.fogStart = 28.f;
+        r.fogEnd = 85.f;
+        r.skyTime = time;
+
+        Mat4 proj = Mat4::perspective(fov, aspect, 0.2f, 120.f);
+        Mat4 view = Mat4::lookAt(ex, ey, ez, tgtX, tgtY, tgtZ, 0.f, 1.f, 0.f);
+        Mat4 vp = Mat4::mul(proj, view);
+
+        float fx = tgtX - ex, fy = tgtY - ey, fz = tgtZ - ez;
+        float fl = sqrtf(fx * fx + fy * fy + fz * fz); if (fl < 1e-6f) fl = 1.f;
+        fx /= fl; fy /= fl; fz /= fl;
+        float rx = -fz, ry = 0.f, rz = fx;
+        float rl = sqrtf(rx * rx + rz * rz); if (rl < 1e-6f) rl = 1.f;
+        rx /= rl; rz /= rl;
+        float ux = ry * fz - rz * fy, uy = rz * fx - rx * fz, uz = rx * fy - ry * fx;
+        float camArr[3] = { ex, ey, ez };
+        float rightArr[3] = { rx, ry, rz }, upArr[3] = { ux, uy, uz }, fwdArr[3] = { fx, fy, fz };
+        r.setCamera(vp, camArr, rightArr, upArr, fwdArr, tanf(fov * 0.5f * PI / 180.f), aspect);
+
+        r.begin();
+        // ---- dark neon showroom floor + turntable plinth ----
+        const Color floorCol = col(0x111624);
+        const Color deckTop = col(0x1C2334);
+        const Color deckEdge = col(0x131826);
+        const Color ringCyan = colEmissive(0x20D8FF, 0.96f);
+        const Color ringMag = colEmissive(0xEC3EA4, 0.92f);
+        const Color gridLine = colEmissive(0x1A3452, 0.55f);
+        {
+            const float fS = 24.f;
+            float A[3] = { -fS, -0.10f, -fS }, B[3] = { fS, -0.10f, -fS }, C[3] = { fS, -0.10f, fS }, D[3] = { -fS, -0.10f, fS };
+            r.mesh.quad3(A, D, C, B, floorCol);
+            // Subtle floor grid strips
+            for (int g = -5; g <= 5; g++) {
+                float p = float(g) * 2.8f;
+                r.mesh.box(Mat4::identity(), p - 0.025f, -0.095f, -15.f, p + 0.025f, -0.090f, 15.f, gridLine);
+                r.mesh.box(Mat4::identity(), -15.f, -0.095f, p - 0.025f, 15.f, -0.090f, p + 0.025f, gridLine);
+            }
+            // Circular turntable platform (top at Y = -0.002 so tires touch Y = 0 cleanly)
+            const int segs = 36;
+            const float rad = 3.15f;
+            const float rimOut = 3.24f;
+            const float topY = -0.002f, botY = -0.10f;
+            for (int s = 0; s < segs; s++) {
+                float a0 = 2.f * PI * float(s) / float(segs);
+                float a1 = 2.f * PI * float(s + 1) / float(segs);
+                float x0 = cosf(a0), z0 = sinf(a0);
+                float x1 = cosf(a1), z1 = sinf(a1);
+                r.mesh.tri(0.f, topY, 0.f, x1 * rad, topY, z1 * rad, x0 * rad, topY, z0 * rad, 0.f, 1.f, 0.f, deckTop);
+                // Glowing bevel ring around turntable edge
+                float R0[3] = { x0 * rad, topY, z0 * rad };
+                float R1[3] = { x1 * rad, topY, z1 * rad };
+                float R2[3] = { x1 * rimOut, topY - 0.015f, z1 * rimOut };
+                float R3[3] = { x0 * rimOut, topY - 0.015f, z0 * rimOut };
+                r.mesh.quad3(R0, R1, R2, R3, (s % 2 == 0) ? ringCyan : colMix(ringCyan, ringMag, 0.35f));
+                // Side apron
+                float S0[3] = { x0 * rimOut, botY, z0 * rimOut };
+                float S1[3] = { x1 * rimOut, botY, z1 * rimOut };
+                r.mesh.quad3(R3, R2, S1, S0, deckEdge);
+            }
+            // Backdrop cyber garage light columns
+            const float pDist = 9.5f;
+            for (int k = 0; k < 6; k++) {
+                float ang = float(k) * (2.f * PI / 6.f) + 0.52f;
+                float px = cosf(ang) * pDist, pz = sinf(ang) * pDist;
+                Mat4 pm = Mat4::mul(Mat4::translate(px, -0.1f, pz), Mat4::rotY(-ang));
+                r.mesh.box(pm, -0.28f, 0.f, -0.28f, 0.28f, 5.5f, 0.28f, col(0x141926));
+                r.mesh.box(pm, -0.32f, 0.4f, -0.06f, -0.26f, 5.1f, 0.06f, (k % 2 == 0) ? ringCyan : ringMag);
+            }
+        }
+
+        const Mat4 carRoot = Mat4::identity();
+        if (!carAsset.ready()) {
+            buildCarMesh(r.mesh, carRoot, col(playerCustom.paintRgb), col(0xE8ECEF), 0, true);
+        }
+        if (playerCustom.underglowColor > 0) {
+            buildUnderglow(r.fxMesh, carRoot, CarCustom::underglowRgb(playerCustom.underglowColor), time);
+        }
+        if (wsShowExhaust) {
+            const CarAsset::ModelKind kind = carAsset.resolvedKind(playerCustom.bodyModel);
+            buildNitroFlame(r.fxMesh, carRoot, 48.f, time, 0, kind, CarCustom::exhaustPalette(playerCustom.exhaustColor));
+        }
+
+        r.uploadMesh();
+        r.drawDynamicWorld(Mat4::identity());
+        if (carAsset.ready()) {
+            carAsset.draw(r, carRoot, playerCustom, 0.f, true, false);
+            carAsset.draw(r, carRoot, playerCustom, 0.f, true, true);
+        }
+        r.drawFx();
+        // Restore race fog defaults for when user exits workshop
+        r.fogStart = 95.f;
+        r.fogEnd = 360.f;
+    }
+
+    static inline void transformPoint(const Mat4& m, float lx, float ly, float lz, float out[3]) {
+        out[0] = m.m[0] * lx + m.m[4] * ly + m.m[8] * lz + m.m[12];
+        out[1] = m.m[1] * lx + m.m[5] * ly + m.m[9] * lz + m.m[13];
+        out[2] = m.m[2] * lx + m.m[6] * ly + m.m[10] * lz + m.m[14];
+    }
+
+    // Soft layered additive neon underglow pool + under-sill light strips.
+    static void buildUnderglow(MeshBatch& fx, const Mat4& root, uint32_t rgb, float t) {
+        if (rgb == 0u) return;
+        const float pulse = 0.88f + 0.12f * sinf(t * 3.8f);
+        const Color outerGlow = col(rgb, 0.24f * pulse);
+        const Color midGlow = col(rgb, 0.42f * pulse);
+        const Color tubeCore = col(rgb, 0.82f * pulse);
+        const float yPool = 0.032f;
+        const float yInner = 0.042f;
+        const float yTube = 0.155f;
+
+        // Outer soft neon ground halo
+        float P[4][3];
+        transformPoint(root, -1.22f, yPool, -2.20f, P[0]);
+        transformPoint(root,  1.22f, yPool, -2.20f, P[1]);
+        transformPoint(root,  1.22f, yPool,  2.20f, P[2]);
+        transformPoint(root, -1.22f, yPool,  2.20f, P[3]);
+        fx.quad3(P[0], P[1], P[2], P[3], outerGlow);
+
+        // Inner brighter core under chassis
+        transformPoint(root, -0.96f, yInner, -1.88f, P[0]);
+        transformPoint(root,  0.96f, yInner, -1.88f, P[1]);
+        transformPoint(root,  0.96f, yInner,  1.88f, P[2]);
+        transformPoint(root, -0.96f, yInner,  1.88f, P[3]);
+        fx.quad3(P[0], P[1], P[2], P[3], midGlow);
+
+        // Side sill LED strips (visible from side & 3/4 angles)
+        for (int side = -1; side <= 1; side += 2) {
+            const float x0 = float(side) * 0.88f;
+            const float x1 = float(side) * 0.94f;
+            transformPoint(root, x0, yTube, -1.10f, P[0]);
+            transformPoint(root, x1, yTube - 0.02f, -1.10f, P[1]);
+            transformPoint(root, x1, yTube - 0.02f,  1.10f, P[2]);
+            transformPoint(root, x0, yTube,  1.10f, P[3]);
+            fx.quad3(P[0], P[1], P[2], P[3], tubeCore);
+        }
+    }
+
+    // Flickering dual nitro exhaust cones + glow fins (supports custom exhaust flame color & model nozzles).
+    static void buildNitroFlame(MeshBatch& fx, const Mat4& root, float speed, float t, int carIdx,
+                                CarAsset::ModelKind kind, CarCustom::ExhaustPalette pal) {
+        const float speedK = clampf(speed / 72.f, 0.f, 1.f);
+        float nozzleX = 0.46f, nozzleY = 0.26f, nozzleZ = -2.24f;
+        if (kind == CarAsset::ModelKind::XiaomiSU7) {
+            const auto m = CarCustom::vehicleMounts(CarCustom::BODY_SU7);
+            nozzleX = m.exhaustX; nozzleY = m.exhaustY; nozzleZ = m.exhaustZ;
+        } else if (kind == CarAsset::ModelKind::LynkCo08) {
+            const auto m = CarCustom::vehicleMounts(CarCustom::BODY_LYNK08);
+            nozzleX = m.exhaustX; nozzleY = m.exhaustY; nozzleZ = m.exhaustZ;
+        }
+        const int segs = 6;
+        for (int side = -1; side <= 1; side += 2) {
+            const float nx = float(side) * nozzleX;
+            const float phase = float(carIdx) * 2.13f + float(side) * 1.47f;
+            const float flick = 0.80f + 0.18f * sinf(t * 58.f + phase) + 0.10f * cosf(t * 97.f + phase * 1.7f);
+            const float outerLen = (1.10f + 0.65f * speedK) * flick;
+            const float innerLen = outerLen * 0.56f;
+            const float outerR = 0.145f * (0.90f + 0.15f * flick);
+            const float innerR = 0.072f;
+
+            const Color outerCol = col(pal.outer, 0.52f);
+            const Color innerCol = col(pal.inner, 0.88f);
+            const Color finCol = col(pal.fin, 0.36f);
+
+            float tipOuter[3], tipInner[3];
+            transformPoint(root, nx, nozzleY, nozzleZ - outerLen, tipOuter);
+            transformPoint(root, nx, nozzleY, nozzleZ - innerLen, tipInner);
+
+            for (int s = 0; s < segs; s++) {
+                float a0 = 2.f * PI * float(s) / float(segs);
+                float a1 = 2.f * PI * float(s + 1) / float(segs);
+                float c0 = cosf(a0), s0 = sinf(a0);
+                float c1 = cosf(a1), s1 = sinf(a1);
+                float p0[3], p1[3], q0[3], q1[3];
+                transformPoint(root, nx + c0 * outerR, nozzleY + s0 * outerR, nozzleZ, p0);
+                transformPoint(root, nx + c1 * outerR, nozzleY + s1 * outerR, nozzleZ, p1);
+                fx.tri(p0[0], p0[1], p0[2], p1[0], p1[1], p1[2], tipOuter[0], tipOuter[1], tipOuter[2], 0.f, 1.f, 0.f, outerCol);
+
+                transformPoint(root, nx + c0 * innerR, nozzleY + s0 * innerR, nozzleZ - 0.03f, q0);
+                transformPoint(root, nx + c1 * innerR, nozzleY + s1 * innerR, nozzleZ - 0.03f, q1);
+                fx.tri(q0[0], q0[1], q0[2], q1[0], q1[1], q1[2], tipInner[0], tipInner[1], tipInner[2], 0.f, 1.f, 0.f, innerCol);
+            }
+
+            // Crossed horizontal & vertical glow fins for crisp visibility directly behind the car
+            const float midZ = nozzleZ - outerLen * 0.32f;
+            const float finR = outerR * 1.45f;
+            float base[3], hL[3], hR[3], vD[3], vU[3];
+            transformPoint(root, nx, nozzleY, nozzleZ + 0.01f, base);
+            transformPoint(root, nx - finR, nozzleY, midZ, hL);
+            transformPoint(root, nx + finR, nozzleY, midZ, hR);
+            transformPoint(root, nx, nozzleY - finR, midZ, vD);
+            transformPoint(root, nx, nozzleY + finR, midZ, vU);
+            fx.quad3(base, hL, tipOuter, hR, finCol);
+            fx.quad3(base, vD, tipOuter, vU, finCol);
+        }
+    }
+
+    // Additive crimson taillight flare while braking (aligned per vehicle model).
+    static void buildBrakeGlow(MeshBatch& fx, const Mat4& root, float brake, CarAsset::ModelKind kind) {
+        const float k = clampf(brake, 0.f, 1.f);
+        const Color core = col(0xFF2838, 0.72f * k);
+        const Color halo = col(0xFF1428, 0.28f * k);
+        if (kind == CarAsset::ModelKind::XiaomiSU7) {
+            float A[3], B[3], C[3], D[3];
+            const float barY = 0.718f;
+            transformPoint(root, -0.38f, barY - 0.022f, -2.248f, A);
+            transformPoint(root,  0.38f, barY - 0.022f, -2.248f, B);
+            transformPoint(root,  0.38f, barY + 0.022f, -2.248f, C);
+            transformPoint(root, -0.38f, barY + 0.022f, -2.248f, D);
+            fx.quad3(A, B, C, D, core);
+
+            transformPoint(root, -0.42f, barY - 0.055f, -2.268f, A);
+            transformPoint(root,  0.42f, barY - 0.055f, -2.268f, B);
+            transformPoint(root,  0.42f, barY + 0.055f, -2.268f, C);
+            transformPoint(root, -0.42f, barY + 0.055f, -2.268f, D);
+            fx.quad3(A, B, C, D, halo);
+
+            const float sideY = 0.740f;
+            for (int side = -1; side <= 1; side += 2) {
+                const float s = float(side);
+                const float xIn = s * 0.38f, xOut = s * 0.72f;
+                const float zIn = -2.220f, zOut = -2.125f;
+                transformPoint(root, xIn,  sideY - 0.048f, zIn,  A);
+                transformPoint(root, xOut, sideY - 0.048f, zOut, B);
+                transformPoint(root, xOut, sideY + 0.048f, zOut, C);
+                transformPoint(root, xIn,  sideY + 0.048f, zIn,  D);
+                fx.quad3(A, B, C, D, core);
+
+                const float hxIn = s * 0.32f, hxOut = s * 0.78f;
+                transformPoint(root, hxIn,  sideY - 0.095f, zIn  - 0.025f, A);
+                transformPoint(root, hxOut, sideY - 0.095f, zOut - 0.025f, B);
+                transformPoint(root, hxOut, sideY + 0.095f, zOut - 0.025f, C);
+                transformPoint(root, hxIn,  sideY + 0.095f, zIn  - 0.025f, D);
+                fx.quad3(A, B, C, D, halo);
+            }
+            return;
+        }
+        if (kind == CarAsset::ModelKind::LynkCo08) {
+            // Lynk & Co 08 full-width energy-crystal taillight bar at Y~1.01m, Z=-2.21m
+            float A[3], B[3], C[3], D[3];
+            const float barY = 1.010f;
+            transformPoint(root, -0.62f, barY - 0.028f, -2.212f, A);
+            transformPoint(root,  0.62f, barY - 0.028f, -2.212f, B);
+            transformPoint(root,  0.62f, barY + 0.028f, -2.212f, C);
+            transformPoint(root, -0.62f, barY + 0.028f, -2.212f, D);
+            fx.quad3(A, B, C, D, core);
+
+            transformPoint(root, -0.68f, barY - 0.068f, -2.235f, A);
+            transformPoint(root,  0.68f, barY - 0.068f, -2.235f, B);
+            transformPoint(root,  0.68f, barY + 0.068f, -2.235f, C);
+            transformPoint(root, -0.68f, barY + 0.068f, -2.235f, D);
+            fx.quad3(A, B, C, D, halo);
+
+            for (int side = -1; side <= 1; side += 2) {
+                const float s = float(side);
+                transformPoint(root, s * 0.62f, barY - 0.032f, -2.195f, A);
+                transformPoint(root, s * 0.80f, barY - 0.032f, -1.980f, B);
+                transformPoint(root, s * 0.80f, barY + 0.032f, -1.980f, C);
+                transformPoint(root, s * 0.62f, barY + 0.032f, -2.195f, D);
+                fx.quad3(A, B, C, D, core);
+            }
+            return;
+        }
+        const float zCore = -2.29f, zHalo = -2.32f;
+        const float ly = 0.66f;
+        for (int side = -1; side <= 1; side += 2) {
+            const float cx = float(side) * 0.62f;
+            float A[3], B[3], C[3], D[3];
+            transformPoint(root, cx - 0.18f, ly - 0.055f, zCore, A);
+            transformPoint(root, cx + 0.18f, ly - 0.055f, zCore, B);
+            transformPoint(root, cx + 0.18f, ly + 0.055f, zCore, C);
+            transformPoint(root, cx - 0.18f, ly + 0.055f, zCore, D);
+            fx.quad3(A, B, C, D, core);
+
+            transformPoint(root, cx - 0.30f, ly - 0.11f, zHalo, A);
+            transformPoint(root, cx + 0.30f, ly - 0.11f, zHalo, B);
+            transformPoint(root, cx + 0.30f, ly + 0.11f, zHalo, C);
+            transformPoint(root, cx - 0.30f, ly + 0.11f, zHalo, D);
+            fx.quad3(A, B, C, D, halo);
+        }
+    }
+
+    // Restrained peripheral radial speed streaks at high velocity or during nitro.
+    void drawSpeedLines(const Car& pl) {
+        float speedFactor = clampf((pl.speed - 50.f) / 30.f, 0.f, 1.f);
+        float intensity = clampf(speedFactor * 0.75f + (pl.boosting ? 0.45f : 0.f), 0.f, 1.f);
+        if (intensity <= 0.02f) return;
+        const float cx = float(r.W) * 0.5f;
+        const float cy = float(r.H) * 0.5f;
+        const float diag = sqrtf(cx * cx + cy * cy);
+        const int count = 16;
+        const Color lineCol = pl.boosting
+            ? col(0x66EEFF, 0.22f * intensity)
+            : col(0xDCEBFF, 0.14f * intensity);
+        for (int i = 0; i < count; i++) {
+            float angle = (2.f * PI * float(i)) / float(count) + 0.11f * sinf(float(i) * 3.7f);
+            float phase = fmodf(time * (pl.boosting ? 4.2f : 2.6f) + float(i) * 0.37f, 1.f);
+            float rInner = diag * (0.76f + 0.16f * phase);
+            float rOuter = rInner + diag * (0.14f + 0.10f * intensity);
+            float ca = cosf(angle), sa = sinf(angle);
+            float px = -sa * 2.2f, py = ca * 2.2f;
+            float ix = cx + ca * rInner, iy = cy + sa * rInner;
+            float ox = cx + ca * rOuter, oy = cy + sa * rOuter;
+            r.ui.tri(ix, iy, ox + px, oy + py, ox - px, oy - py, lineCol);
+        }
+    }
+
+    // ground height at a world position: track is flat at y=0, urban ground gently slopes outside the corridor
     float groundY(float x, float z) const {
         float d = trackDistToCentre(x, z);
-        float undul = 0.35f * sinf(x * 0.045f) * cosf(z * 0.052f) + 0.22f * sinf((x + z) * 0.031f);
+        float undul = 0.18f * sinf(x * 0.045f) * cosf(z * 0.052f) + 0.12f * sinf((x + z) * 0.031f);
         return undul * smoothstepf(track.def->halfWidth + 4.f, track.def->halfWidth + 30.f, d) - 0.06f * (1.f - smoothstepf(track.def->halfWidth + 1.f, track.def->halfWidth + 6.f, d));
     }
     float trackDistToCentre(float x, float z) const {
@@ -945,55 +1400,54 @@ struct Game {
     void buildStaticWorld() {
         staticMesh.clear();
         MeshBatch mb;
-        mb.reserve(60000);
+        mb.reserve(72000);
         buildRoad(mb);
         buildTerrain(mb);
         buildTrackside(mb);
-        staticMesh = mb.v;
+        staticMesh.swap(mb.v);
         staticVertCount = staticMesh.size() / 10;
+        staticMeshDirty = true; // defer GL upload to render() on the GL thread
         LOGI("static world: %zu verts (%zu tris)", staticVertCount, staticVertCount / 3);
     }
 
     void buildRoad(MeshBatch& mb) {
         int n = track.count();
         float hw = track.def->halfWidth;
-        Color asphaltA = col(0x3A3D42), asphaltB = col(0x44474D);
-        Color kerbRed = col(0xC8102E), kerbWhite = col(0xF2F4F7);
-        Color lineCol = col(0xE8ECEF);
-        Color runOff = col(0x5C6B4A);
-        Color gravel = col(0x8A7A5E);
-        float ds = track.ds();
+        Color asphaltA = col(0x262932), asphaltB = col(0x2F333E);
+        Color kerbRed = colEmissive(0xC81C38, 0.35f), kerbWhite = colEmissive(0xDDE4EE, 0.35f);
+        Color edgeLine = colEmissive(0xDCE8F5, 0.48f);
+        Color centerDash = colEmissive(0xF0C878, 0.45f);
+        Color sidewalkA = col(0x262A36), sidewalkB = col(0x303544);
         for (int i = 0; i < n; i++) {
             const SplinePt& a = track.pts[i];
             const SplinePt& b = track.pts[(i + 1) % n];
             float segT = float(i) / n;
-            // asphalt band with a slight brightness alternation for texture
+            // dark wet-look urban night asphalt with subtle longitudinal sheen
             Color asph = colMix(asphaltA, asphaltB, 0.5f + 0.5f * sinf(segT * 900.f));
-            // road quad: left edge -> right edge (a to b)
             float A[3] = { a.x - a.nx * hw, 0.f, a.z - a.nz * hw };
             float B[3] = { a.x + a.nx * hw, 0.f, a.z + a.nz * hw };
             float C[3] = { b.x + b.nx * hw, 0.f, b.z + b.nz * hw };
             float D[3] = { b.x - b.nx * hw, 0.f, b.z - b.nz * hw };
             mb.quad3(A, B, C, D, asph);
-            // white edge lines
+            // crisp semi-emissive edge lines
             for (int side = -1; side <= 1; side += 2) {
                 float e0 = side * (hw - 0.12f), e1 = side * (hw - 0.32f);
                 float E0[3] = { a.x + a.nx * e0, 0.01f, a.z + a.nz * e0 };
                 float E1[3] = { a.x + a.nx * e1, 0.01f, a.z + a.nz * e1 };
                 float E2[3] = { b.x + b.nx * e1, 0.01f, b.z + b.nz * e1 };
                 float E3[3] = { b.x + b.nx * e0, 0.01f, b.z + b.nz * e0 };
-                mb.quad3(E0, E1, E2, E3, lineCol);
+                mb.quad3(E0, E1, E2, E3, edgeLine);
             }
-            // centre dashes
+            // warm-amber night highway centre dashes
             if ((i / 3) % 2 == 0) {
                 float c0 = 0.14f;
                 float C0[3] = { a.x + a.nx * c0, 0.012f, a.z + a.nz * c0 };
                 float C1[3] = { a.x - a.nx * c0, 0.012f, a.z - a.nz * c0 };
                 float C2[3] = { b.x - b.nx * c0, 0.012f, b.z - b.nz * c0 };
                 float C3[3] = { b.x + b.nx * c0, 0.012f, b.z + b.nz * c0 };
-                mb.quad3(C0, C1, C2, C3, lineCol);
+                mb.quad3(C0, C1, C2, C3, centerDash);
             }
-            // kerbs on both sides (alternating red / white blocks)
+            // kerbs + dark urban concrete sidewalk shoulder
             bool red = ((i / 2) % 2) == 0;
             Color kc = red ? kerbRed : kerbWhite;
             for (int side = -1; side <= 1; side += 2) {
@@ -1003,13 +1457,13 @@ struct Game {
                 float K2[3] = { b.x + b.nx * k1, 0.02f, b.z + b.nz * k1 };
                 float K3[3] = { b.x + b.nx * k0, 0.04f, b.z + b.nz * k0 };
                 mb.quad3(K0, K1, K2, K3, kc);
-                // gravel trap beyond the kerb
-                float g0 = side * (hw + 0.9f), g1 = side * (hw + 5.5f);
-                float G0[3] = { a.x + a.nx * g0, 0.0f, a.z + a.nz * g0 };
+                // urban concrete sidewalk / shoulder beyond the kerb
+                float g0 = side * (hw + 0.9f), g1 = side * (hw + 5.6f);
+                float G0[3] = { a.x + a.nx * g0, 0.02f, a.z + a.nz * g0 };
                 float G1[3] = { a.x + a.nx * g1, -0.02f, a.z + a.nz * g1 };
                 float G2[3] = { b.x + b.nx * g1, -0.02f, b.z + b.nz * g1 };
-                float G3[3] = { b.x + b.nx * g0, 0.0f, b.z + b.nz * g0 };
-                mb.quad3(G0, G1, G2, G3, colMix(gravel, runOff, 0.35f + 0.3f * sinf(segT * 400.f)));
+                float G3[3] = { b.x + b.nx * g0, 0.02f, b.z + b.nz * g0 };
+                mb.quad3(G0, G1, G2, G3, colMix(sidewalkA, sidewalkB, 0.5f + 0.35f * sinf(segT * 360.f)));
             }
             // start / finish line checker across the road
             if (i == 0) {
@@ -1018,7 +1472,7 @@ struct Game {
                     float l0 = -hw + (2.f * hw) * cc / cols, l1 = -hw + (2.f * hw) * (cc + 1) / cols;
                     for (int rr = 0; rr < 2; rr++) {
                         float z0 = rr * 0.9f, z1 = (rr + 1) * 0.9f;
-                        Color ck = ((cc + rr) % 2) ? col(0x111214) : col(0xF2F4F7);
+                        Color ck = ((cc + rr) % 2) ? col(0x11131A) : colEmissive(0xE8EEF5, 0.45f);
                         float Q0[3] = { a.x + a.nx * l0 + a.tx * z0, 0.015f, a.z + a.nz * l0 + a.tz * z0 };
                         float Q1[3] = { a.x + a.nx * l1 + a.tx * z0, 0.015f, a.z + a.nz * l1 + a.tz * z0 };
                         float Q2[3] = { a.x + a.nx * l1 + a.tx * z1, 0.015f, a.z + a.nz * l1 + a.tz * z1 };
@@ -1028,16 +1482,17 @@ struct Game {
                 }
             }
         }
-        (void)ds;
     }
 
     void buildTerrain(MeshBatch& mb) {
-        // large grass/earth ground plane subdivided, with rolling hills away from the track
+        // dark urban asphalt / concrete city ground with subtle city-block variation
         float bx0 = track.minX - 260.f, bx1 = track.maxX + 260.f;
         float bz0 = track.minZ - 260.f, bz1 = track.maxZ + 260.f;
         int NX = 46, NZ = 46;
-        Color grassA = col(0x3E6B34), grassB = col(0x4E7F3C);
-        Color earth = col(0x6A5A44);
+        Color blockAsphalt = col(0x181B24);
+        Color blockConcrete = col(0x212532);
+        Color blockPlaza = col(0x272B3A);
+        Color curbZone = col(0x2A2F3D);
         for (int ix = 0; ix < NX; ix++) {
             for (int iz = 0; iz < NZ; iz++) {
                 float x0 = lerpf(bx0, bx1, float(ix) / NX), x1 = lerpf(bx0, bx1, float(ix + 1) / NX);
@@ -1045,20 +1500,39 @@ struct Game {
                 float y00 = groundY(x0, z0), y10 = groundY(x1, z0), y11 = groundY(x1, z1), y01 = groundY(x0, z1);
                 float cx = (x0 + x1) * 0.5f, cz = (z0 + z1) * 0.5f;
                 float d = trackDistToCentre(cx, cz);
-                if (d < track.def->halfWidth + 6.f) continue; // the road band covers this
-                Color c = colMix(grassA, grassB, 0.5f + 0.5f * sinf(cx * 0.03f + cz * 0.02f));
-                if (d < track.def->halfWidth + 14.f) c = colMix(c, earth, 0.25f);
+                if (d < track.def->halfWidth + 5.8f) continue; // road + sidewalk covers this
+                int gx = int(floorf(cx / 34.f));
+                int gz = int(floorf(cz / 34.f));
+                int hash = ((gx * 73856093) ^ (gz * 19349663)) & 3;
+                Color c = (hash == 0) ? blockAsphalt : (hash == 1 ? blockConcrete : blockPlaza);
+                if ((gx & 3) == 0 || (gz & 3) == 0) {
+                    // subtle dark arterial cross-street grid tone
+                    c = colMix(c, blockAsphalt, 0.55f);
+                }
+                if (d < track.def->halfWidth + 14.f) c = colMix(c, curbZone, 0.35f);
                 float A[3] = { x0, y00, z0 }, B[3] = { x1, y10, z0 }, C[3] = { x1, y11, z1 }, D[3] = { x0, y01, z1 };
                 mb.quad3(A, D, C, B, c);
             }
         }
     }
 
+    static inline Color neonColorFor(NeonPalette pal) {
+        switch (pal) {
+            case NeonPalette::Cyan:    return colEmissive(0x22E2F8, 0.95f);
+            case NeonPalette::Magenta: return colEmissive(0xEC3EA4, 0.95f);
+            case NeonPalette::Amber:   return colEmissive(0xFFA62B, 0.95f);
+            default:                   return col(0x222634);
+        }
+    }
+
     void buildTrackside(MeshBatch& mb) {
         int n = track.count();
         float hw = track.def->halfWidth;
-        // barriers every 2nd sample
-        Color barrierA = col(0xD7DCE3), barrierB = col(0xB8BEC8), barrierPost = col(0x6B7280);
+
+        // ---- 1. Urban barriers with restrained cyan / magenta neon edge strips ----
+        Color barrierA = col(0x252A36), barrierB = col(0x2F3544), barrierPost = col(0x1B1F29);
+        Color neonLeft = colEmissive(0x1EC8E8, 0.90f);
+        Color neonRight = colEmissive(0xD83A8C, 0.90f);
         for (int i = 0; i < n; i += 2) {
             const SplinePt& a = track.pts[i];
             const SplinePt& b = track.pts[(i + 2) % n];
@@ -1066,118 +1540,266 @@ struct Game {
                 float off = side * (hw + 2.3f);
                 float px = a.x + a.nx * off, pz = a.z + a.nz * off;
                 float qx = b.x + b.nx * off, qz = b.z + b.nz * off;
-                // barrier wall (0.9 m tall)
                 Color bc = ((i / 2) % 2) ? barrierA : barrierB;
                 float A[3] = { px, 0.f, pz }, B[3] = { qx, 0.f, qz }, C[3] = { qx, 0.95f, qz }, D[3] = { px, 0.95f, pz };
                 mb.quad3(A, B, C, D, bc);
+                Color stripCol = (side > 0) ? neonLeft : neonRight;
                 float A2[3] = { px, 0.95f, pz }, B2[3] = { qx, 0.95f, qz }, C2[3] = { qx, 1.05f, qz }, D2[3] = { px, 1.05f, pz };
-                mb.quad3(A2, B2, C2, D2, col(0xE10600));
-                // post every 8 samples
+                mb.quad3(A2, B2, C2, D2, stripCol);
                 if (i % 8 == 0) {
                     Mat4 m = Mat4::translate(px, 0.f, pz);
                     mb.box(m, -0.09f, 0.f, -0.09f, 0.09f, 1.05f, 0.09f, barrierPost);
                 }
             }
         }
-        // trees (low-poly: trunk + 2 cones) scattered outside the barriers
-        Rng trng; trng.s = 0xC0FFEEu;
-        int placed = 0;
-        for (int attempt = 0; attempt < 900 && placed < 260; attempt++) {
-            float x = trng.range(track.minX - 140.f, track.maxX + 140.f);
-            float z = trng.range(track.minZ - 140.f, track.maxZ + 140.f);
-            float d = trackDistToCentre(x, z);
-            if (d < hw + 12.f) continue;
-            float y = groundY(x, z);
-            float h = trng.range(5.f, 9.5f);
-            float r = trng.range(1.6f, 2.8f);
-            Color trunk = col(0x4A3728);
-            Color leafA = col(0x1F4D2B), leafB = col(0x2A6B3A);
-            Mat4 m = Mat4::translate(x, y, z);
-            mb.box(m, -0.22f, 0.f, -0.22f, 0.22f, h * 0.4f, 0.22f, trunk);
-            // three stacked cones
-            for (int k = 0; k < 3; k++) {
-                float y0 = h * (0.28f + 0.2f * k), y1 = y0 + h * 0.34f;
-                float rr = r * (1.f - 0.22f * k);
-                Color lc = k == 1 ? leafB : leafA;
-                int seg = 6;
-                for (int s = 0; s < seg; s++) {
-                    float a0 = 2.f * PI * s / seg, a1 = 2.f * PI * (s + 1) / seg;
-                    float ax = x + cosf(a0) * rr, az = z + sinf(a0) * rr;
-                    float bx2 = x + cosf(a1) * rr, bz2 = z + sinf(a1) * rr;
-                    float P0[3] = { ax, y + y0, az }, P1[3] = { bx2, y + y0, bz2 }, P2[3] = { x, y + y1, z };
-                    float nx = cosf((a0 + a1) * 0.5f), nz = sinf((a0 + a1) * 0.5f);
-                    float nl = 0.5f;
-                    mb.tri(P0[0], P0[1], P0[2], P1[0], P1[1], P1[2], P2[0], P2[1], P2[2], nx * nl, 0.85f, nz * nl, lc);
+
+        // ---- 2. Deterministic city skyline + windows + alternating streetlamps ----
+        std::vector<CityTrackPt> cityPts;
+        cityPts.reserve(size_t(n));
+        for (int i = 0; i < n; i++) {
+            const SplinePt& p = track.pts[i];
+            cityPts.push_back({ p.x, p.z, p.tx, p.tz, p.nx, p.nz, p.curvature });
+        }
+        CityLayoutConfig cityCfg{};
+        cityCfg.roadHalfWidth = hw;
+        cityCfg.seed = 0x4E454F4Eu ^ (uint32_t(trackIdx) * 0x9E3779B9u);
+        auto exclusions = cityStartAreaExclusions(cityPts[0], hw);
+        CityLayout city = buildCityLayout(cityPts, exclusions, cityCfg);
+
+        static const uint32_t FACADE_HEX[5] = { 0x222634, 0x282C3C, 0x2E3140, 0x1E2330, 0x323442 };
+        static const uint32_t ROOF_HEX[5]   = { 0x161924, 0x1A1E2B, 0x1E212E, 0x141822, 0x212330 };
+        const Color winColors[3] = {
+            colEmissive(0xFFD47A, 0.96f), // warm yellow
+            colEmissive(0xF2A64E, 0.94f), // warm amber
+            colEmissive(0xCBE2FF, 0.96f), // cool white-blue
+        };
+
+        for (const auto& b : city.buildings) {
+            float baseY = groundY(b.cx, b.cz);
+            Mat4 xf = Mat4::mul(Mat4::translate(b.cx, baseY, b.cz), Mat4::rotY(b.yaw));
+            Color wallCol = col(FACADE_HEX[b.facadeStyle % 5]);
+            Color roofCol = col(ROOF_HEX[b.facadeStyle % 5]);
+            // Sink foundation -1.5m so buildings sit solidly on gently sloped ground
+            mb.boxNoBottom(xf, -b.halfW, -1.5f, -b.halfL, b.halfW, b.height, b.halfL, wallCol, roofCol);
+
+            if (b.crownHeight > 0.f) {
+                float cw = b.halfW * 0.56f;
+                float cl = b.halfL * 0.56f;
+                mb.boxNoBottom(xf, -cw, b.height, -cl, cw, b.height + b.crownHeight, cl, roofCol, col(0x11141E));
+            }
+
+            // Lit window quads (budgeted globally in citylayout.h)
+            for (int wi = 0; wi < b.windowCount; wi++) {
+                const CityWindow& w = city.windows[size_t(b.windowOffset + wi)];
+                Color wc = winColors[w.colorKind % 3];
+                float P0[3], P1[3], P2[3], P3[3];
+                const float eps = 0.06f;
+                if (w.face == 0) { // +X
+                    float x = b.halfW + eps;
+                    transformPoint(xf, x, w.y0, w.u0, P0);
+                    transformPoint(xf, x, w.y0, w.u1, P1);
+                    transformPoint(xf, x, w.y1, w.u1, P2);
+                    transformPoint(xf, x, w.y1, w.u0, P3);
+                } else if (w.face == 1) { // -X
+                    float x = -b.halfW - eps;
+                    transformPoint(xf, x, w.y0, w.u1, P0);
+                    transformPoint(xf, x, w.y0, w.u0, P1);
+                    transformPoint(xf, x, w.y1, w.u0, P2);
+                    transformPoint(xf, x, w.y1, w.u1, P3);
+                } else if (w.face == 2) { // +Z
+                    float z = b.halfL + eps;
+                    transformPoint(xf, w.u0, w.y0, z, P0);
+                    transformPoint(xf, w.u1, w.y0, z, P1);
+                    transformPoint(xf, w.u1, w.y1, z, P2);
+                    transformPoint(xf, w.u0, w.y1, z, P3);
+                } else { // -Z
+                    float z = -b.halfL - eps;
+                    transformPoint(xf, w.u1, w.y0, z, P0);
+                    transformPoint(xf, w.u0, w.y0, z, P1);
+                    transformPoint(xf, w.u0, w.y1, z, P2);
+                    transformPoint(xf, w.u1, w.y1, z, P3);
+                }
+                mb.quad3(P0, P1, P2, P3, wc);
+            }
+
+            // Restrained cyan / magenta / amber neon rooftop or vertical corner accents
+            if (b.neon != NeonPalette::None) {
+                Color nc = neonColorFor(b.neon);
+                const float ne = 0.08f;
+                const float sSign = (b.side >= 0) ? 1.f : -1.f; // street-facing local X sign
+                const float sx = sSign * (b.halfW + ne);
+                float Q0[3], Q1[3], Q2[3], Q3[3];
+                if (!b.verticalNeon) {
+                    float y0 = b.height - 0.56f, y1 = b.height - 0.20f;
+                    // Street-facing roofline strip
+                    transformPoint(xf, sx, y0, -b.halfL, Q0);
+                    transformPoint(xf, sx, y0,  b.halfL, Q1);
+                    transformPoint(xf, sx, y1,  b.halfL, Q2);
+                    transformPoint(xf, sx, y1, -b.halfL, Q3);
+                    mb.quad3(Q0, Q1, Q2, Q3, nc);
+                    // Both end-face roofline returns
+                    for (int ez = -1; ez <= 1; ez += 2) {
+                        float fz = float(ez) * (b.halfL + ne);
+                        transformPoint(xf, -b.halfW, y0, fz, Q0);
+                        transformPoint(xf,  b.halfW, y0, fz, Q1);
+                        transformPoint(xf,  b.halfW, y1, fz, Q2);
+                        transformPoint(xf, -b.halfW, y1, fz, Q3);
+                        mb.quad3(Q0, Q1, Q2, Q3, nc);
+                    }
+                } else {
+                    // Sleek vertical corner accent strip + short rooftop crown bar
+                    float cz = b.halfL - 0.55f;
+                    transformPoint(xf, sx, 3.0f, cz - 0.14f, Q0);
+                    transformPoint(xf, sx, 3.0f, cz + 0.14f, Q1);
+                    transformPoint(xf, sx, b.height - 0.35f, cz + 0.14f, Q2);
+                    transformPoint(xf, sx, b.height - 0.35f, cz - 0.14f, Q3);
+                    mb.quad3(Q0, Q1, Q2, Q3, nc);
+
+                    float y0 = b.height - 0.52f, y1 = b.height - 0.22f;
+                    transformPoint(xf, sx, y0, -b.halfL * 0.55f, Q0);
+                    transformPoint(xf, sx, y0,  b.halfL * 0.55f, Q1);
+                    transformPoint(xf, sx, y1,  b.halfL * 0.55f, Q2);
+                    transformPoint(xf, sx, y1, -b.halfL * 0.55f, Q3);
+                    mb.quad3(Q0, Q1, Q2, Q3, nc);
                 }
             }
-            placed++;
         }
-        // grandstand near the start line (left side)
+
+        // ---- 3. Alternating urban streetlamps along both sides ----
+        const Color poleCol = col(0x212633);
+        const Color armCol = col(0x2A303F);
+        const Color headCol = col(0x1A1E29);
+        const Color lampGlow = colEmissive(0xFFEAC2, 0.98f);
+        for (const auto& lamp : city.lamps) {
+            float ly = groundY(lamp.x, lamp.z);
+            Mat4 xf = Mat4::mul(Mat4::translate(lamp.x, ly, lamp.z), Mat4::rotY(lamp.yaw));
+            float dir = float(lamp.side); // local +X = -n (points to road when side == +1)
+            mb.box(xf, -0.09f, -0.5f, -0.09f, 0.09f, lamp.height, 0.09f, poleCol);
+            float ax0 = std::min(0.f, dir * lamp.armLen);
+            float ax1 = std::max(0.f, dir * lamp.armLen);
+            mb.box(xf, ax0, lamp.height - 0.16f, -0.07f, ax1, lamp.height, 0.07f, armCol);
+            float tipX = dir * lamp.armLen;
+            mb.box(xf, tipX - 0.34f, lamp.height - 0.24f, -0.15f, tipX + 0.34f, lamp.height - 0.08f, 0.15f, headCol);
+            mb.box(xf, tipX - 0.28f, lamp.height - 0.30f, -0.11f, tipX + 0.28f, lamp.height - 0.23f, 0.11f, lampGlow);
+        }
+
+        // ---- 4. Start / Finish neon gantry spanning pts[0] ----
         {
-            SplinePt p = track.pts[0];
-            float bx = p.x + p.nx * (hw + 12.f), bz = p.z + p.nz * (hw + 12.f);
+            const SplinePt& p = track.pts[0];
+            float yaw = atan2f(p.tx, p.tz);
+            Mat4 gm = Mat4::mul(Mat4::translate(p.x, 0.f, p.z), Mat4::rotY(yaw));
+            float spanX = hw + 3.0f;
+            Color steel = col(0x1B202C), fascia = col(0x141824);
+            Color gCyan = colEmissive(0x22E2F8, 0.95f);
+            Color gMag  = colEmissive(0xEC3EA4, 0.95f);
+            Color gAmb  = colEmissive(0xFFA62B, 0.95f);
+            Color gRed  = colEmissive(0xFF3344, 0.98f);
+            // Side support towers outside barriers
+            for (int side = -1; side <= 1; side += 2) {
+                float sx = float(side) * spanX;
+                mb.box(gm, sx - 0.42f, -0.5f, -0.52f, sx + 0.42f, 7.4f, 0.52f, steel);
+                Color trim = (side < 0) ? gCyan : gMag;
+                mb.box(gm, sx - 0.46f, 0.6f, -0.12f, sx + 0.46f, 7.2f, 0.12f, trim);
+            }
+            // Overhead bridge (bottom at y = 5.8m, well above cars & chase camera)
+            mb.box(gm, -spanX - 0.45f, 5.8f, -0.72f, spanX + 0.45f, 7.2f, 0.72f, fascia);
+            // Geometric neon signage blocks on front and back fascia (no brand text)
+            for (int fz = -1; fz <= 1; fz += 2) {
+                float z0 = float(fz) * 0.73f;
+                float z1 = float(fz) * 0.79f;
+                float za = std::min(z0, z1), zb = std::max(z0, z1);
+                mb.box(gm, -spanX + 0.4f, 6.92f, za,  spanX - 0.4f, 7.08f, zb, gCyan);
+                mb.box(gm, -spanX + 0.4f, 5.92f, za,  spanX - 0.4f, 6.06f, zb, gMag);
+                mb.box(gm, -3.4f, 6.24f, za, -0.4f, 6.72f, zb, gCyan);
+                mb.box(gm,  0.4f, 6.24f, za,  3.4f, 6.72f, zb, gAmb);
+            }
+            // 5 start-light pods suspended beneath the bridge
+            for (int k = -2; k <= 2; k++) {
+                float lx = float(k) * 1.15f;
+                mb.box(gm, lx - 0.24f, 5.42f, -0.26f, lx + 0.24f, 5.80f, 0.26f, steel);
+                mb.box(gm, lx - 0.16f, 5.48f, -0.30f, lx + 0.16f, 5.72f, 0.30f, gRed);
+            }
+        }
+
+        // ---- 5. Night-remodeled grandstand near the start line (+n side, facing road) ----
+        {
+            const SplinePt& p = track.pts[0];
+            float bx = p.x + p.nx * (hw + 6.5f), bz = p.z + p.nz * (hw + 6.5f);
             float yaw = atan2f(p.tx, p.tz);
             Mat4 m = Mat4::mul(Mat4::translate(bx, 0.f, bz), Mat4::rotY(yaw));
-            Color stand = col(0x2B3038), seatA = col(0xC8102E), seatB = col(0xE8ECEF), roof = col(0x3B424D);
-            // stepped seating: 6 tiers stepping away from the road (+x local),
-            // each tier a tread + riser, plus a solid back wall.
+            Color stand = col(0x1E2330), seatA = col(0x2A3142), seatB = col(0x6B1F38), roof = col(0x161A25);
+            Color canopyNeon = colEmissive(0x22D8F2, 0.94f);
+            Color sideNeon = colEmissive(0xE84498, 0.92f);
+            // Stepped tiers rise away from the road along local -X (+n direction)
             for (int t = 0; t < 6; t++) {
-                float x0 = t * 1.4f, x1 = (t + 1) * 1.4f;
-                float y0 = t * 1.0f, y1 = (t + 1) * 1.0f;
+                float x0 = -float(t) * 1.4f, x1 = -float(t + 1) * 1.4f;
+                float y0 = float(t) * 0.95f, y1 = float(t + 1) * 0.95f;
                 float z0 = -22.f, z1 = 22.f;
-                float P[8][3];
-                float xs[2] = { x0, x1 }, ys[2] = { y0, y1 }, zs[2] = { z0, z1 };
-                for (int i = 0; i < 8; i++) {
-                    float lx = xs[i & 1], ly = ys[(i >> 1) & 1], lz = zs[(i >> 2) & 1];
-                    P[i][0] = m.m[0] * lx + m.m[4] * ly + m.m[8] * lz + m.m[12];
-                    P[i][1] = m.m[1] * lx + m.m[5] * ly + m.m[9] * lz + m.m[13];
-                    P[i][2] = m.m[2] * lx + m.m[6] * ly + m.m[10] * lz + m.m[14];
-                }
-                Color tc = (t % 2) ? seatA : seatB;
-                mb.quad3(P[2], P[3], P[7], P[6], tc);      // tread (top)
-                mb.quad3(P[0], P[2], P[6], P[4], stand);   // riser (front)
+                float P0[3], P1[3], P2[3], P3[3];
+                Color tc = (t % 2) ? seatB : seatA;
+                // tread
+                transformPoint(m, x0, y1, z0, P0);
+                transformPoint(m, x1, y1, z0, P1);
+                transformPoint(m, x1, y1, z1, P2);
+                transformPoint(m, x0, y1, z1, P3);
+                mb.quad3(P0, P1, P2, P3, tc);
+                // riser facing road (+X)
+                transformPoint(m, x0, y0, z0, P0);
+                transformPoint(m, x0, y1, z0, P1);
+                transformPoint(m, x0, y1, z1, P2);
+                transformPoint(m, x0, y0, z1, P3);
+                mb.quad3(P0, P1, P2, P3, stand);
             }
-            // side walls + back wall
-            Mat4 sm = Mat4::mul(m, Mat4::translate(4.2f, 0.f, 0.f));
-            mb.box(sm, -4.2f, 0.f, -22.4f, 4.2f, 6.4f, -22.f, stand);
-            mb.box(sm, -4.2f, 0.f, 22.f, 4.2f, 6.4f, 22.4f, stand);
-            mb.box(sm, 4.0f, 0.f, -22.4f, 4.4f, 6.4f, 22.4f, stand);
-            // roof + pillars
-            Mat4 rm = Mat4::mul(m, Mat4::translate(4.f, 10.5f, 0.f));
-            mb.box(rm, -7.f, 0.f, -23.f, 8.f, 0.3f, 23.f, roof);
+            // Side walls, solid back wall, and lit upper VIP skybox windows
+            mb.box(m, -8.8f, -0.5f, -22.5f, 0.2f, 6.2f, -22.0f, stand);
+            mb.box(m, -8.8f, -0.5f,  22.0f, 0.2f, 6.2f,  22.5f, stand);
+            mb.box(m, -9.0f, -0.5f, -22.5f, -8.4f, 9.6f, 22.5f, stand);
+            for (int k = -4; k <= 4; k++) {
+                float wz = float(k) * 4.4f;
+                Color vc = (k % 2 == 0) ? colEmissive(0xFFD684, 0.92f) : colEmissive(0xCBE4FF, 0.92f);
+                mb.box(m, -8.42f, 6.4f, wz - 1.55f, -8.28f, 8.2f, wz + 1.55f, vc);
+            }
+            // Roof canopy + front cyan neon edge + side geometric accents
+            mb.box(m, -9.4f, 9.6f, -23.0f, 1.2f, 10.0f, 23.0f, roof);
+            mb.box(m,  1.15f, 9.62f, -23.0f, 1.32f, 9.96f, 23.0f, canopyNeon);
+            mb.box(m, -8.6f, 5.75f, -22.62f, 0.1f, 6.05f, -22.48f, sideNeon);
+            mb.box(m, -8.6f, 5.75f,  22.48f, 0.1f, 6.05f,  22.62f, sideNeon);
             for (int k = -1; k <= 1; k++) {
-                Mat4 pm = Mat4::mul(m, Mat4::translate(0.2f, 0.f, k * 20.f));
-                mb.box(pm, -0.3f, 0.f, -0.3f, 0.3f, 10.5f, 0.3f, stand);
+                mb.box(m, -0.35f, 0.f, float(k) * 20.f - 0.28f, 0.20f, 9.6f, float(k) * 20.f + 0.28f, stand);
             }
         }
-        // floodlight towers around the circuit
-        for (int k = 0; k < 8; k++) {
-            int idx = (k * n / 8) % n;
-            const SplinePt& p = track.pts[idx];
-            float side = (k % 2) ? 1.f : -1.f;
-            float x = p.x + p.nx * side * (hw + 7.f), z = p.z + p.nz * side * (hw + 7.f);
-            float y = groundY(x, z);
-            Mat4 m = Mat4::translate(x, y, z);
-            mb.box(m, -0.18f, 0.f, -0.18f, 0.18f, 15.f, 0.18f, col(0x8A93A0));
-            Mat4 hm = Mat4::mul(m, Mat4::translate(0.f, 15.f, 0.f));
-            mb.box(hm, -1.6f, 0.f, -0.4f, 1.6f, 0.7f, 0.4f, col(0xD7DCE3));
-            mb.box(hm, -1.5f, 0.1f, -0.42f, 1.5f, 0.6f, 0.42f, col(0xFFF6D8));
-        }
-        // pit wall / garage building along the start straight (right side)
-        // low pit wall + garages along the start straight (right side)
+
+        // ---- 6. Night-remodeled pit / garage building (-n side, facing road) ----
         {
-            SplinePt p = track.pts[0];
-            float bx = p.x - p.nx * (hw + 20.f), bz = p.z - p.nz * (hw + 20.f);
+            const SplinePt& p = track.pts[0];
+            float bx = p.x - p.nx * (hw + 18.f), bz = p.z - p.nz * (hw + 18.f);
             float yaw = atan2f(p.tx, p.tz);
             Mat4 m = Mat4::mul(Mat4::translate(bx, 0.f, bz), Mat4::rotY(yaw));
-            // garage block: 4.2 m tall, set well back from the barriers
-            mb.box(m, -5.f, 0.f, -26.f, 5.f, 4.2f, 26.f, col(0xD5DAE2));
-            mb.box(m, -5.2f, 0.f, -26.2f, 5.2f, 0.6f, 26.2f, col(0xC8102E));
-            mb.box(m, -5.3f, 4.2f, -26.3f, 5.3f, 4.6f, 26.3f, col(0x6B7280));
+            Color body = col(0x1E2330), plinth = col(0x141822), roofCap = col(0x171B26);
+            Color bayGlow = colEmissive(0xE8C27A, 0.88f);
+            Color ctrlCool = colEmissive(0xCBE4FF, 0.94f);
+            Color ctrlWarm = colEmissive(0xFFD47A, 0.94f);
+            Color pitCyan = colEmissive(0x22E2F8, 0.94f);
+            Color pitAmber = colEmissive(0xFFA62B, 0.94f);
+
+            mb.boxNoBottom(m, -5.0f, -0.5f, -26.f, 5.0f, 6.8f, 26.f, body, roofCap);
+            mb.box(m, -5.2f, -0.5f, -26.2f, 5.2f, 0.55f, 26.2f, plinth);
+            mb.box(m, -5.3f, 6.8f, -26.3f, 5.3f, 7.25f, 26.3f, roofCap);
+
+            // Track-facing wall is local -X (since building sits on -n = local +X)
             for (int k = -3; k <= 3; k++) {
-                Mat4 dm = Mat4::mul(m, Mat4::translate(5.02f, 0.6f, k * 6.5f));
-                mb.box(dm, -0.05f, 0.f, -2.4f, 0.05f, 3.1f, 2.4f, col(0x3A4250));
+                float gz = float(k) * 6.6f;
+                // Illuminated pit garage bay
+                mb.box(m, -5.12f, 0.55f, gz - 2.35f, -4.96f, 3.45f, gz + 2.35f, plinth);
+                mb.box(m, -5.08f, 0.72f, gz - 2.15f, -4.98f, 3.28f, gz + 2.15f, bayGlow);
+                // Upper race-control windows
+                Color uc = (k % 2 == 0) ? ctrlCool : ctrlWarm;
+                mb.box(m, -5.10f, 4.35f, gz - 2.25f, -4.98f, 5.75f, gz + 2.25f, uc);
             }
+            // Geometric neon roofline signage blocks (no real brand text)
+            mb.box(m, -5.38f, 6.86f, -24.5f, -5.26f, 7.16f, -4.0f, pitCyan);
+            mb.box(m, -5.38f, 6.86f,  -2.5f, -5.26f, 7.16f,  2.5f, pitAmber);
+            mb.box(m, -5.38f, 6.86f,   4.0f, -5.26f, 7.16f, 24.5f, pitCyan);
         }
     }
 };
@@ -1193,9 +1815,11 @@ extern "C" {
 JNIEXPORT void JNICALL Java_com_neonrush_game_MainActivity_nativeInit(JNIEnv* env, jclass, jobject assets) { std::lock_guard<std::mutex> lock(gMutex);
     static bool done = false;
     if (!done) { g.init(); done = true; }
-    else { g.r.init(); } // recreate GPU resources after EGL context loss
+    else { g.r.init(); g.staticMeshDirty = true; } // recreate GPU resources after EGL context loss
     g.carAsset.load(AAssetManager_fromJava(env, assets));
-    LOGI("nativeInit done, detailed vehicle=%d", g.carAsset.ready());
+    if (!g.plateRgba.empty()) g.plateTexDirty = true;
+    LOGI("nativeInit done, detailed=%d su7=%d lynk08=%d",
+         g.carAsset.ready(), g.carAsset.hasModel(CarCustom::BODY_SU7), g.carAsset.hasModel(CarCustom::BODY_LYNK08));
 }
 
 JNIEXPORT void JNICALL Java_com_neonrush_game_MainActivity_nativeResize(JNIEnv*, jclass, jint w, jint h) { std::lock_guard<std::mutex> lock(gMutex);
@@ -1321,6 +1945,61 @@ JNIEXPORT jint JNICALL Java_com_neonrush_game_MainActivity_nativeCarDriveType(JN
 }
 JNIEXPORT jboolean JNICALL Java_com_neonrush_game_MainActivity_nativeReady(JNIEnv*, jclass) {
     return g.ready.load() ? JNI_TRUE : JNI_FALSE;
+}
+
+// ---- workshop customization & 3D showcase ----
+JNIEXPORT void JNICALL Java_com_neonrush_game_MainActivity_nativeEnterWorkshop(JNIEnv*, jclass) {
+    std::lock_guard<std::mutex> lock(gMutex);
+    g.enterWorkshop();
+}
+JNIEXPORT void JNICALL Java_com_neonrush_game_MainActivity_nativeExitWorkshop(JNIEnv*, jclass) {
+    std::lock_guard<std::mutex> lock(gMutex);
+    g.exitWorkshop();
+}
+JNIEXPORT void JNICALL Java_com_neonrush_game_MainActivity_nativeWorkshopDrag(JNIEnv*, jclass, jfloat dxRad, jfloat dyRad) {
+    std::lock_guard<std::mutex> lock(gMutex);
+    g.workshopDrag(dxRad, dyRad);
+}
+JNIEXPORT void JNICALL Java_com_neonrush_game_MainActivity_nativeWorkshopFocus(JNIEnv*, jclass, jint tabIndex) {
+    std::lock_guard<std::mutex> lock(gMutex);
+    g.workshopFocus(tabIndex);
+}
+JNIEXPORT void JNICALL Java_com_neonrush_game_MainActivity_nativeWorkshopShowExhaust(JNIEnv*, jclass, jboolean show) {
+    std::lock_guard<std::mutex> lock(gMutex);
+    g.wsShowExhaust = (show == JNI_TRUE);
+}
+JNIEXPORT void JNICALL Java_com_neonrush_game_MainActivity_nativeSetWorkshopConfig(
+        JNIEnv*, jclass, jint bodyModel, jint paintRgb, jint wrapStyle, jint spoilerStyle,
+        jint wheelStyle, jint wheelColor, jint underglowColor, jint exhaustColor) {
+    std::lock_guard<std::mutex> lock(gMutex);
+    CarCustom::Config cfg{};
+    cfg.bodyModel = bodyModel;
+    cfg.paintRgb = static_cast<uint32_t>(paintRgb) & 0xFFFFFFu;
+    cfg.wrapStyle = wrapStyle;
+    cfg.spoilerStyle = spoilerStyle;
+    cfg.wheelStyle = wheelStyle;
+    cfg.wheelColor = wheelColor;
+    cfg.underglowColor = underglowColor;
+    cfg.exhaustColor = exhaustColor;
+    g.setPlayerCustom(cfg);
+}
+JNIEXPORT void JNICALL Java_com_neonrush_game_MainActivity_nativeSetPlateTexture(
+        JNIEnv* env, jclass, jintArray argbPixels, jint w, jint h) {
+    if (!argbPixels || w <= 0 || h <= 0 || w > 1024 || h > 512) return;
+    const jsize expected = w * h;
+    if (env->GetArrayLength(argbPixels) < expected) return;
+    std::vector<jint> tmp(static_cast<size_t>(expected));
+    env->GetIntArrayRegion(argbPixels, 0, expected, tmp.data());
+    std::vector<uint8_t> rgba(static_cast<size_t>(expected) * 4);
+    for (jsize i = 0; i < expected; i++) {
+        const uint32_t p = static_cast<uint32_t>(tmp[size_t(i)]);
+        rgba[size_t(i) * 4 + 0] = static_cast<uint8_t>((p >> 16) & 0xFFu); // R
+        rgba[size_t(i) * 4 + 1] = static_cast<uint8_t>((p >> 8) & 0xFFu);  // G
+        rgba[size_t(i) * 4 + 2] = static_cast<uint8_t>(p & 0xFFu);         // B
+        rgba[size_t(i) * 4 + 3] = static_cast<uint8_t>((p >> 24) & 0xFFu); // A
+    }
+    std::lock_guard<std::mutex> lock(gMutex);
+    g.setPlateTexture(rgba.data(), w, h);
 }
 
 } // extern "C"

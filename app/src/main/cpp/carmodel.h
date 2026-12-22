@@ -272,7 +272,7 @@ static inline void buildCarMesh(MeshBatch& mb, const Mat4& root, Color paint, Co
 
     // --- lights ---
     {
-        Color cHead = col(0xFFF7E4), cTail = col(0xB01020);
+        Color cHead = colEmissive(0xFFF5DC), cTail = colEmissive(0xE01828);
         for (int side = -1; side <= 1; side += 2) {
             Mat4 hxf = Mat4::mul(root, Mat4::translate(side * (d.halfW * 0.58f), d.beltH * 0.74f, 2.20f));
             mb.box(hxf, -0.20f, -0.05f, -0.05f, 0.20f, 0.05f, 0.05f, headlights ? cHead : col(0xE8EEF5));
