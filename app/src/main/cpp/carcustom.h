@@ -8,7 +8,9 @@ namespace CarCustom {
 static constexpr int BODY_SU7 = 0;
 static constexpr int BODY_LYNK08 = 1;
 static constexpr int BODY_FERRARI458 = 2;
-static constexpr int BODY_COUNT = 3;
+static constexpr int BODY_MODEL3 = 3;
+static constexpr int BODY_MODELY = 4;
+static constexpr int BODY_COUNT = 5;
 
 static constexpr int WRAP_SOLID = 0;
 static constexpr int WRAP_GRADIENT = 1;
@@ -150,11 +152,11 @@ static inline QualityBudget qualityBudget(int tier) {
 static inline WorkshopQuality workshopQuality(int tier) {
     switch (clampInt(tier, 0, QUALITY_COUNT - 1)) {
         case QUALITY_LOW:
-            return { false, false, false, 0.45f, 1.00f, 1.00f, 1.00f };
+            return { false, false, false, 0.62f, 1.00f, 1.00f, 1.00f };
         case QUALITY_MEDIUM:
-            return { true,  false, true,  0.78f, 0.56f, 0.88f, 0.88f };
+            return { true,  false, true,  0.92f, 0.52f, 0.86f, 0.86f };
         default:
-            return { true,  true,  true,  1.00f, 0.46f, 0.84f, 0.84f };
+            return { true,  true,  true,  1.00f, 0.42f, 0.82f, 0.82f };
     }
 }
 
@@ -238,6 +240,62 @@ struct VehicleMounts {
 };
 
 static inline VehicleMounts vehicleMounts(int bodyModel) {
+    if (bodyModel == BODY_MODELY) {
+        // Measured from normalized TeslaModelY.glb (1.922 x 1.563 x 4.500 m):
+        //   Wheel centers: FL(+0.731,0.377,+1.389), FR(-0.731,0.377,+1.389),
+        //                  RL(+0.731,0.377,-1.344), RR(-0.731,0.377,-1.344)
+        //   Tire outer diam 0.753m (r=0.377m); Uberturbine rim outer diam 0.543m, width 0.256m
+        //   Rear hatchback lip at Z=-2.11m, Y=1.182m; rear tailgate plate recess at Y=0.730m, Z=-2.254m
+        return {
+            {
+                {  0.731f, 0.377f,  1.389f },
+                { -0.731f, 0.377f,  1.389f },
+                {  0.731f, 0.377f, -1.344f },
+                { -0.731f, 0.377f, -1.344f },
+            },
+            0.543f,
+            0.256f,
+            0.377f,
+            { 0.f, 1.182f, -2.11f },
+            1.24f,
+            0.03f,
+            { 0.f, 0.730f, -2.254f },
+            0.210f,
+            0.058f,
+            0.04f,
+            0.46f,
+            0.28f,
+            -2.23f,
+        };
+    }
+    if (bodyModel == BODY_MODEL3) {
+        // Measured from normalized TeslaModel3.glb (2.010 x 1.396 x 4.500 m):
+        //   Wheel centers: FL(+0.771,0.352,+1.485), FR(-0.771,0.352,+1.485),
+        //                  RL(+0.771,0.352,-1.347), RR(-0.771,0.352,-1.347)
+        //   Tire outer diam 0.704m (r=0.352m); Sport rim outer diam 0.554m, width 0.229m
+        //   Rear trunk ducktail deck at Z=-2.06m, Y=1.072m; rear trunk plate recess at Y=0.720m, Z=-2.254m
+        return {
+            {
+                {  0.771f, 0.352f,  1.485f },
+                { -0.771f, 0.352f,  1.485f },
+                {  0.771f, 0.352f, -1.347f },
+                { -0.771f, 0.352f, -1.347f },
+            },
+            0.554f,
+            0.229f,
+            0.352f,
+            { 0.f, 1.072f, -2.06f },
+            1.34f,
+            0.01f,
+            { 0.f, 0.720f, -2.254f },
+            0.210f,
+            0.058f,
+            0.04f,
+            0.44f,
+            0.25f,
+            -2.22f,
+        };
+    }
     if (bodyModel == BODY_FERRARI458) {
         // Measured from normalized Ferrari458-preview/race.glb (2.245 x 1.195 x 4.500 m):
         //   P_Zero__vulcanised_rubber centers: FL(+0.833,0.352,+1.151), FR(-0.820,0.352,+1.150),
@@ -316,6 +374,40 @@ static inline VehicleMounts vehicleMounts(int bodyModel) {
 }
 
 static inline VehicleInteract vehicleInteract(int bodyModel) {
+    if (bodyModel == BODY_MODELY) {
+        return {
+            true, true, true, true,
+            {  0.830f, 0.680f,  0.880f },
+            { -0.830f, 0.680f,  0.880f },
+            {  0.835f, 0.720f, -0.230f },
+            { -0.835f, 0.720f, -0.230f },
+            {  0.000f, 1.025f,  1.110f },
+            {  0.000f, 1.410f, -1.275f },
+            0.90f,
+            0.56f,
+            0.80f,
+            { {  0.68f, 0.82f, 1.88f }, { -0.68f, 0.82f, 1.88f } },
+            { {  0.58f, 1.00f, -2.08f }, { -0.58f, 1.00f, -2.08f } },
+            false
+        };
+    }
+    if (bodyModel == BODY_MODEL3) {
+        return {
+            true, true, true, true,
+            {  0.845f, 0.620f,  0.960f },
+            { -0.845f, 0.620f,  0.960f },
+            {  0.845f, 0.640f, -0.175f },
+            { -0.845f, 0.640f, -0.175f },
+            {  0.000f, 0.915f,  1.080f },
+            {  0.000f, 1.095f, -1.720f },
+            0.92f,
+            0.56f,
+            0.76f,
+            { {  0.64f, 0.71f, 1.86f }, { -0.64f, 0.71f, 1.86f } },
+            { {  0.55f, 0.89f, -2.04f }, { -0.55f, 0.89f, -2.04f } },
+            false
+        };
+    }
     if (bodyModel == BODY_FERRARI458) {
         return {
             true, false, true, true,

@@ -419,6 +419,7 @@ struct Game {
     float wsDist = Workshop::MENU_DIST;
     float wsTgtX = 0.f, wsTgtY = Workshop::MENU_TARGET_Y, wsTgtZ = 0.f;
     float wsFov = 42.f;
+    float wsProjShiftX = Workshop::MENU_PROJ_SHIFT_X;
     float wsTargetYaw = Workshop::DEFAULT_YAW;
     float wsTargetPitch = Workshop::DEFAULT_PITCH;
     float wsTargetDist = Workshop::DEFAULT_DIST;
@@ -569,6 +570,7 @@ struct Game {
         wsPitch = Workshop::MENU_PITCH;
         wsDist = Workshop::MENU_DIST;
         wsTgtX = 0.f; wsTgtY = Workshop::MENU_TARGET_Y; wsTgtZ = 0.f;
+        wsProjShiftX = Workshop::MENU_PROJ_SHIFT_X;
         wsUseTargetCam = false;
         wsInteract = {};
         state = ST_MENU;
@@ -789,10 +791,13 @@ struct Game {
             wsTgtY = lerpf(wsTgtY, 0.56f, k);
             wsTgtZ = lerpf(wsTgtZ, 1.05f, k);
             wsFov = lerpf(wsFov, 57.f, e * 0.55f + k * 0.35f);
+            wsProjShiftX = lerpf(wsProjShiftX, 0.f, k * 1.6f);
             return;
         }
 
-        wsFov = lerpf(wsFov, 42.f, k);
+        const float targetShiftX = inWorkshop ? 0.f : Workshop::MENU_PROJ_SHIFT_X;
+        wsProjShiftX = lerpf(wsProjShiftX, targetShiftX, k);
+        wsFov = lerpf(wsFov, inWorkshop ? 42.f : 40.f, k);
         if (wsUseTargetCam) {
             float diff = wsTargetYaw - wsYaw;
             while (diff > PI) diff -= 2.f * PI;
@@ -1483,12 +1488,10 @@ struct Game {
             if (isPl) {
                 drawCfg = playerCustom;
             } else {
-                // Mix Xiaomi SU7, Lynk & Co 08, and Ferrari 458 across AI opponents!
-                int slot = i % CarCustom::BODY_COUNT;
-                if (slot == CarCustom::BODY_FERRARI458 && carAsset.hasModel(CarCustom::BODY_FERRARI458)) {
-                    drawCfg.bodyModel = CarCustom::BODY_FERRARI458;
-                } else if (slot == CarCustom::BODY_LYNK08 && carAsset.hasModel(CarCustom::BODY_LYNK08)) {
-                    drawCfg.bodyModel = CarCustom::BODY_LYNK08;
+                // Mix all 5 realistic vehicles (SU7, Lynk 08, Ferrari 458, Model 3, Model Y) across AI rivals!
+                int slot = (i + playerCustom.bodyModel) % CarCustom::BODY_COUNT;
+                if (carAsset.hasModel(slot)) {
+                    drawCfg.bodyModel = slot;
                 } else {
                     drawCfg.bodyModel = CarCustom::BODY_SU7;
                 }
@@ -1612,6 +1615,8 @@ struct Game {
         r.skyTime = time;
 
         Mat4 proj = Mat4::perspective(fov, aspect, 0.25f, 44.f);
+        // Smooth off-axis horizontal shift: frames car in left ~60% showcase on menu, centered in workshop/launch
+        proj.m[8] = wsProjShiftX;
         Mat4 view = Mat4::lookAt(ex, ey, ez, tgtX, tgtY, tgtZ, 0.f, 1.f, 0.f);
         Mat4 vp = Mat4::mul(proj, view);
 
@@ -1678,8 +1683,9 @@ struct Game {
 
         r.uploadMesh();
 
-        // ---- Bind FXAA offscreen FBO (bypassed automatically on Low tier or unsupported GPUs) ----
-        r.beginScenePass(qBudget.aaMode);
+        // ---- Bind FXAA offscreen FBO (home/workshop single-car close-up upgrades Medium -> High FXAA+sharpen) ----
+        const int srAaMode = (qualityTier >= CarCustom::QUALITY_MEDIUM) ? 2 : qBudget.aaMode;
+        r.beginScenePass(srAaMode);
 
         // ---- Pass 0: Clear enclosed dark tuning-shop framebuffer ----
         r.beginShowroomFrame();
@@ -1739,7 +1745,7 @@ struct Game {
         r.drawFx();
 
         // ---- Resolve FXAA onto default framebuffer 0 ----
-        r.resolveAaPass(qBudget.aaMode);
+        r.resolveAaPass(srAaMode);
 
         // Restore race fog defaults for when user exits workshop
         r.fogStart = 125.f;
@@ -1867,13 +1873,14 @@ struct Game {
         out[2] = m.m[2] * lx + m.m[6] * ly + m.m[10] * lz + m.m[14];
     }
 
-    // Soft layered translucent elliptical ground shadow under each car.
+    // Soft feathered 2-layer grounded contact shadow under each race car (dark core -> zero-alpha penumbra).
     static void buildCarShadow(MeshBatch& alphaFx, const Mat4& root) {
-        const int segs = 12;
-        const float yOuter = 0.018f;
+        const int segs = 14;
+        const float yOuter = 0.017f;
         const float yInner = 0.021f;
-        const Color outerCol = { 0.01f, 0.015f, 0.03f, 0.28f };
-        const Color innerCol = { 0.01f, 0.015f, 0.03f, 0.44f };
+        const Color outerCenter = { 0.008f, 0.012f, 0.024f, 0.42f };
+        const Color innerCenter = { 0.006f, 0.010f, 0.020f, 0.68f };
+        const Color edgeZero    = { 0.008f, 0.012f, 0.024f, 0.00f };
         float centerOut[3], centerIn[3];
         transformPoint(root, 0.f, yOuter, 0.f, centerOut);
         transformPoint(root, 0.f, yInner, 0.f, centerIn);
@@ -1883,13 +1890,17 @@ struct Game {
             float c0 = cosf(a0), s0 = sinf(a0);
             float c1 = cosf(a1), s1 = sinf(a1);
             float o0[3], o1[3], i0[3], i1[3];
-            transformPoint(root, c0 * 1.24f, yOuter, s0 * 2.48f, o0);
-            transformPoint(root, c1 * 1.24f, yOuter, s1 * 2.48f, o1);
-            alphaFx.tri(centerOut[0], centerOut[1], centerOut[2], o0[0], o0[1], o0[2], o1[0], o1[1], o1[2], 0.f, 1.f, 0.f, outerCol);
+            transformPoint(root, c0 * 1.38f, yOuter, s0 * 2.66f, o0);
+            transformPoint(root, c1 * 1.38f, yOuter, s1 * 2.66f, o1);
+            alphaFx.vert(centerOut[0], centerOut[1], centerOut[2], 0.f, 1.f, 0.f, outerCenter);
+            alphaFx.vert(o0[0], o0[1], o0[2], 0.f, 1.f, 0.f, edgeZero);
+            alphaFx.vert(o1[0], o1[1], o1[2], 0.f, 1.f, 0.f, edgeZero);
 
-            transformPoint(root, c0 * 0.94f, yInner, s0 * 2.04f, i0);
-            transformPoint(root, c1 * 0.94f, yInner, s1 * 2.04f, i1);
-            alphaFx.tri(centerIn[0], centerIn[1], centerIn[2], i0[0], i0[1], i0[2], i1[0], i1[1], i1[2], 0.f, 1.f, 0.f, innerCol);
+            transformPoint(root, c0 * 1.02f, yInner, s0 * 2.18f, i0);
+            transformPoint(root, c1 * 1.02f, yInner, s1 * 2.18f, i1);
+            alphaFx.vert(centerIn[0], centerIn[1], centerIn[2], 0.f, 1.f, 0.f, innerCenter);
+            alphaFx.vert(i0[0], i0[1], i0[2], 0.f, 1.f, 0.f, edgeZero);
+            alphaFx.vert(i1[0], i1[1], i1[2], 0.f, 1.f, 0.f, edgeZero);
         }
     }
 
@@ -2047,6 +2058,12 @@ struct Game {
         } else if (kind == CarAsset::ModelKind::Ferrari458) {
             const auto m = CarCustom::vehicleMounts(CarCustom::BODY_FERRARI458);
             nozzleX = m.exhaustX; nozzleY = m.exhaustY; nozzleZ = m.exhaustZ;
+        } else if (kind == CarAsset::ModelKind::TeslaModel3) {
+            const auto m = CarCustom::vehicleMounts(CarCustom::BODY_MODEL3);
+            nozzleX = m.exhaustX; nozzleY = m.exhaustY; nozzleZ = m.exhaustZ;
+        } else if (kind == CarAsset::ModelKind::TeslaModelY) {
+            const auto m = CarCustom::vehicleMounts(CarCustom::BODY_MODELY);
+            nozzleX = m.exhaustX; nozzleY = m.exhaustY; nozzleZ = m.exhaustZ;
         }
         const int segs = 6;
         for (int side = -1; side <= 1; side += 2) {
@@ -2179,6 +2196,29 @@ struct Game {
                 transformPoint(root, s * 0.80f, barY + 0.032f, -1.980f, C);
                 transformPoint(root, s * 0.62f, barY + 0.032f, -2.195f, D);
                 fx.quad3(A, B, C, D, core);
+            }
+            return;
+        }
+        if (kind == CarAsset::ModelKind::TeslaModel3 || kind == CarAsset::ModelKind::TeslaModelY) {
+            // Tesla Model 3 & Model Y iconic C-shaped left/right LED taillights
+            const bool isY = (kind == CarAsset::ModelKind::TeslaModelY);
+            const float ly = isY ? 0.995f : 0.888f;
+            const float lz = isY ? -2.145f : -2.125f;
+            const float lx = isY ? 0.56f : 0.54f;
+            float A[3], B[3], C[3], D[3];
+            for (int side = -1; side <= 1; side += 2) {
+                const float s = float(side);
+                transformPoint(root, s * (lx - 0.16f), ly - 0.055f, lz, A);
+                transformPoint(root, s * (lx + 0.14f), ly - 0.055f, lz + 0.09f, B);
+                transformPoint(root, s * (lx + 0.14f), ly + 0.055f, lz + 0.09f, C);
+                transformPoint(root, s * (lx - 0.16f), ly + 0.055f, lz, D);
+                fx.quad3(A, B, C, D, core);
+
+                transformPoint(root, s * (lx - 0.22f), ly - 0.115f, lz - 0.025f, A);
+                transformPoint(root, s * (lx + 0.20f), ly - 0.115f, lz + 0.065f, B);
+                transformPoint(root, s * (lx + 0.20f), ly + 0.115f, lz + 0.065f, C);
+                transformPoint(root, s * (lx - 0.22f), ly + 0.115f, lz - 0.025f, D);
+                fx.quad3(A, B, C, D, halo);
             }
             return;
         }
@@ -3015,9 +3055,10 @@ JNIEXPORT void JNICALL Java_com_neonrush_game_MainActivity_nativeInit(JNIEnv* en
     else { g.r.init(); g.staticMeshDirty = true; g.showroomBuiltQuality = -1; g.appliedAnisoTier = -1; } // recreate GPU resources after EGL context loss
     g.carAsset.load(g.assetMgr);
     if (!g.plateRgba.empty()) g.plateTexDirty = true;
-    LOGI("nativeInit done, detailed=%d su7=%d lynk08=%d ferrari=%d",
+    LOGI("nativeInit done, detailed=%d su7=%d lynk08=%d ferrari=%d model3=%d modely=%d",
          g.carAsset.ready(), g.carAsset.hasModel(CarCustom::BODY_SU7),
-         g.carAsset.hasModel(CarCustom::BODY_LYNK08), g.carAsset.hasModel(CarCustom::BODY_FERRARI458));
+         g.carAsset.hasModel(CarCustom::BODY_LYNK08), g.carAsset.hasModel(CarCustom::BODY_FERRARI458),
+         g.carAsset.hasModel(CarCustom::BODY_MODEL3), g.carAsset.hasModel(CarCustom::BODY_MODELY));
 }
 
 JNIEXPORT void JNICALL Java_com_neonrush_game_MainActivity_nativeResize(JNIEnv*, jclass, jint w, jint h) { std::lock_guard<std::mutex> lock(gMutex);

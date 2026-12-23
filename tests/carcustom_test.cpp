@@ -83,7 +83,8 @@ static void testSanitizeBounds() {
     dirty.exhaustColor = -9;
 
     CarCustom::Config clean = CarCustom::sanitize(dirty);
-    assert(clean.bodyModel == CarCustom::BODY_FERRARI458);
+    assert(CarCustom::BODY_COUNT == 5);
+    assert(clean.bodyModel == CarCustom::BODY_MODELY);
     assert(clean.bodyModel == CarCustom::BODY_COUNT - 1);
     assert(clean.paintRgb == 0x123456u);
     assert(clean.wrapStyle == 0);
@@ -92,6 +93,13 @@ static void testSanitizeBounds() {
     assert(clean.wheelColor == CarCustom::WHEEL_COL_COUNT - 1);
     assert(clean.underglowColor == CarCustom::UNDERGLOW_COUNT - 1);
     assert(clean.exhaustColor == 0);
+
+    // Legacy save compatibility: existing body indices 0..2 survive sanitize unchanged
+    for (int legacyBody = 0; legacyBody <= CarCustom::BODY_FERRARI458; legacyBody++) {
+        CarCustom::Config leg{};
+        leg.bodyModel = legacyBody;
+        assert(CarCustom::sanitize(leg).bodyModel == legacyBody);
+    }
 }
 
 static void testPalettesDistinct() {
@@ -152,11 +160,17 @@ static void testVehicleMountsSanity() {
     const auto su7 = CarCustom::vehicleMounts(CarCustom::BODY_SU7);
     const auto lynk = CarCustom::vehicleMounts(CarCustom::BODY_LYNK08);
     const auto ferrari = CarCustom::vehicleMounts(CarCustom::BODY_FERRARI458);
+    const auto model3 = CarCustom::vehicleMounts(CarCustom::BODY_MODEL3);
+    const auto modely = CarCustom::vehicleMounts(CarCustom::BODY_MODELY);
     assert(lynk.spoilerPos[1] > su7.spoilerPos[1] + 0.4f);
     assert(lynk.rimDiam > su7.rimDiam);
     // Ferrari 458 is wider track with center exhaust close to X=0
     assert(ferrari.wheelPos[0][0] > su7.wheelPos[0][0]);
     assert(ferrari.exhaustX < su7.exhaustX);
+    // Tesla Model Y SUV sits higher than Model 3 sedan with taller spoiler & tire radius
+    assert(modely.spoilerPos[1] > model3.spoilerPos[1] + 0.08f);
+    assert(modely.wheelRadius > model3.wheelRadius);
+    assert(model3.platePos[1] > 0.70f && modely.platePos[1] > 0.70f);
 }
 
 static void testVehicleInteractAndAnimation() {
@@ -174,7 +188,8 @@ static void testVehicleInteractAndAnimation() {
         assert(inter.headlightPos[0][2] > 1.6f);
         assert(inter.taillightPos[0][0] > 0.5f && inter.taillightPos[1][0] < -0.5f);
         assert(inter.taillightPos[0][2] < -1.9f);
-        assert(inter.fullWidthTaillight == (body != CarCustom::BODY_FERRARI458));
+        const bool expectFullWidth = (body == CarCustom::BODY_SU7 || body == CarCustom::BODY_LYNK08);
+        assert(inter.fullWidthTaillight == expectFullWidth);
     }
 
     // Smooth open & close animation monotonically approaches target within [0, 1]
@@ -299,7 +314,11 @@ static void testWorkshopQualityAndShowroom() {
         verifyBatch(flash);
     }
 
-    // Contact shadows for all 3 vehicles: valid triangles, safe 16-bit depth lift above turntable, feathered edges.
+    // Left-60% home menu showcase framing: close-up hero distance & off-axis horizontal shift
+    assert(Workshop::MENU_DIST > Workshop::MIN_DIST && Workshop::MENU_DIST < 6.0f);
+    assert(Workshop::MENU_PROJ_SHIFT_X > 0.20f && Workshop::MENU_PROJ_SHIFT_X < 0.50f);
+
+    // Contact shadows for all 5 vehicles: valid triangles, safe 16-bit depth lift above turntable, feathered edges.
     for (int body = 0; body < CarCustom::BODY_COUNT; body++) {
         MeshBatch sh;
         Workshop::buildWorkshopContactShadow(sh, Mat4::identity(), body);
@@ -342,9 +361,9 @@ static void testProceduralTextures() {
         return sum / double(a.w * a.h * 3);
     };
 
-    // 1. Bespoke headlights & taillights for all 3 vehicles: distinct patterns, non-white OFF base, crisp ON emission
-    ProcTex::TextureTriplet hl[3], tl[3];
-    for (int b = 0; b < 3; b++) {
+    // 1. Bespoke headlights & taillights for all 5 vehicles: distinct patterns, non-white OFF base, crisp ON emission
+    ProcTex::TextureTriplet hl[CarCustom::BODY_COUNT], tl[CarCustom::BODY_COUNT];
+    for (int b = 0; b < CarCustom::BODY_COUNT; b++) {
         hl[b] = ProcTex::generateHeadlightTextures(b, 128);
         tl[b] = ProcTex::generateTaillightTextures(b, 128);
         verifyNormalMap(hl[b].normal);
@@ -366,13 +385,21 @@ static void testProceduralTextures() {
         assert(hlEmitBright > 250);
         assert(tlEmitRed > 250);
     }
-    // Verify all 3 vehicles have distinctly shaped headlight & taillight cavities
+    // Verify distinct headlight & taillight cavities across SU7, Lynk08, Ferrari458, Model 3, and Model Y
     assert(diffImages(hl[0].emissive, hl[1].emissive) > 8.0);
     assert(diffImages(hl[0].emissive, hl[2].emissive) > 8.0);
     assert(diffImages(hl[1].emissive, hl[2].emissive) > 8.0);
+    assert(diffImages(hl[0].emissive, hl[3].emissive) > 8.0);
+    assert(diffImages(hl[1].emissive, hl[3].emissive) > 8.0);
+    assert(diffImages(hl[2].emissive, hl[3].emissive) > 8.0);
+    assert(diffImages(hl[3].emissive, hl[4].emissive) > 1.5);
     assert(diffImages(tl[0].emissive, tl[1].emissive) > 8.0);
     assert(diffImages(tl[0].emissive, tl[2].emissive) > 8.0);
     assert(diffImages(tl[1].emissive, tl[2].emissive) > 8.0);
+    assert(diffImages(tl[0].emissive, tl[3].emissive) > 8.0);
+    assert(diffImages(tl[1].emissive, tl[3].emissive) > 8.0);
+    assert(diffImages(tl[2].emissive, tl[3].emissive) > 8.0);
+    assert(diffImages(tl[3].emissive, tl[4].emissive) > 1.5);
 
     // 2. Tire tread+sidewall, brushed rim+hubcap, cross-drilled brake rotor
     auto tire = ProcTex::generateTireTextures(256);

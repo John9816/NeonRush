@@ -34,12 +34,14 @@ static constexpr float MIN_DIST = 3.15f;
 static constexpr float MAX_DIST = 8.20f;
 static constexpr float AUTO_ORBIT_SPEED = 0.18f;
 
-// Immersive main-menu showcase camera defaults (slightly wider hero framing, slow drift orbit).
-static constexpr float MENU_YAW = 0.58f;
-static constexpr float MENU_PITCH = 0.165f;
-static constexpr float MENU_DIST = 6.55f;
-static constexpr float MENU_TARGET_Y = 0.24f;
+// Immersive main-menu left-panel showcase camera defaults (close-up hero framing in left ~60% viewport).
+static constexpr float MENU_YAW = 0.62f;
+static constexpr float MENU_PITCH = 0.140f;
+static constexpr float MENU_DIST = 5.45f;
+static constexpr float MENU_TARGET_Y = 0.28f;
 static constexpr float MENU_ORBIT_SPEED = 0.11f;
+// Off-axis projection shift (proj.m[8]) centering the car at ~33% screen X (left 60% showcase zone).
+static constexpr float MENU_PROJ_SHIFT_X = 0.34f;
 
 // Per-tab camera focus target (yaw, pitch, distance, lookAt target).
 struct FocusPreset {
@@ -844,16 +846,23 @@ static inline void addFeatheredOval(MeshBatch& alphaFx, const Mat4& root,
     }
 }
 
-// Multi-layered soft contact shadow tailored to each vehicle's exact wheel footprint.
+// Multi-layered soft contact shadow tailored to each vehicle's exact wheel footprint & track width.
 static inline void buildWorkshopContactShadow(MeshBatch& alphaFx, const Mat4& root, int bodyModel) {
     const CarCustom::VehicleMounts mounts = CarCustom::vehicleMounts(bodyModel);
-    addFeatheredOval(alphaFx, root, 0.f, 0.0045f, -0.04f, 1.42f, 2.66f, 0.44f, 24);
-    addFeatheredOval(alphaFx, root, 0.f, 0.0055f, -0.04f, 1.02f, 2.22f, 0.66f, 24);
+    const float trackHalf = 0.5f * (fabsf(mounts.wheelPos[0][0]) + fabsf(mounts.wheelPos[1][0]));
+    const float bodyRx = trackHalf + 0.34f;
+    // 1. Wide ambient penumbra + dense chassis core AO + deep underbody sill shadow
+    addFeatheredOval(alphaFx, root, 0.f, 0.0040f, -0.02f, bodyRx + 0.36f, 2.72f, 0.40f, 24);
+    addFeatheredOval(alphaFx, root, 0.f, 0.0050f, -0.02f, bodyRx,         2.32f, 0.68f, 24);
+    addFeatheredOval(alphaFx, root, 0.f, 0.0058f, -0.02f, trackHalf * 0.94f, 1.96f, 0.80f, 20);
+    // 2. Per-tire deep grounded contact patches (outer rubber penumbra + razor-tight contact pad)
     for (int w = 0; w < 4; w++) {
         const float wx = mounts.wheelPos[w][0];
         const float wz = mounts.wheelPos[w][2];
-        addFeatheredOval(alphaFx, root, wx, 0.0065f, wz, 0.34f, 0.56f, 0.48f, 16);
-        addFeatheredOval(alphaFx, root, wx, 0.0075f, wz, 0.21f, 0.35f, 0.86f, 16);
+        const float tireR = mounts.wheelRadius;
+        addFeatheredOval(alphaFx, root, wx, 0.0066f, wz, 0.34f, tireR * 1.55f, 0.54f, 16);
+        addFeatheredOval(alphaFx, root, wx, 0.0074f, wz, 0.22f, tireR * 0.98f, 0.92f, 16);
+        addFeatheredOval(alphaFx, root, wx, 0.0080f, wz, 0.14f, tireR * 0.56f, 0.96f, 12);
     }
 }
 

@@ -131,7 +131,8 @@ static inline float catmullRom(float p0, float p1, float p2, float p3, float t) 
 
 // ---------------------------------------------------------------------------
 // 1. Vehicle-Specific Procedural Headlight Cavity Textures (256x256)
-//    bodyModel: 0 = Xiaomi SU7, 1 = Lynk & Co 08, 2 = Ferrari 458
+//    bodyModel: 0 = Xiaomi SU7, 1 = Lynk & Co 08, 2 = Ferrari 458,
+//               3 = Tesla Model 3, 4 = Tesla Model Y
 //    UV convention: u in [0,1] runs inner->outer across single lamp unit;
 //                   v in [0,1] runs bottom->top across lamp height.
 // ---------------------------------------------------------------------------
@@ -301,6 +302,77 @@ static inline TextureTriplet generateHeadlightTextures(int bodyModel, int size =
                     eg += seg * 0.21f;
                     eb += seg * 0.02f;
                 }
+            } else if (bodyModel == 3 || bodyModel == 4) {
+                // ---- TESLA MODEL 3 (3) & MODEL Y (4): Slim Swept-Back Matrix LED Headlight ----
+                const bool isModelY = (bodyModel == 4);
+                // Signature sleek upper DRL light blade sweeping outward & upward (subtle hockey-stick brow)
+                float browY0 = isModelY ? 0.68f : 0.66f;
+                float browY1 = isModelY ? 0.80f : 0.78f;
+                float dBrow1 = sdSeg(u, v, 0.08f, browY0, 0.62f, browY0 + 0.05f);
+                float dBrow2 = sdSeg(u, v, 0.62f, browY0 + 0.05f, 0.93f, browY1);
+                // Lower subtle contour blade framing the dark projector trough
+                float dLowBlade = sdSeg(u, v, 0.12f, 0.26f, 0.86f, 0.32f);
+                float dDrl = std::min(dBrow1, dBrow2);
+                float drlW = isModelY ? 0.024f : 0.019f;
+                float drlCore = 1.f - smooth(drlW, drlW + 0.018f, dDrl);
+                float drlHalo = 1.f - smooth(drlW + 0.012f, drlW + 0.060f, dDrl);
+                float drlHousing = 1.f - smooth(drlW + 0.014f, drlW + 0.036f, dDrl);
+                float lowCore = (1.f - smooth(0.012f, 0.024f, dLowBlade)) * 0.72f;
+
+                // Machined satin-silver optical diffuser blade visible when OFF
+                br = lerpf(br, 0.44f, drlHousing * 0.85f);
+                bg = lerpf(bg, 0.48f, drlHousing * 0.85f);
+                bb = lerpf(bb, 0.54f, drlHousing * 0.85f);
+                hVal = std::max(hVal, 0.54f + 0.32f * drlHousing);
+
+                // Dark recessed horizontal reflector trough with crisp chrome dividers
+                float trough = 1.f - smooth(0.16f, 0.22f, fabsf(v - 0.48f));
+                br = lerpf(br, 0.028f, trough * 0.75f);
+                bg = lerpf(bg, 0.034f, trough * 0.75f);
+                bb = lerpf(bb, 0.044f, trough * 0.75f);
+
+                // Twin crisp rectangular/oval LED matrix projector modules (outer low-beam + inner high-beam)
+                const float podXs[2] = { 0.36f, 0.70f };
+                const float podY = isModelY ? 0.47f : 0.48f;
+                const float boxW = isModelY ? 0.108f : 0.098f;
+                const float boxH = isModelY ? 0.105f : 0.088f;
+                for (int k = 0; k < 2; k++) {
+                    float dx = u - podXs[k], dy = v - podY;
+                    float r = sqrtf(dx * dx + dy * dy);
+                    float bDist = sdBox(dx, dy, boxW, boxH);
+                    float shroud = 1.f - smooth(0.0f, 0.018f, fabsf(bDist));
+                    float lens = 1.f - smooth(0.0f, 0.014f, bDist + 0.014f);
+                    float fresnel = 0.5f + 0.5f * cosf(r * 195.f);
+                    float core = 1.f - smooth(0.018f, 0.056f, r);
+
+                    // Crisp machined chrome projector frame + sapphire-tinted optical lens
+                    br = lerpf(br, 0.56f, shroud * 0.90f);
+                    bg = lerpf(bg, 0.60f, shroud * 0.90f);
+                    bb = lerpf(bb, 0.66f, shroud * 0.90f);
+                    br = lerpf(br, 0.09f + 0.07f * fresnel, lens);
+                    bg = lerpf(bg, 0.16f + 0.11f * fresnel, lens);
+                    bb = lerpf(bb, 0.28f + 0.16f * fresnel, lens);
+                    hVal += shroud * 0.24f + lens * (0.28f * (1.f - clamp01(r / 0.12f)) + 0.04f * fresnel);
+
+                    float pwr = (k == 1 ? 1.05f : 0.88f) * (core * 0.96f + lens * 0.30f);
+                    er += pwr * 0.95f;
+                    eg += pwr * 0.98f;
+                    eb += pwr * 1.06f;
+                }
+
+                // Subtle amber side-marker pip at outer corner
+                float dAmb = sdBox(u - 0.90f, v - 0.50f, 0.026f, 0.068f);
+                float amb = 1.f - smooth(0.0f, 0.010f, dAmb);
+                br = lerpf(br, 0.42f, amb);
+                bg = lerpf(bg, 0.20f, amb);
+                bb = lerpf(bb, 0.03f, amb);
+                er += amb * 0.55f;
+                eg += amb * 0.26f;
+                eb += amb * 0.02f;
+
+                er += (drlCore * 1.22f + drlHalo * 0.24f + lowCore * 0.62f) * 0.96f;
+                eg += (drlCore * 1.24f + drlHalo * 0.28f + lowCore * 0.66f) * 0.99f;
+                eb += (drlCore * 1.30f + drlHalo * 0.34f + lowCore * 0.72f) * 1.05f;
             } else {
                 // ---- FERRARI 458: Swept 10-Bead LED DRL Array + Large Bi-Xenon Projector + Amber Turn ----
                 // Large central-lower Bi-Xenon projector lens with coated sapphire-blue ring & chrome shroud
@@ -386,6 +458,8 @@ static inline TextureTriplet generateHeadlightTextures(int bodyModel, int size =
 //    bodyModel: 0 = Xiaomi SU7 ("星环尾灯" full-width halo + optical blades)
 //               1 = Lynk & Co 08 ("盈能晶体" full-width segmented crystal blocks)
 //               2 = Ferrari 458 (iconic circular 24-LED "炮筒" ring + reflector cup)
+//               3 = Tesla Model 3 (iconic sculpted C-shaped LED wrap-around taillight)
+//               4 = Tesla Model Y (bolder SUV C-shaped 3D LED taillight)
 // ---------------------------------------------------------------------------
 static inline TextureTriplet generateTaillightTextures(int bodyModel, int size = 256) {
     using namespace detail;
@@ -482,6 +556,53 @@ static inline TextureTriplet generateTaillightTextures(int bodyModel, int size =
                 er += emit * 1.15f;
                 eg += emit * 0.08f + crystal * 0.06f;
                 eb += emit * 0.05f;
+            } else if (bodyModel == 3 || bodyModel == 4) {
+                // ---- TESLA MODEL 3 (3) & MODEL Y (4): Iconic Sculpted C-Shaped LED Taillight ----
+                // UV convention per side: u=0 inner trunk edge -> u=1 outer fender corner; v=0 bottom -> v=1 top.
+                const bool isModelY = (bodyModel == 4);
+                const float pipeW = isModelY ? 0.054f : 0.044f;
+                // Outer C-shaped light pipe: top horizontal blade + curved outer fender wrap + bottom blade
+                float dTop = sdSeg(u, v, 0.14f, 0.78f, 0.78f, 0.80f);
+                float dOuter = sdSeg(u, v, 0.78f, 0.80f, 0.86f, 0.50f);
+                float dOuter2 = sdSeg(u, v, 0.86f, 0.50f, 0.76f, 0.22f);
+                float dBot = sdSeg(u, v, 0.76f, 0.22f, 0.16f, 0.24f);
+                float dC = std::min(std::min(dTop, dBot), std::min(dOuter, dOuter2));
+
+                float cCore = 1.f - smooth(pipeW * 0.55f, pipeW, dC);
+                float cHalo = 1.f - smooth(pipeW * 0.90f, pipeW * 2.10f, dC);
+                float cBezel = (1.f - smooth(pipeW * 0.85f, pipeW * 1.35f, dC)) * (1.f - cCore);
+
+                // Inner horizontal brake LED bar tucked cleanly inside the C-opening
+                float dBrake = sdBox(u - 0.44f, v - 0.54f, isModelY ? 0.25f : 0.23f, isModelY ? 0.068f : 0.056f);
+                float brakeSeg = 0.78f + 0.22f * smooth(-0.2f, 0.2f, sinf(u * 36.f * PI));
+                float brakeBar = (1.f - smooth(0.0f, 0.016f, dBrake)) * brakeSeg;
+
+                // Subtle recessed clear-white reverse / amber-turn strip below inner brake bar
+                float dRev = sdBox(u - 0.34f, v - 0.37f, 0.16f, 0.028f);
+                float revStrip = 1.f - smooth(0.0f, 0.010f, dRev);
+
+                // Deep smoked ruby-black cavity + satin crimson optical pipe visible when OFF
+                br = lerpf(br, 0.06f, cBezel * 0.85f);
+                bg = lerpf(bg, 0.012f, cBezel * 0.85f);
+                bb = lerpf(bb, 0.015f, cBezel * 0.85f);
+
+                float redGuide = clamp01(cCore + brakeBar * 0.85f);
+                br = lerpf(br, 0.52f, redGuide);
+                bg = lerpf(bg, 0.038f, redGuide);
+                bb = lerpf(bb, 0.045f, redGuide);
+
+                // Subtle silver-tinted clear reverse optics visible when OFF
+                br = lerpf(br, 0.34f, revStrip * 0.75f);
+                bg = lerpf(bg, 0.30f, revStrip * 0.75f);
+                bb = lerpf(bb, 0.32f, revStrip * 0.75f);
+
+                hVal += cCore * 0.36f + brakeBar * 0.24f + revStrip * 0.14f - cBezel * 0.10f;
+
+                // Crisp crimson C-signature + vivid inner brake glow when ON
+                float emit = cCore * 1.24f + cHalo * 0.28f + brakeBar * 0.92f;
+                er += emit * 1.16f + revStrip * 0.30f;
+                eg += emit * 0.075f + cCore * 0.08f + revStrip * 0.22f;
+                eb += emit * 0.045f + revStrip * 0.18f;
             } else {
                 // ---- FERRARI 458: Iconic Twin Circular "炮筒" Round Taillights (24-LED Halo + Inner Cup) ----
                 float dx = (u - 0.5f) * 2.f;

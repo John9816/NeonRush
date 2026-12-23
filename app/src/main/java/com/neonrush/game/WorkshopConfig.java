@@ -18,18 +18,23 @@ final class WorkshopConfig {
     static final int BODY_SU7 = 0;
     static final int BODY_LYNK08 = 1;
     static final int BODY_FERRARI458 = 2;
-    static final String[] BODY_NAMES = {"小米 SU7", "领克 08", "法拉利 458"};
-    static final String[] BODY_SUBS = {"纯电轿跑", "混动 SUV", "V8 超跑"};
+    static final int BODY_MODEL3 = 3;
+    static final int BODY_MODELY = 4;
+    static final String[] BODY_NAMES = {"小米 SU7", "领克 08", "法拉利 458", "特斯拉 Model 3", "特斯拉 Model Y"};
+    static final String[] BODY_SUBS = {"纯电轿跑", "混动 SUV", "V8 超跑", "纯电轿跑", "纯电 SUV"};
 
-    // 交互能力与中文部件名（均经离线几何切割验证：三车车门/前盖/后舱/车灯全部支持）
+    // 交互能力与中文部件名（均经离线几何切割验证：五车车门/前盖/后舱/车灯全部支持）
     static boolean supportsDoors(int bodyModel) { return true; }
     static boolean supportsHood(int bodyModel) { return true; }
     static boolean supportsTrunk(int bodyModel) { return true; }
     static String hoodLabel(int bodyModel) {
-        return bodyModel == BODY_FERRARI458 ? "前备箱" : "引擎盖";
+        return (bodyModel == BODY_FERRARI458 || bodyModel == BODY_MODEL3 || bodyModel == BODY_MODELY)
+                ? "前备箱" : "引擎盖";
     }
     static String trunkLabel(int bodyModel) {
-        return bodyModel == BODY_FERRARI458 ? "引擎舱" : "后备箱";
+        if (bodyModel == BODY_FERRARI458) return "引擎舱";
+        if (bodyModel == BODY_MODELY) return "掀背尾门";
+        return "后备箱";
     }
 
     // 12 款经典车漆（覆盖 SU7 经典色 + 领克 08 常见色 + 通用赛道色）
@@ -76,7 +81,7 @@ final class WorkshopConfig {
     };
 
     static final String[] PLATE_PRESETS = {
-            "极A·88888", "沪A·SU700", "浙L·08088", "沪A·458GT", "粤B·NEON8"
+            "极A·88888", "沪A·SU700", "浙L·08088", "沪A·458GT", "沪A·M3888", "沪A·MY666", "粤B·NEON8"
     };
 
     static final String DEFAULT_PLATE = "极A·88888";

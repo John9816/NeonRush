@@ -66,6 +66,12 @@ ToyCar model (fallback): see models/ToyCar-LICENSE.md (CC0).
 Ferrari 458 Italia model: see models/Ferrari458-LICENSE.txt (CC-BY-4.0).
 This work is based on "Ferrari 458 Italia | Detailed PBR Car Model" (https://sketchfab.com/3d-models/ferrari-458-italia-detailed-pbr-car-model-635c66af95794db0bf956e15f2eba29e) by uliana (https://sketchfab.com/uliana-) licensed under CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)
 
+Tesla Model 3 model: see models/TeslaModel3-LICENSE.txt (CC-BY-4.0).
+This work is based on "Tesla M3 model" (https://sketchfab.com/3d-models/tesla-m3-model-3a602469d7874d1397efa67182198705) by wintrez (https://sketchfab.com/wintrez) licensed under CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)
+
+Tesla Model Y model: see models/TeslaModelY-LICENSE.txt (CC-BY-4.0).
+This work is based on "2021 Tesla Model Y" (https://sketchfab.com/3d-models/2021-tesla-model-y-59e2ead369984b1a85c800ff6cf6789d) by tonielpro520 (https://sketchfab.com/tonielpro520) licensed under CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)
+
 Kenney Racing Kit 3D track props: see models/kenney/LICENSE.txt (CC0 1.0 Universal).
 Asset pack "Racing Kit" by Kenney (https://kenney.nl/assets/racing-kit), dedicated to the public domain under CC0 1.0 Universal (https://creativecommons.org/publicdomain/zero/1.0/).
 

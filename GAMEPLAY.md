@@ -41,6 +41,8 @@
 - 小米 SU7 车模署名（CC-BY-4.0）：This work is based on "Xiaomi SU7" (https://sketchfab.com/3d-models/xiaomi-su7-ca2cda599f5341068c992c9f44551bf9) by GT Cars: Hyperspeed (https://sketchfab.com/Car2022) licensed under CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)
 - 领克 08 车模署名（CC-BY-4.0）：This work is based on "lynk and co 08" (https://sketchfab.com/3d-models/lynk-and-co-08-9a2877b50c004e66a6650ebbf1fc1afa) by MattDoesBlender (https://sketchfab.com/MattDoesBlender) licensed under CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)
 - 法拉利 458 车模署名（CC-BY-4.0）：This work is based on "Ferrari 458 Italia | Detailed PBR Car Model" (https://sketchfab.com/3d-models/ferrari-458-italia-detailed-pbr-car-model-635c66af95794db0bf956e15f2eba29e) by uliana (https://sketchfab.com/uliana-) licensed under CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)
+- 特斯拉 Model 3 车模署名（CC-BY-4.0）：This work is based on "Tesla M3 model" (https://sketchfab.com/3d-models/tesla-m3-model-3a602469d7874d1397efa67182198705) by wintrez (https://sketchfab.com/wintrez) licensed under CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)
+- 特斯拉 Model Y 车模署名（CC-BY-4.0）：This work is based on "2021 Tesla Model Y" (https://sketchfab.com/3d-models/2021-tesla-model-y-59e2ead369984b1a85c800ff6cf6789d) by tonielpro520 (https://sketchfab.com/tonielpro520) licensed under CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)
 - Kenney Racing Kit 赛道道具署名（CC0 1.0）："Racing Kit" by Kenney (https://kenney.nl/assets/racing-kit), CC0 1.0 Universal
 - 环境反射/清漆着色参考（MIT）：kart-royale, Copyright (c) 2026 Ryan Campbell, MIT License
 - 尾翼包配件署名（CC-BY-4.0）：This work is based on "Ultimate Car Spoiler Pack | Game-Ready" (https://sketchfab.com/3d-models/ultimate-car-spoiler-pack-game-ready-61834dfc0ef444e8a41e10477dd5318c) by DevPoly3D (https://sketchfab.com/DevPoly3D) licensed under CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)
@@ -92,11 +94,17 @@ c++ -std=c++17 -O2 tests/racemechanics_test.cpp -o /tmp/racemechanics-test && /t
 3. **车灯/车身/轮胎轮毂精细化**：新增零依赖 `proctex.h` 生成高分辨率程序化贴图与法线——小米 SU7 水滴矩阵大灯与星环尾灯、领克 08 分体破晓之光日行灯与盈能晶体尾灯、法拉利 458 十珠 LED/双氙气大灯与双圆炮筒 24 珠尾灯均重算贴合 UV；开灯点亮灯珠并叠加相机朝向柔光 billboard 光晕（工坊与比赛共用），关灯归零自发光并保留清晰熏黑灯腔不发白。车体着色器在 `vLocal` 空间绘制跟随门/盖开合的钣金缝隙暗线与倒角法线、门把手、充电口/油箱盖轮廓、分车格栅网纹（SU7 蜂窝/领克直瀑/法拉利菱形进气网）与法线扰动、侧裙/保险杠分色、窗框镀铬条及后视镜镜面反射。轮胎/轮毂/刹车盘生成 512×512 胎纹与胎壁字样感贴图、256×256 金属拉丝轮毂+中心盖+螺栓孔（含两款改装轮毂）与 256×256 打孔划线刹车盘+高性能红色卡钳。
 4. **贴图采样与 FXAA 抗锯齿**：内嵌贴图上限提高至 2048px 并对 ≤256px 小贴图做 2× Catmull-Rom 锐化放大，支持扩展时启用各向异性过滤（流畅 1x / 均衡 4x / 高清 8x）；`glrender.h` 新增带自动回退的 GLES 2.0 FBO FXAA 后处理（支持 `GL_OES_depth24` 时优先使用 24-bit 深度），由画质档实时控制（流畅关 / 均衡标准 FXAA / 高清高清 FXAA+微锐化），HUD 与中文界面文字在解析后绘制不受模糊影响。
 
-## 本轮已执行的验证（1.2.2）
+## 1.2.3 左右分屏实景首页、全车外观精致化与特斯拉 Model 3 / Model Y 接入
 
-- Python 资源单元测试：`PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -v`（20 项全部通过）。
-- C++ 原生单元测试：`raceinput_test.cpp`、`citylayout_test.cpp`、`carcustom_test.cpp`（新增 `proctex.h` 三车专属灯腔/胎纹/轮毂/刹车盘/2× 放大测试、360° 改装店静态几何与镜像倒影校验、7 分类焦点相机预设、换件闪光 FX 及 AA/各向异性/实景主菜单预算测试）、`racemechanics_test.cpp` 全部通过。
+1. **首页左右分屏实景布局**：主菜单重构为顶部标题栏 + 左侧约 60% 实景近景展车区 + 右侧约 40% 竖排半透明玻璃菜单。原生投影矩阵通过 `wsProjShiftX`（`Workshop::MENU_PROJ_SHIFT_X = 0.34f`）平滑离轴偏移，将主车与转盘居中呈现于左侧约 60% 视口并拉近机位（`MENU_DIST = 5.45m`、`FOV = 40°`），支持左侧单指 360° 拖动环绕；右侧竖排菜单在紧凑与标准横屏下均保证全部交互按钮 ≥48dp（配 `ScrollView` 防矮屏裁切），开赛推镜与进入/退出工坊平滑滑镜转场全部保留。
+2. **全车外观精致化与近景画质提升**：升级全 5 台车的车漆金属随角异色（flop）与双层清漆（宽柔金属反射+锐利漆面清漆）、玻璃高光闪烁与菲涅尔透射、镜面镀铬与哑光黑饰件对比分离、拉丝轮毂中心桶部遮蔽、打孔刹车盘/烤漆卡钳、灯罩聚碳酸酯菲涅尔反光及按各车轮距/胎径定制的三层羽化接触阴影（比赛车辆同步采用双层羽化地面阴影）；首页与工坊近景在均衡/高清档统一使用高质量 FXAA+微锐化并强化展厅反射品质。
+3. **特斯拉 Model 3 & Model Y 完整接入**：工坊扩展至 5 台写实车辆（小米 SU7 / 领克 08 / 法拉利 458 / 特斯拉 Model 3 / 特斯拉 Model Y），`scripts/process_tesla.py` 将两车均归一化至 4.50m 并切分 11 个独立交互/滚动节点（四车门、前备箱、Model 3 后备箱 / Model Y 掀背尾门、四滚动轮且卡钳固定，内置暗色内衬防露洞）；接入 `Paint1Mtl` 换色/车衣、专属矩阵 LED 大灯与 C 形 LED 尾灯贴图/法线（含前雾灯与主大灯分层 UV 映射）、尾翼/轮毂/底盘灯/尾焰/联动尾门 3D 车牌挂点、5 车 AI 对手池混排、首页实景展车及完整 CC-BY-4.0 署名（`wintrez` / `tonielpro520`），旧版 `ws_*` 存档完全兼容。
+
+## 本轮已执行的验证（1.2.3）
+
+- Python 资源单元测试：`PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -v`（22 项全部通过，含新增 `test_tesla_assets.py` 校验 Model 3 / Model Y GLB 结构、11 节点、≤100k 面预算、材质/方位及 CC-BY 署名）。
+- C++ 原生单元测试：`raceinput_test.cpp`、`citylayout_test.cpp`、`carcustom_test.cpp`（升级覆盖五车挂点/交互/专属灯腔/接触阴影、左侧 60% 首页离轴构图常量与旧存档兼容）、`racemechanics_test.cpp` 全部通过。
 - 在线更新纯 JVM 测试：`UpdateManifestTest`（86 项断言通过）。
 - 全量 Java 编译：`javac -encoding UTF-8`（JDK 17 + `android-36/android.jar`）编译全部主源码与 `androidTest` 通过。
-- NDK arm64-v8a 编译链接：Android NDK 28.2.13676358 零警告编译并链接 `libneonrush.so` 成功。
-- 本轮**未执行**：APK 构建打包、Android Lint、真机实景主菜单/转场/360° 改装店目视体验、三车灯腔/钣金缝隙/胎纹/格栅近看观感、FXAA 抗锯齿与各向异性过滤实机效果及中端机帧率实测。
+- NDK arm64-v8a 编译链接：Android NDK 28.2.13676358 编译并链接 `libneonrush.so` 成功。
+- 本轮**未执行**：APK 构建打包、Android Lint、真机左右分屏首页排版目视验收、全车近景漆面/玻璃/灯腔/阴影实机观感、特斯拉 Model 3/Y 门盖开合与配件挂点实机检查及帧率实测。

@@ -10,7 +10,7 @@
 
 class CarAsset {
 public:
-    enum class ModelKind { None, XiaomiSU7, LynkCo08, Ferrari458, ToyCar };
+    enum class ModelKind { None, XiaomiSU7, LynkCo08, Ferrari458, TeslaModel3, TeslaModelY, ToyCar };
 
     bool load(AAssetManager* assets);
     // Lazy-load high-poly Ferrari 458 showcase GLB on GL thread when entering workshop.
@@ -19,14 +19,19 @@ public:
     void setAnisotropy(float maxAniso);
 
     bool ready() const {
-        return program != 0 &&
-               (vehicles[0].ready || vehicles[1].ready || vehicles[2].ready || fallback.ready);
+        if (program == 0) return false;
+        for (int i = 0; i < CarCustom::BODY_COUNT; i++) {
+            if (vehicles[i].ready) return true;
+        }
+        return fallback.ready;
     }
     bool hasModel(int bodyModel) const;
     ModelKind resolvedKind(int bodyModel) const;
     bool isSu7(int bodyModel) const { return resolvedKind(bodyModel) == ModelKind::XiaomiSU7; }
     bool isLynk08(int bodyModel) const { return resolvedKind(bodyModel) == ModelKind::LynkCo08; }
     bool isFerrari(int bodyModel) const { return resolvedKind(bodyModel) == ModelKind::Ferrari458; }
+    bool isModel3(int bodyModel) const { return resolvedKind(bodyModel) == ModelKind::TeslaModel3; }
+    bool isModelY(int bodyModel) const { return resolvedKind(bodyModel) == ModelKind::TeslaModelY; }
 
     void updatePlateTexture(const uint8_t* rgba, int w, int h);
 

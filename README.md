@@ -23,10 +23,14 @@ Android 原生赛车原型：Java 全中文界面与多点触控，C++17 / OpenG
   - **360°「极夜改装」改装店铺场景**：在保留抛光地面倒影、发光转盘与青色灯带的基础上，单静态 VBO 合并程序化低模改装店元素——双柱液压举升机立柱与横梁、红色滚轮工具柜与带扳手剪影的工具墙/工作台、左墙双层 6 只立体轮毂展示架、角落多层轮胎堆、右墙尾翼/排气/油漆罐配件货架、后墙 3D 霓虹灯管招牌「极夜改装」（同步镜像倒映地面）、便携三脚架工作灯、地面工业安全标线与油渍/胶痕质感、无品牌抽象赛车几何海报框、前墙卷帘车库门与防撞柱、顶棚镀锌通风管道与工业吊扇；切换 7 大配件分类时镜头自动平滑聚焦对应部位（轮毂低位特写、尾翼/车牌后部特写、车色/车衣全景）；换件即时触发车身避震回弹动画、配件缩放弹出、全息能量闪光环及机械/喷漆/保存程序音效。
   - **车灯/车身/轮胎轮毂精细化与采样升级**：`proctex.h` 为三台车程序化生成专属 256×256 灯腔贴图（基础色+自发光+法线），小米 SU7（水滴矩阵大灯+星环尾灯）、领克 08（分体「破晓之光」日行灯+下部透镜+盈能晶体尾灯）、法拉利 458（10 珠上扬 LED+双氙气透镜+双圆炮筒 24 珠尾灯）各自贴合灯型并重算精准 UV；开灯点亮灯珠叠加面向相机的柔光 billboard 光晕（工坊与比赛均生效），关灯时自发光归零、熏黑灯腔与金属反射环清晰可见不发白；车体着色器新增跟随车门/前盖/后舱开合的钣金缝隙暗线与倒角法线、门把手、充电口/油箱盖轮廓、分车型格栅网纹（SU7 下蜂窝、领克 08 直瀑格栅、法拉利菱形进气网）与法线扰动、侧裙/保险杠黑色饰件分色、窗框镀铬亮条及后视镜高反光镜面；程序化生成 512×512 胎纹+胎壁字样感贴图、256×256 金属拉丝轮毂+中心盖+5 螺栓孔贴图（原厂与两款改装轮毂均适配）及 256×256 打孔划线刹车盘+高性能红色卡钳；贴图上限升至 2048px 并对 ≤256px 小贴图做 2× Catmull-Rom 锐化放大，支持扩展可用时开启各向异性过滤（流畅 1x / 均衡 4x / 高清 8x）。
   - **GLES 2.0 抗锯齿（FBO FXAA 后处理）**：在 `glrender.h` 实现带自动回退（FBO 不完整或不支持时安全回退直出，支持 `GL_OES_depth24` 时自动升 24-bit 深度）的 FXAA 后处理通道，按画质档实时切换（流畅关 / 均衡标准 FXAA / 高清高质量 FXAA+微锐化），Android HUD 与原生提示文字在抗锯齿解析后绘制，清晰度完全不受影响。
+- **1.2.3 左右分屏实景首页 + 全车外观精致化 + 特斯拉 Model 3 / Model Y 完整接入**：
+  - **首页左右分屏实景布局**：主菜单重构为顶部标题栏（品牌、当前版本、最佳圈速及声音/设置/检查更新按钮）、左侧约 60% 近景实景展车区（`MENU_DIST = 5.45m`、`FOV = 40°`、`proj.m[8] = 0.34` 离轴构图将车辆精准置于左侧 60% 展区，支持单指 360° 拖动观赏与左下展车徽标，水平渐变遮罩仅柔化右侧菜单底衬，左侧车辆零遮挡）与右侧约 40% 竖排半透明玻璃菜单（比赛模式、赛道卡片、性能座驾、开始比赛与汽车工坊按钮，横屏紧凑/标准全适配且全部交互按钮 ≥48dp，平滑保留开赛推镜与工坊无缝滑镜转场）。
+  - **全车外观精致化与首页近景画质提升**：升级车漆金属随角异色（basecoat flop）与双层清漆（宽柔反光+锐利镜面清漆叠加）、玻璃高光闪烁与菲涅尔透射、镜面镀铬与哑光黑饰件对比分离、拉丝轮毂中心桶部遮蔽与打孔刹车盘/烤漆卡钳质感、灯罩聚碳酸酯菲涅尔反光及按各车轮距/胎径定制的三层羽化车底与轮胎接触阴影（比赛车辆同步升级双层羽化地面阴影）；首页/工坊单车近景在均衡与高清档统一启用高质量 FXAA+微锐化抗锯齿并提升展厅反射品质。
+  - **特斯拉 Model 3 & Model Y 完整接入（工坊五车可选）**：新增 **特斯拉 Model 3**（`TeslaModel3.glb`，1.98 MB / 92,077 面，CC-BY-4.0 作者 `wintrez`）与 **特斯拉 Model Y**（`TeslaModelY.glb`，1.90 MB / 90,917 面，CC-BY-4.0 作者 `tonielpro520`），经 `scripts/process_tesla.py` 离线统一 `Paint1Mtl` 车漆、分离 12–13 套 PBR 材质、切分 11 个独立交互/滚动节点（车身、四滚动轮且卡钳固定、四车门、前备箱、Model 3 后备箱 / Model Y 掀背尾门并附暗色内衬防露洞）；支持 12 款车漆/6 款车衣实时换色、专属矩阵 LED 大灯与 C 形 LED 尾灯程序化贴图与法线、全套尾翼/轮毂/底盘灯/尾焰/3D 车牌挂点（车牌随 Model 3/Y 尾门联动开合）、5 车 AI 对手池混排与首页实景展示，并完全兼容旧版 `ws_*` 存档。
 - 零依赖在线更新：启动异步静默检查 + 主菜单「检查更新」与当前版本号展示，支持版本对比、进度取消下载、SHA-256 完整性校验、自写只读 `ContentProvider` 唤起系统安装器及 Android 8+「安装未知应用」权限引导。
-- 应用图标与菜单视觉素材：已接入多分辨率启动图标（`ic_launcher` / `ic_launcher_round`）、主菜单背景图（`assets/images/menu-bg.jpg`，1.2.2 供流畅档静态菜单使用）及三条赛道卡片图（落日山谷 `track-sunset.jpg`、盘山公路 `track-mountain.jpg`、霓虹竞技场 `track-circuit.jpg`）。
+- 应用图标与菜单视觉素材：已接入多分辨率启动图标（`ic_launcher` / `ic_launcher_round`）、主菜单背景图（`assets/images/menu-bg.jpg`，供流畅档静态菜单使用）及三条赛道卡片图（落日山谷 `track-sunset.jpg`、盘山公路 `track-mountain.jpg`、霓虹竞技场 `track-circuit.jpg`）。
 
-当前 1.2.2 改动仅在本机完成离线单元测试（20 项 Python 资源与切割节点校验、4 组 C++ 单元测试——含 `proctex.h` 三车专属灯腔/胎纹/拉丝轮毂/打孔刹车盘/2× 锐化放大测试、360° 改装店静态几何与镜像约束测试、焦点相机预设与换件闪光校验、AA/各向异性/实景主菜单画质档预算测试、86 项 JVM 更新清单测试）、JDK 17 全量 Java 编译（含 `androidTest`）及 NDK arm64-v8a 编译链接校验，**尚未构建 APK、尚未发布或上真机实测**（实景主菜单与转场流畅度、360° 改装店道具与「极夜改装」霓虹招牌观感、三车车灯开关与钣金缝隙/胎纹/格栅近看表现、FXAA 抗锯齿与各向异性过滤效果及真机帧率需真机实测）。
+当前 1.2.3 改动仅在本机完成离线单元测试（22 项 Python 资源与五车切割节点/CC-BY 署名校验、4 组 C++ 单元测试——含 `proctex.h` 五车专属灯腔/胎纹/拉丝轮毂/打孔刹车盘/2× 锐化放大测试、360° 改装店静态几何与五车接触阴影测试、左侧 60% 首页离轴构图常量与旧存档兼容测试、86 项 JVM 更新清单测试）、JDK 17 全量 Java 编译（含 `androidTest`）及 NDK arm64-v8a 编译链接校验，**尚未构建 APK、尚未发布或上真机实测**（左右分屏实景首页在不同横屏分辨率下的排版观感、全车近景漆面/玻璃/灯腔/阴影表现、特斯拉 Model 3/Y 门盖开合与挂点贴合度及真机帧率需真机实测）。
 
 ## 在线更新与发布（dl / Cloudflare R2）
 
@@ -51,7 +55,7 @@ scripts/publish-dl.sh \
 
 ## 构建与签名
 
-需要 JDK 17 或更新的兼容版本、Android SDK 36、NDK 28.2.13676358、CMake 3.22.1。项目目前构建 arm64-v8a APK，当前版本为 `1.2.2`（`versionCode = 5`）。
+需要 JDK 17 或更新的兼容版本、Android SDK 36、NDK 28.2.13676358、CMake 3.22.1。项目目前构建 arm64-v8a APK，当前版本为 `1.2.3`（`versionCode = 6`）。
 
 在项目根目录创建不提交的 `local.properties`：
 
@@ -99,7 +103,7 @@ adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 adb shell am instrument -w com.neonrush.game.test/com.neonrush.game.RaceControlInstrumentation
 ```
 
-本轮 1.2.2 已在本机离线跑通全部 Python 资源测试、4 组 C++ 单元测试（含程序化车灯/轮胎/轮毂/刹车盘贴图、360° 改装店静态几何与镜像倒影、焦点机位预设与画质预算测试）、`UpdateManifestTest` 纯 JVM 测试、`javac` 全量 Java 编译及 NDK arm64-v8a 编译链接；**尚未构建 APK 或进行真机实测**。详见 [GAMEPLAY.md](GAMEPLAY.md)。
+本轮 1.2.3 已在本机离线跑通全部 Python 资源测试（含特斯拉 Model 3 / Model Y 资产与署名测试）、4 组 C++ 单元测试（含五车专属灯腔/轮胎/轮毂/刹车盘贴图、360° 改装店静态几何与镜像倒影、左右分屏离轴构图与旧存档兼容测试）、`UpdateManifestTest` 纯 JVM 测试、`javac` 全量 Java 编译及 NDK arm64-v8a 编译链接；**尚未构建 APK 或进行真机实测**。详见 [GAMEPLAY.md](GAMEPLAY.md)。
 
 ## 资源与授权
 
@@ -108,6 +112,8 @@ adb shell am instrument -w com.neonrush.game.test/com.neonrush.game.RaceControlI
 - 小米 SU7 车模署名（CC-BY-4.0）：This work is based on "Xiaomi SU7" (https://sketchfab.com/3d-models/xiaomi-su7-ca2cda599f5341068c992c9f44551bf9) by GT Cars: Hyperspeed (https://sketchfab.com/Car2022) licensed under CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)
 - 领克 08 车模署名（CC-BY-4.0）：This work is based on "lynk and co 08" (https://sketchfab.com/3d-models/lynk-and-co-08-9a2877b50c004e66a6650ebbf1fc1afa) by MattDoesBlender (https://sketchfab.com/MattDoesBlender) licensed under CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)
 - 法拉利 458 车模署名（CC-BY-4.0）：This work is based on "Ferrari 458 Italia | Detailed PBR Car Model" (https://sketchfab.com/3d-models/ferrari-458-italia-detailed-pbr-car-model-635c66af95794db0bf956e15f2eba29e) by uliana (https://sketchfab.com/uliana-) licensed under CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)
+- 特斯拉 Model 3 车模署名（CC-BY-4.0）：This work is based on "Tesla M3 model" (https://sketchfab.com/3d-models/tesla-m3-model-3a602469d7874d1397efa67182198705) by wintrez (https://sketchfab.com/wintrez) licensed under CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)
+- 特斯拉 Model Y 车模署名（CC-BY-4.0）：This work is based on "2021 Tesla Model Y" (https://sketchfab.com/3d-models/2021-tesla-model-y-59e2ead369984b1a85c800ff6cf6789d) by tonielpro520 (https://sketchfab.com/tonielpro520) licensed under CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)
 - Kenney Racing Kit 赛道道具署名（CC0 1.0）："Racing Kit" by Kenney (https://kenney.nl/assets/racing-kit), CC0 1.0 Universal (https://creativecommons.org/publicdomain/zero/1.0/)
 - 程序化环境反射/清漆层着色器思路参考（MIT）：kart-royale, Copyright (c) 2026 Ryan Campbell, MIT License（完整声明见 `THIRD_PARTY_NOTICES.txt`）
 - 尾翼包配件署名（CC-BY-4.0）：This work is based on "Ultimate Car Spoiler Pack | Game-Ready" (https://sketchfab.com/3d-models/ultimate-car-spoiler-pack-game-ready-61834dfc0ef444e8a41e10477dd5318c) by DevPoly3D (https://sketchfab.com/DevPoly3D) licensed under CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)

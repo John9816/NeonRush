@@ -176,7 +176,7 @@ final class WorkshopOverlay extends LinearLayout {
         final LinearLayout row2 = new LinearLayout(context);
         row2.setOrientation(HORIZONTAL);
 
-        final int iBtnW = dpi(compact ? 72 : 82);
+        final int iBtnW = dpi(compact ? 82 : 92);
         doorsBtn = makeInteractButton("车门", false, v -> {
             if (!WorkshopConfig.supportsDoors(draft.bodyModel)) return;
             doorsOpen = !doorsOpen;
