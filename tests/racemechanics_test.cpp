@@ -285,6 +285,404 @@ void testOrderedCheckpoints() {
     std::puts("PASS [checkpoints]: ordered Q1/Q2/Q3 sector gate & anti-shortcut verified");
 }
 
+void testSteeringResponseAndCentering() {
+    const float dt = 1.f / 120.f;
+    RaceMech::DriftState noDrift{};
+    RaceMech::DriftStepOutput noDriftOut{};
+
+    // Deadzone suppresses tiny noise, rescales live input smoothly
+    assert(RaceMech::applySteerDeadzone(0.015f) == 0.f);
+    assert(RaceMech::applySteerDeadzone(1.0f) == 1.f);
+    assert(RaceMech::applySteerDeadzone(-1.0f) == -1.f);
+
+    // Instant press response: within one 60Hz frame (2 substeps = 16.7ms), steer & yaw already react
+    float steer = 0.f, yaw = 0.f;
+    for (int i = 0; i < 2; ++i) {
+        auto r = RaceMech::stepSteerAndYaw(steer, yaw, 1.f, 45.f, 1.f, 1.f, noDrift, noDriftOut, dt);
+        steer = r.steer; yaw = r.yawRate;
+    }
+    assert(steer > 0.14f);
+    assert(yaw > 0.04f);
+
+    // Reaches full lock crisply in <= 120ms
+    for (int i = 0; i < 14; ++i) {
+        auto r = RaceMech::stepSteerAndYaw(steer, yaw, 1.f, 45.f, 1.f, 1.f, noDrift, noDriftOut, dt);
+        steer = r.steer; yaw = r.yawRate;
+    }
+    assert(steer > 0.99f);
+    assert(yaw > 1.0f);
+
+    // Asymmetric fast cross-over: +1 -> crosses 0 to negative in < 70ms (<= 8 substeps)
+    int crossSteps = 0;
+    for (int i = 0; i < 20; ++i) {
+        auto r = RaceMech::stepSteerAndYaw(steer, yaw, -1.f, 45.f, 1.f, 1.f, noDrift, noDriftOut, dt);
+        steer = r.steer; yaw = r.yawRate;
+        crossSteps++;
+        if (steer <= 0.f) break;
+    }
+    assert(steer <= 0.f && crossSteps <= 8);
+
+    // Smooth centering on release without sign-flip oscillation (jitter check)
+    steer = 1.f; yaw = 1.1f;
+    float prevSteer = steer;
+    for (int i = 0; i < 30; ++i) {
+        auto r = RaceMech::stepSteerAndYaw(steer, yaw, 0.f, 45.f, 1.f, 1.f, noDrift, noDriftOut, dt);
+        assert(r.steer >= 0.f);          // never overshoots negative
+        assert(r.steer <= prevSteer);    // strictly monotonic return
+        prevSteer = r.steer;
+        steer = r.steer; yaw = r.yawRate;
+    }
+    assert(steer == 0.f && std::fabs(yaw) < 0.02f);
+
+    // Speed-dependent yaw decay: nimble at 20 m/s, calmer at 50 m/s, rock steady at 85 m/s
+    float yaw20 = RaceMech::maxYawRateAt(20.f, 1.f);
+    float yaw50 = RaceMech::maxYawRateAt(50.f, 1.f);
+    float yaw85 = RaceMech::maxYawRateAt(85.f, 1.f);
+    assert(yaw20 > yaw50 && yaw50 > yaw85 && yaw85 > 0.70f);
+
+    // Steering sensitivity scaling
+    assert(RaceMech::maxYawRateAt(45.f, 0.60f) < RaceMech::maxYawRateAt(45.f, 1.00f));
+    assert(RaceMech::maxYawRateAt(45.f, 1.00f) < RaceMech::maxYawRateAt(45.f, 1.50f));
+
+    // Visual front wheel steer syncs sign with steering
+    auto rLeft = RaceMech::stepSteerAndYaw(0.8f, 0.5f, 1.f, 30.f, 1.f, 1.f, noDrift, noDriftOut, dt);
+    auto rRight = RaceMech::stepSteerAndYaw(-0.8f, -0.5f, -1.f, 30.f, 1.f, 1.f, noDrift, noDriftOut, dt);
+    assert(rLeft.wheelSteerAngle > 0.15f && rRight.wheelSteerAngle < -0.15f);
+
+    std::printf("PASS [steering]: crossSteps=%d yaw20=%.2f yaw50=%.2f yaw85=%.2f\n",
+                crossSteps, yaw20, yaw50, yaw85);
+}
+
+void testDrivetrainBrakingReverseAndBoost() {
+    const float dt = 1.f / 120.f;
+
+    // Launch punch: petrol coupe (power=8.8, topSpeed=68) reaches 40 m/s (144 km/h) in <= 3.8s
+    float v = 0.f;
+    for (int i = 0; i < 120 * 4; ++i) {
+        v = RaceMech::stepLongitudinalSpeed(v, 1.f, 0.f, 2, 8.8f, 68.f, 16.f, 1.9f, 1.f, 1.f,
+                                            false, false, 0.f, false, false, 0.f, dt);
+        if (v >= 40.f) break;
+    }
+    assert(v >= 40.f);
+
+    // Big nitro surge beats normal acceleration noticeably
+    float vNorm = 35.f, vNitro = 35.f;
+    for (int i = 0; i < 60; ++i) { // 0.5s
+        float surgeT = std::max(0.f, 0.44f - float(i) * dt);
+        vNorm = RaceMech::stepLongitudinalSpeed(vNorm, 1.f, 0.f, 2, 8.8f, 68.f, 16.f, 1.9f, 1.f, 1.f,
+                                                false, false, 0.f, false, false, 0.f, dt);
+        vNitro = RaceMech::stepLongitudinalSpeed(vNitro, 1.f, 0.f, 2, 8.8f, 68.f, 16.f, 1.9f, 1.f, 1.f,
+                                                 true, true, surgeT, false, false, 0.f, dt);
+    }
+    assert(vNitro > vNorm + 8.f);
+
+    // Decisive braking: 55 m/s stops to 0 in <= 2.2s
+    float vBrake = 55.f;
+    for (int i = 0; i < int(120 * 2.2f); ++i) {
+        vBrake = RaceMech::stepLongitudinalSpeed(vBrake, 0.f, 1.f, 2, 8.8f, 68.f, 16.f, 1.9f, 1.f, 1.f,
+                                                 false, false, 0.f, false, false, 0.f, dt);
+        if (vBrake <= 0.01f) break;
+    }
+    assert(vBrake <= 0.1f);
+
+    // Holding brake from standstill enters reverse gear cleanly, clamped to -maxReverseSpeed
+    float vRev = 0.f;
+    for (int i = 0; i < 120 * 2; ++i) {
+        vRev = RaceMech::stepLongitudinalSpeed(vRev, 0.f, 1.f, 2, 8.8f, 68.f, 16.f, 1.9f, 1.f, 1.f,
+                                               false, false, 0.f, false, false, 0.f, dt);
+    }
+    assert(vRev < -9.f && vRev >= -14.01f);
+
+    // Pressing throttle from reverse brings car back to forward smoothly
+    for (int i = 0; i < 120; ++i) {
+        vRev = RaceMech::stepLongitudinalSpeed(vRev, 1.f, 0.f, 2, 8.8f, 68.f, 16.f, 1.9f, 1.f, 1.f,
+                                               false, false, 0.f, false, false, 0.f, dt);
+    }
+    assert(vRev > 3.f);
+
+    std::printf("PASS [drivetrain]: launch40ok nitroDelta=+%.1fm/s reverseOk\n", vNitro - vNorm);
+}
+
+void testDriftModulationCarryAndChaining() {
+    const float dt = 1.f / 120.f;
+    RaceMech::DriftState st{};
+
+    // Easy trigger at 15 m/s & steer=0.18
+    auto enter = RaceMech::stepDrift(st, true, 0.18f, 15.f, false, false, 0.04f, dt);
+    assert(st.drifting && st.dir == 1);
+    assert(enter.curveScale > 0.f);
+
+    // Mid-drift modulation: counter-steering widens arc cleanly without reversing direction!
+    auto inward = RaceMech::stepDrift(st, true, 1.0f, 42.f, false, false, 0.04f, dt);
+    auto neutral = RaceMech::stepDrift(st, true, 0.0f, 42.f, false, false, 0.04f, dt);
+    auto counter = RaceMech::stepDrift(st, true, -1.0f, 42.f, false, false, 0.04f, dt);
+    assert(inward.curveScale > neutral.curveScale);
+    assert(neutral.curveScale > counter.curveScale);
+    assert(counter.curveScale > 0.2f); // strictly positive -> widens arc, never snaps backward!
+
+    // Carry grace: slip off drift button at 0.22s (< 0.30s min), re-engage 0.15s later -> resumes clock!
+    RaceMech::DriftState carry{};
+    for (int i = 0; i < 26; ++i) { // 0.217s
+        RaceMech::stepDrift(carry, true, 1.f, 38.f, false, false, 0.04f, dt);
+    }
+    assert(carry.drifting);
+    for (int i = 0; i < 18; ++i) { // 0.15s release gap
+        auto r = RaceMech::stepDrift(carry, false, 0.5f, 38.f, false, false, 0.04f, dt);
+        assert(!r.triggeredMiniBoost);
+    }
+    assert(carry.carryTimer > 0.f && carry.carryDuration > 0.20f);
+    for (int i = 0; i < 18; ++i) { // 0.15s resumed drift -> total ~0.37s >= 0.30s!
+        RaceMech::stepDrift(carry, true, 1.f, 38.f, false, false, 0.04f, dt);
+    }
+    auto paid = RaceMech::stepDrift(carry, false, 0.f, 38.f, false, false, 0.04f, dt);
+    assert(paid.triggeredMiniBoost && carry.miniBoostTimer >= 0.70f);
+
+    // Chaining (连漂): immediately entering opposite-direction drift preserves active mini-boost!
+    float savedMini = carry.miniBoostTimer;
+    RaceMech::stepDrift(carry, true, -1.f, 44.f, false, false, 0.04f, dt);
+    assert(carry.drifting && carry.dir == -1);
+    assert(carry.miniBoostTimer > savedMini - 0.02f);
+
+    std::printf("PASS [drift-advanced]: curve[in=%.2f mid=%.2f out=%.2f] carry+chain verified\n",
+                inward.curveScale, neutral.curveScale, counter.curveScale);
+}
+
+void testWallCollisionNoBounceNoStick() {
+    const float dt = 1.f / 120.f;
+    const float wallLimit = 7.15f;
+    // Track straight along +Z: tx=0, tz=1, left normal nx=-1, nz=0 (so lat>0 is -X)
+    const float tx = 0.f, tz = 1.f, nx = -1.f, nz = 0.f;
+
+    // 1. Grazing scrape at 50 m/s angled 12 deg into left wall: retains >80% speed, no bounce-fly
+    float ang = 12.f * (RaceMech::kPi / 180.f);
+    float speed = 50.f;
+    float vx = -std::sin(ang) * speed; // moving toward -X (+nx)
+    float vz = std::cos(ang) * speed;
+    auto graze = RaceMech::resolveWallCollision(-wallLimit - 0.3f, 0.f, vx, vz, speed, -ang, -0.5f,
+                                                wallLimit + 0.3f, wallLimit, nx, nz, tx, tz, dt);
+    assert(graze.hit && !graze.hardHit);
+    assert(std::fabs(graze.lat - wallLimit) < 1e-4f);
+    assert(graze.speed > speed * 0.80f);
+    float vOutward = -(graze.vx * nx + graze.vz * nz); // bounce speed away from wall
+    assert(vOutward < 1.5f); // NO bounce-fly!
+
+    // 2. Heavy oblique slam (40 deg at 45 m/s): scrubs speed safely, aligns nose smoothly over 0.5s, never sticks!
+    float h = -40.f * (RaceMech::kPi / 180.f);
+    float s = 45.f;
+    float x = -wallLimit - 0.4f, z = 0.f;
+    float cvx = std::sin(h) * s, cvz = std::cos(h) * s, yr = -1.2f;
+    for (int i = 0; i < 60; ++i) {
+        auto w = RaceMech::resolveWallCollision(x, z, cvx, cvz, s, h, yr, wallLimit + 0.1f,
+                                                wallLimit, nx, nz, tx, tz, dt);
+        x = w.x; z = w.z; cvx = w.vx; cvz = w.vz; s = w.speed; h = w.heading; yr = w.yawRate;
+        // Re-apply throttle along heading each step
+        s = RaceMech::stepLongitudinalSpeed(s, 1.f, 0.f, 2, 8.8f, 68.f, 16.f, 1.9f, 1.f, 0.85f,
+                                            false, false, 0.f, false, false, 0.f, dt);
+        cvx = std::sin(h) * s; cvz = std::cos(h) * s;
+    }
+    assert(std::fabs(h) < 0.15f); // straightened cleanly along track
+    assert(s > 20.f);             // never stuck against barrier!
+
+    // Smooth curb grip transition (monotonic, no cliff)
+    float gCenter = RaceMech::computeSurfaceGrip(1.f, 0.f, 5.6f);
+    float gEdge = RaceMech::computeSurfaceGrip(1.f, 5.6f, 5.6f);
+    float gShoulder = RaceMech::computeSurfaceGrip(1.f, 7.0f, 5.6f);
+    assert(gCenter == 1.f && gCenter > gEdge && gEdge > gShoulder && gShoulder >= 0.77f);
+
+    std::printf("PASS [wall-curb]: grazeKept=%.0f%% bounce=%.2fm/s alignedHeading=%.3frad\n",
+                (graze.speed / speed) * 100.f, vOutward, h);
+}
+
+void testChaseCameraLookAheadAndZeroLag() {
+    const float dt = 1.f / 60.f;
+    RaceMech::ChaseCameraState cam{};
+    RaceMech::resetChaseCamera(cam, 0.f);
+
+    // Driving straight at 75 m/s: camera stays tightly at arm distance (zero standing positional lag!)
+    float z = 0.f;
+    RaceMech::ChaseCameraPose pose{};
+    for (int i = 0; i < 90; ++i) {
+        z += 75.f * dt;
+        pose = RaceMech::stepChaseCamera(cam, 0.f, 0.f, z, 0.f, 75.f, 0.f, 0.f,
+                                         0.f, false, false, false, 0.f, false, false, 0.f, dt, false);
+    }
+    float distBehind = z - pose.camZ;
+    assert(distBehind > 6.5f && distBehind < 8.2f); // NOT 15m like old positional lerp!
+    float cruiseFov = pose.camFov;
+    assert(cruiseFov > 65.f && cruiseFov < 72.f);
+
+    // Upcoming LEFT curve (+curvature) + left steer (+steer) -> camera looks INTO left curve (+yaw)
+    for (int i = 0; i < 45; ++i) {
+        z += 55.f * dt;
+        pose = RaceMech::stepChaseCamera(cam, 0.f, 0.f, z, 0.f, 55.f, 0.8f, 0.f,
+                                         0.f, false, false, false, 0.f, false, false, 0.025f, dt, false);
+    }
+    assert(pose.camYaw > 0.12f);
+
+    // Big nitro widens FOV AND pulls arm slightly closer (dolly-zoom)
+    float preBoostDist = z - pose.camZ;
+    for (int i = 0; i < 20; ++i) {
+        z += 82.f * dt;
+        pose = RaceMech::stepChaseCamera(cam, 0.f, 0.f, z, 0.f, 82.f, 0.f, 0.f,
+                                         0.f, false, true, true, 0.35f, false, false, 0.f, dt, false);
+    }
+    assert(pose.camFov > cruiseFov + 6.f);
+    assert((z - pose.camZ) < preBoostDist);
+
+    std::printf("PASS [camera]: distBehind=%.2fm cruiseFov=%.1f boostFov=%.1f\n",
+                distBehind, cruiseFov, pose.camFov);
+}
+
+void testAiFullLapStabilityOnAllTracks() {
+    std::vector<std::pair<float, float>> track0 = {
+        { -160, -100 }, { -20, -120 }, { 120, -110 }, { 205, -60 }, { 225, 10 }, { 180, 70 },
+        { 110, 70 }, { 70, 115 }, { 15, 140 }, { -55, 125 }, { -85, 75 }, { -130, 55 },
+        { -190, 70 }, { -230, 10 }, { -215, -55 }
+    };
+    std::vector<std::pair<float, float>> track1 = {
+        { -140, -120 }, { 0, -130 }, { 130, -105 }, { 190, -45 }, { 165, 20 }, { 95, 40 },
+        { 75, 100 }, { 20, 150 }, { -45, 135 }, { -70, 80 }, { -125, 65 }, { -175, 100 },
+        { -225, 60 }, { -215, -10 }, { -185, -80 }
+    };
+    std::vector<std::pair<float, float>> track2 = {
+        { -170, -115 }, { 10, -118 }, { 170, -110 }, { 245, -55 }, { 245, 35 }, { 175, 95 },
+        { 95, 75 }, { 35, 125 }, { -40, 145 }, { -120, 115 }, { -145, 50 }, { -215, 35 },
+        { -245, -30 }, { -220, -90 }
+    };
+
+    const float dt = 1.f / 120.f;
+    for (int t = 0; t < 3; ++t) {
+        const float halfW = (t == 0) ? 5.6f : (t == 1 ? 5.0f : 6.2f);
+        const float gripMul = (t == 0) ? 1.0f : (t == 1 ? 0.96f : 1.04f);
+        const auto& ctrl = (t == 0) ? track0 : (t == 1 ? track1 : track2);
+        auto [pts, len] = buildTrackSamples(ctrl);
+        const int m = int(pts.size());
+        const float ds = len / float(m);
+
+        auto sampleAt = [&](float s) -> RaceMech::TrackSample {
+            s = RaceMech::wrapS(s, len);
+            float f = s / ds;
+            int i0 = int(f) % m;
+            int i1 = (i0 + 1) % m;
+            float frac = f - std::floor(f);
+            RaceMech::TrackSample r{};
+            r.x = RaceMech::lerpf(pts[i0].x, pts[i1].x, frac);
+            r.z = RaceMech::lerpf(pts[i0].z, pts[i1].z, frac);
+            r.tx = RaceMech::lerpf(pts[i0].tx, pts[i1].tx, frac);
+            r.tz = RaceMech::lerpf(pts[i0].tz, pts[i1].tz, frac);
+            float tl = std::sqrt(r.tx * r.tx + r.tz * r.tz) + 1e-6f;
+            r.tx /= tl; r.tz /= tl;
+            r.nx = -r.tz; r.nz = r.tx;
+            r.curvature = RaceMech::lerpf(pts[i0].curvature, pts[i1].curvature, frac);
+            r.dist = s;
+            return r;
+        };
+
+        float x = pts[0].x, z = pts[0].z;
+        float heading = std::atan2(pts[0].tx, pts[0].tz);
+        float vx = 0.f, vz = 0.f, speed = 0.f, steer = 0.f, yawRate = 0.f;
+        float s = 0.f, prevS = 0.f, lat = 0.f, lapDist = 0.f, aiTargetLat = 0.f;
+        int seg = 0, miniBoosts = 0, wallHits = 0;
+        bool aiDrifting = false, completedLap = false;
+        RaceMech::DriftState drift{};
+        RaceMech::CheckpointState cp{};
+
+        // Simulate up to 60 seconds (7200 substeps)
+        float simTime = 0.f;
+        for (int step = 0; step < 7200; ++step) {
+            simTime += dt;
+            float steerLook = 7.5f + std::fabs(speed) * 0.36f;
+            float brakeLook = 14.f + std::fabs(speed) * 0.62f;
+            auto ahead = sampleAt(s + steerLook);
+            auto midAhead = sampleAt(s + (steerLook + brakeLook) * 0.5f);
+            auto farAhead = sampleAt(s + brakeLook);
+            float peakCurv = std::max({ std::fabs(ahead.curvature), std::fabs(midAhead.curvature), std::fabs(farAhead.curvature) });
+            float signedPeak = (std::fabs(farAhead.curvature) > std::fabs(ahead.curvature)) ? farAhead.curvature : ahead.curvature;
+
+            float inside = RaceMech::clampf(-signedPeak * 58.f, -1.f, 1.f) * std::max(1.2f, halfW - 1.8f);
+            float wantLat = RaceMech::clampf(inside * (aiDrifting ? 0.85f : 0.68f), -(halfW - 1.3f), halfW - 1.3f);
+            aiTargetLat = RaceMech::lerpf(aiTargetLat, wantLat, 1.f - std::exp(-dt * 3.8f));
+
+            float tx = ahead.x + ahead.nx * aiTargetLat;
+            float tz = ahead.z + ahead.nz * aiTargetLat;
+            float diff = RaceMech::wrapPi(std::atan2(tx - x, tz - z) - heading);
+            float edgePush = 0.f;
+            if (std::fabs(lat) > halfW - 1.25f) {
+                edgePush = (lat > 0.f ? 1.f : -1.f) * RaceMech::clampf((std::fabs(lat) - (halfW - 1.25f)) * 0.45f, 0.f, 0.70f);
+            }
+            float steerInput = RaceMech::clampf(diff * 2.25f + edgePush, -1.f, 1.f);
+
+            float maxLat = (aiDrifting || peakCurv > 0.0125f) ? 38.f : 26.f;
+            float cornerSpeed = std::min(68.f, std::sqrt(maxLat / (peakCurv + 1e-5f)));
+            float throttle = 1.f, brake = 0.f;
+            if (speed > std::max(16.f, cornerSpeed * 1.12f)) {
+                brake = RaceMech::clampf((speed - cornerSpeed) * 0.14f, 0.f, 0.85f);
+                throttle = 0.f;
+            }
+            if (speed < 6.f) { brake = 0.f; throttle = 1.f; }
+
+            bool roomOutside = std::fabs(lat) < halfW - 0.65f;
+            if (brake > 0.12f || speed < 16.f) aiDrifting = false;
+            else if (aiDrifting) { if (peakCurv < 0.0075f || drift.duration > 1.8f || !roomOutside) aiDrifting = false; }
+            else if (peakCurv > 0.0125f && std::fabs(steerInput) > 0.18f && speed > 20.f && roomOutside) aiDrifting = true;
+
+            auto dOut = RaceMech::stepDrift(drift, aiDrifting, steerInput, speed, brake > 0.1f, false, 0.032f, dt);
+            if (dOut.triggeredMiniBoost) miniBoosts++;
+
+            float sg = RaceMech::computeSurfaceGrip(gripMul, std::fabs(lat), halfW);
+            auto sr = RaceMech::stepSteerAndYaw(steer, yawRate, steerInput, speed, sg, 1.f, drift, dOut, dt);
+            steer = sr.steer; yawRate = sr.yawRate;
+
+            speed = RaceMech::stepLongitudinalSpeed(speed, throttle, brake, 2, 8.8f, 68.f, 16.f, 1.9f, 1.f, sg,
+                                                    false, false, 0.f, drift.miniBoostTimer > 0.f, false, dOut.dragPenalty, dt);
+            float vLat = vx * std::cos(heading) - vz * std::sin(heading);
+            vLat = RaceMech::stepLateralVelocity(vLat, speed, sg * 1.05f, drift, dOut, dt);
+            heading += yawRate * dt;
+
+            float fx = std::sin(heading), fz = std::cos(heading);
+            float lx = std::cos(heading), lz = -std::sin(heading);
+            vx = fx * speed + lx * vLat;
+            vz = fz * speed + lz * vLat;
+            x += vx * dt; z += vz * dt;
+
+            // Project onto track
+            int best = seg; float bestD = 1e30f;
+            for (int k = -14; k <= 14; ++k) {
+                int idx = (seg + k + m * 4) % m;
+                float dx = pts[idx].x - x, dz = pts[idx].z - z;
+                float d = dx * dx + dz * dz;
+                if (d < bestD) { bestD = d; best = idx; }
+            }
+            seg = best;
+            const auto& p = pts[seg];
+            float dx = x - p.x, dz = z - p.z;
+            s = RaceMech::wrapS(p.dist + dx * p.tx + dz * p.tz, len);
+            lat = dx * p.nx + dz * p.nz;
+
+            auto wall = RaceMech::resolveWallCollision(x, z, vx, vz, speed, heading, yawRate, lat,
+                                                       halfW + 1.55f, p.nx, p.nz, p.tx, p.tz, dt);
+            if (wall.hit) {
+                x = wall.x; z = wall.z; vx = wall.vx; vz = wall.vz;
+                speed = wall.speed; heading = wall.heading; yawRate = wall.yawRate; lat = wall.lat;
+                if (wall.impactSpeed > 2.f) wallHits++;
+            }
+
+            assert(speed >= -0.01f); // AI must never accidentally reverse
+            if (RaceMech::stepCheckpoints(cp, prevS, s, len, lapDist)) {
+                completedLap = true;
+                break;
+            }
+            lapDist += std::fabs(RaceMech::sDelta(prevS, s, len));
+            prevS = s;
+        }
+        assert(completedLap);
+        assert(simTime < 45.f);  // competitive lap time
+        assert(miniBoosts >= 1); // AI actually drifts & earns mini-boosts!
+        std::printf("PASS [ai-lap track%d]: lapTime=%.2fs miniBoosts=%d wallHits=%d\n",
+                    t, simTime, miniBoosts, wallHits);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -293,6 +691,12 @@ int main() {
     testRaceRankingCalculation();
     testAiNitroTrigger();
     testOrderedCheckpoints();
+    testSteeringResponseAndCentering();
+    testDrivetrainBrakingReverseAndBoost();
+    testDriftModulationCarryAndChaining();
+    testWallCollisionNoBounceNoStick();
+    testChaseCameraLookAheadAndZeroLag();
+    testAiFullLapStabilityOnAllTracks();
     std::puts("PASS: all racemechanics unit tests passed");
     return 0;
 }

@@ -755,16 +755,27 @@ static Mat4 pivotRotateY(const float p[3], float rad) {
                      Mat4::mul(Mat4::rotY(rad), Mat4::translate(-p[0], -p[1], -p[2])));
 }
 
+static Mat4 pivotSteerAndRoll(const float p[3], float steerRad, float rollRad) {
+    Mat4 rot = Mat4::identity();
+    if (fabsf(steerRad) > 1e-4f) rot = Mat4::mul(rot, Mat4::rotY(steerRad));
+    if (fabsf(rollRad) > 1e-4f) rot = Mat4::mul(rot, Mat4::rotX(rollRad));
+    return Mat4::mul(Mat4::translate(p[0], p[1], p[2]),
+                     Mat4::mul(rot, Mat4::translate(-p[0], -p[1], -p[2])));
+}
+
 Mat4 CarAsset::groupMatrix(PartGroup grp, const Mat4& root,
                            const CarCustom::VehicleMounts& mounts,
                            const CarCustom::VehicleInteract& inter,
                            float wheelSpin,
-                           const CarCustom::InteractState* interact) {
+                           const CarCustom::InteractState* interact,
+                           float wheelSteer) {
     switch (grp) {
         case PartGroup::WheelFL:
-            return fabsf(wheelSpin) > 1e-4f ? Mat4::mul(root, pivotRotateX(mounts.wheelPos[0], wheelSpin)) : root;
+            return (fabsf(wheelSpin) > 1e-4f || fabsf(wheelSteer) > 1e-4f)
+                ? Mat4::mul(root, pivotSteerAndRoll(mounts.wheelPos[0], wheelSteer, wheelSpin)) : root;
         case PartGroup::WheelFR:
-            return fabsf(wheelSpin) > 1e-4f ? Mat4::mul(root, pivotRotateX(mounts.wheelPos[1], wheelSpin)) : root;
+            return (fabsf(wheelSpin) > 1e-4f || fabsf(wheelSteer) > 1e-4f)
+                ? Mat4::mul(root, pivotSteerAndRoll(mounts.wheelPos[1], wheelSteer, wheelSpin)) : root;
         case PartGroup::WheelRL:
             return fabsf(wheelSpin) > 1e-4f ? Mat4::mul(root, pivotRotateX(mounts.wheelPos[2], wheelSpin)) : root;
         case PartGroup::WheelRR:
@@ -2118,7 +2129,8 @@ void CarAsset::drawPartList(const std::vector<Part>& list, const Mat4& root, int
                             const CarCustom::VehicleMounts* mounts,
                             const CarCustom::VehicleInteract* inter,
                             float wheelSpin,
-                            const CarCustom::InteractState* interact) const {
+                            const CarCustom::InteractState* interact,
+                            float wheelSteer) const {
     PartGroup lastGrp = PartGroup::Body;
     bool rootSet = false;
     const bool lightsOff = (interact != nullptr && !interact->lightsOn);
@@ -2129,7 +2141,7 @@ void CarAsset::drawPartList(const std::vector<Part>& list, const Mat4& root, int
 
         if (!rootSet || p.group != lastGrp) {
             if (mounts && inter && p.group != PartGroup::Body) {
-                Mat4 m = groupMatrix(p.group, root, *mounts, *inter, wheelSpin, interact);
+                Mat4 m = groupMatrix(p.group, root, *mounts, *inter, wheelSpin, interact, wheelSteer);
                 glUniformMatrix4fv(u.root, 1, GL_FALSE, m.m);
             } else {
                 glUniformMatrix4fv(u.root, 1, GL_FALSE, root.m);
@@ -2250,7 +2262,8 @@ void CarAsset::draw(const Renderer& r, const Mat4& root, const CarCustom::Config
                     float mirrorFlip,
                     float mirrorPlaneY,
                     float spoilerPopScale,
-                    float wheelPopScale) const {
+                    float wheelPopScale,
+                    float wheelSteer) const {
     if (!ready()) return;
     const CarCustom::Config cfg = CarCustom::sanitize(rawCfg);
     const MeshBundle* bundle = resolveBundle(cfg.bodyModel, usePreviewModel);
@@ -2297,7 +2310,7 @@ void CarAsset::draw(const Renderer& r, const Mat4& root, const CarCustom::Config
         const bool customWheel = supportsParts && cfg.wheelStyle > 0 && wheels[cfg.wheelStyle - 1].ready;
         const bool tintStockRim = !customWheel && cfg.wheelColor != CarCustom::WHEEL_COL_SILVER;
         drawPartList(bundle->parts, root, cfg.wrapStyle, customWheel, tintStockRim, false,
-                     &mounts, &inter, wheelSpin, interact);
+                     &mounts, &inter, wheelSpin, interact, wheelSteer);
 
         if (supportsParts) {
             // 1. Aftermarket Spoiler (follows trunk/liftgate lid on SU7 & Lynk & Co 08 when trunk opens!)
@@ -2333,7 +2346,9 @@ void CarAsset::draw(const Renderer& r, const Mat4& root, const CarCustom::Config
                     const float wy = mounts.wheelPos[w][1];
                     const float wz = mounts.wheelPos[w][2];
                     const bool isLeft = (wx > 0.f);
+                    const bool isFront = (w < 2);
                     Mat4 local = Mat4::translate(wx, wy, wz);
+                    if (isFront && fabsf(wheelSteer) > 1e-4f) local = Mat4::mul(local, Mat4::rotY(wheelSteer));
                     if (!isLeft) local = Mat4::mul(local, Mat4::rotY(PI_F));
                     local = Mat4::mul(local, Mat4::rotX(isLeft ? wheelSpin : -wheelSpin));
                     local = Mat4::mul(local, Mat4::scale(mounts.rimWidth * wp, mounts.rimDiam * wp, mounts.rimDiam * wp));
@@ -2362,7 +2377,7 @@ void CarAsset::draw(const Renderer& r, const Mat4& root, const CarCustom::Config
 
         auto drawTransparent = [&](const Part& p) {
             if (p.group != PartGroup::Body) {
-                Mat4 m = groupMatrix(p.group, root, mounts, inter, wheelSpin, interact);
+                Mat4 m = groupMatrix(p.group, root, mounts, inter, wheelSpin, interact, wheelSteer);
                 glUniformMatrix4fv(u.root, 1, GL_FALSE, m.m);
             } else {
                 glUniformMatrix4fv(u.root, 1, GL_FALSE, root.m);

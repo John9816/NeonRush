@@ -47,7 +47,8 @@ public:
               float mirrorFlip = 1.f,
               float mirrorPlaneY = -100.f,
               float spoilerPopScale = 1.f,
-              float wheelPopScale = 1.f) const;
+              float wheelPopScale = 1.f,
+              float wheelSteer = 0.f) const;
 
     // Convenience overload for default/AI vehicles (solid paint, stock rims, rolling wheels).
     void draw(const Renderer& renderer, const Mat4& root, int bodyModel, Color paint,
@@ -191,13 +192,15 @@ private:
                             const CarCustom::VehicleMounts& mounts,
                             const CarCustom::VehicleInteract& inter,
                             float wheelSpin,
-                            const CarCustom::InteractState* interact);
+                            const CarCustom::InteractState* interact,
+                            float wheelSteer = 0.f);
     void drawPartList(const std::vector<Part>& list, const Mat4& root, int wrapMode,
                       bool hideOriginalRim, bool tintOriginalRim, bool isSpoiler,
                       const CarCustom::VehicleMounts* mounts,
                       const CarCustom::VehicleInteract* inter,
                       float wheelSpin,
-                      const CarCustom::InteractState* interact) const;
+                      const CarCustom::InteractState* interact,
+                      float wheelSteer = 0.f) const;
     void drawPlate(const Mat4& root, const CarCustom::VehicleMounts& mounts) const;
     void cacheUniforms();
     void resetState();

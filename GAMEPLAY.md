@@ -44,7 +44,7 @@
 - 特斯拉 Model 3 车模署名（CC-BY-4.0）：This work is based on "Tesla M3 model" (https://sketchfab.com/3d-models/tesla-m3-model-3a602469d7874d1397efa67182198705) by wintrez (https://sketchfab.com/wintrez) licensed under CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)
 - 特斯拉 Model Y 车模署名（CC-BY-4.0）：This work is based on "2021 Tesla Model Y" (https://sketchfab.com/3d-models/2021-tesla-model-y-59e2ead369984b1a85c800ff6cf6789d) by tonielpro520 (https://sketchfab.com/tonielpro520) licensed under CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)
 - Kenney Racing Kit 赛道道具署名（CC0 1.0）："Racing Kit" by Kenney (https://kenney.nl/assets/racing-kit), CC0 1.0 Universal
-- 环境反射/清漆着色参考（MIT）：kart-royale, Copyright (c) 2026 Ryan Campbell, MIT License
+- 环境反射/清漆着色与操控手感/镜头/漂移容错参考（MIT）：kart-royale, Copyright (c) 2026 Ryan Campbell, MIT License
 - 尾翼包配件署名（CC-BY-4.0）：This work is based on "Ultimate Car Spoiler Pack | Game-Ready" (https://sketchfab.com/3d-models/ultimate-car-spoiler-pack-game-ready-61834dfc0ef444e8a41e10477dd5318c) by DevPoly3D (https://sketchfab.com/DevPoly3D) licensed under CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)
 - 锻造多辐轮毂署名（CC-BY-4.0）：This work is based on "Car Wheel / rim" (https://sketchfab.com/3d-models/car-wheel-rim-232904121fff4e558b55ce724df7e47f) by ✮𝖀𝖓𝖋𝖔𝖗𝖌𝖊𝖙𝖙𝖆𝖇𝖑𝖊 𝕹𝖆𝖒𝖊✮ (https://sketchfab.com/austinchasejez23) licensed under CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)
 - Work Emotion 竞速轮毂署名（CC-BY-4.0）：This work is based on "Racing Wheel - Work Emotion CR-KAI" (https://sketchfab.com/3d-models/racing-wheel-work-emotion-cr-kai-3025fa1677784df99abcf1cd2a30c5fa) by NERO (https://sketchfab.com/gordeykomark) licensed under CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)
@@ -108,3 +108,48 @@ c++ -std=c++17 -O2 tests/racemechanics_test.cpp -o /tmp/racemechanics-test && /t
 - 全量 Java 编译：`javac -encoding UTF-8`（JDK 17 + `android-36/android.jar`）编译全部主源码与 `androidTest` 通过。
 - NDK arm64-v8a 编译链接：Android NDK 28.2.13676358 编译并链接 `libneonrush.so` 成功。
 - 本轮**未执行**：APK 构建打包、Android Lint、真机左右分屏首页排版目视验收、全车近景漆面/玻璃/灯腔/阴影实机观感、特斯拉 Model 3/Y 门盖开合与配件挂点实机检查及帧率实测。
+
+## 1.2.4 QQ 飞车式操控手感全面重构（仅操控/物理/镜头/按键/AI）
+
+参考开源街机赛车 `kart-royale`（MIT, Ryan Campbell）的单权威转向机、非对称回正、零位置滞后追尾镜头与漂移断触容错思路，并结合实测代码根因分析，仅重构操控链路，不触碰视觉着色器、工坊、在线更新及任何已有存档键。
+
+### 1.2.3 操控差的根因诊断
+1. **双重串行低通滤波导致转向迟钝与抽搐**：旧版 `integrate` 先以 `exp(-dt*12)` 滤 `steer`，再以 `exp(-dt*7)` 滤 `yawRate`，左右换向延迟高达 ~450 ms；高速时 `(speed/2.7)*tan(0.085)` 反而达到 3.15 rad/s，导致高速一碰就飘、松手回正过冲。
+2. **风阻公式错乘 `topSpeed` 锁死加速**：旧版 `0.00042 * v^2 * sp.topSpeed` 将 `topSpeed` 乘进风阻（而非除），普通模式 20 m/s 即遇巨额风阻，推背感与极速严重受限；且缺少倒车挡。
+3. **左右转向键不可滑动切换**：每个 `HoldButton` 独占 `onTouchEvent`，左拇指从 `◀` 滑到 `▶` 时触发滑出丢输入，无法完成 S 弯与漂移反打。
+4. **漂移反打方向打架与掉速过猛**：旧版漂移时反打会让普通转向项压过 `extraYawBias`，出现车身右漂但轨迹左拐的反直觉现象；且 `driftDragMul=0.095` 掉速偏重，无断触容错。
+5. **撞墙 1.3x 弹飞与 `cos²` 卡墙减速**：旧版碰撞加 30% 反弹并重复投影速度到车头方向，斜撞护栏容易弹飞或连续几帧把车速清零卡死。
+6. **追尾镜头位置滞后与转向反向**：旧版对 `camX/camZ` 做 `lerp(k=9)` 在 70 m/s 产生 ~7.8 m 稳态落后；`yawTarget = heading - steer*0.11` 符号与转向相反，导致镜头背离弯道且无前方弯道预判。
+
+### 1.2.4 手感参数表（`racemechanics.h` / `game.cpp` / `TouchControlState.java` / `GameSettings.java`）
+
+| 模块 | 参数名 | 数值 | 说明 |
+| --- | --- | --- | --- |
+| 物理步进 | `fixedDt` / `maxSubsteps` | `1/120 s` / `6` | 帧率无关子步进，每子步直采最新原子输入，消除 30/60/120Hz 差异 |
+| 转向死区 | `steerDeadzone` | `0.02` | 极小死区并重映射，按下首帧即响应 |
+| 转向机速率 | `steerLoadLow` / `High` | `12.5` / `8.0 /s` | 线性建角，低速灵活、高速沉稳 |
+| 反打/回正 | `steerCrossRate` / `ReturnRate` | `24.0` / `15.0 /s` | 跨零反打 ≤ 45 ms；回正末段 `0.10` 柔和收敛不抽搐 |
+| 速度衰减角速度 | `maxYawBase` / `yawSpeedDecay` | `2.15 rad/s` / `0.0155` | 20/50/85 m/s 峰值角速度约 `1.60 / 1.18 / 0.91 rad/s` |
+| 横摆跟踪 | `yawTrackRate` / `driftYawTrackRate` | `22.0` / `19.0 /s` | 消除双重滞后，指令与车头紧跟 |
+| 转向灵敏度 | `cfg_steer_sens`（新键） | `0.60 ~ 1.50`（默认 `1.00`） | 设置页滑杆持久化（60%~150%），缩放转向速率与角速度幅度 |
+| 视觉同步 | `wheelSteer` / `bodyRoll` / `bodyPitch` | `±0.50` / `±0.16` / `-0.028~+0.036 rad` | 前轮转角、修正后向外侧倾与加减速俯仰同步 |
+| 加速与风阻 | `powerScale` / `aeroDrag` | `1.48x` / `4.2*(v/top)^2` | 修正风阻并强化中低速推背感，0→144 km/h 约 3.4 s |
+| 刹车与倒车 | `brakeScale` / `reverseAccel` / `maxReverseSpeed` | `1.85x` / `11.5 m/s²` / `14.0 m/s` | 强效刹车，刹停继续按住平滑切入倒挡（`gear=0` 显示「倒挡」） |
+| 街机抓地/路肩 | `latGripDamp` / `shoulderGripMin` | `9.5 /s` / `0.78` | 高抓地防甩尾失控，路肩平滑渐变过渡 + `visY` 阻尼滤波 |
+| 撞墙防弹防卡 | `wallBounce` / `wallAlignRate` / `wallHardDriftBail` | `0.04` / `7.5 /s` / `13.5 m/s` | 取消弹飞，按撞角温和减损并自动沿护栏偏转车头防卡死 |
+| 漂移触发与角度 | `minEntrySpeed` / `minEntrySteer` / `maxVisualAngle` | `14.0 m/s` / `0.15` / `0.49 rad` | 方向+漂移易入漂；内打 `1.68x` 切弯、回中 `1.12x`、反打 `0.34x` 扩弧不反向 |
+| 漂移掉速与小喷 | `driftDragMul` / `minMiniBoostTime` / `carryGraceTime` | `0.058` / `0.30 s` / `0.45 s` | 轻掉速保弯速；≥0.30 s 松漂触发 0.72–1.10 s 小喷（`+10.5 m/s²`）；未成喷断触 0.45 s 续气；连漂不打断当前小喷 |
+| 氮气爆发 | `bigNitroSpeedMul` / `bigNitroSurgeAccel` | `+32%` / `+12.5 m/s²` | 满槽大喷前 0.44 s 爆发推背 + 相机推进拉伸 |
+| 追尾镜头 | `bearRate` / `curvLead` / `FOV` / `shake` | `10.5/s` / `±0.16 rad` / `55°~84°` / `≤0.35` | 零位置稳态滞后、前方弯道+转向预判、漂移外侧 3/4 构图、加速 FOV 与氮气推进、克制微震不晕 |
+| 触控与按键 | `TouchControlState` / 透明度 / 按下缩放 | 滑切零死区 / `0.80` / `0.92x` | 左 `◀▶` 支持水平滑动切向不丢输入，右拇指热区（油门/刹车/漂移/氮气）可见框优先防误触，顶部与设置页双入口自动油门开关 |
+| AI 同步适配 | 双前瞻距离 / 滞回漂移 / 护栏排斥 | `0.0125` 入漂 / `0.0075` 出漂 | 匹配新物理弯速与漂移小喷，修正边界排斥符号，禁误入倒挡 |
+
+## 本轮已执行的验证（1.2.4）
+
+- Python 资源与署名单元测试：`PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -v`（22 项全部通过）。
+- C++ 原生单元测试（`-Wall -Wextra`）：`raceinput_test.cpp`、`citylayout_test.cpp`、`carcustom_test.cpp`、`racemechanics_test.cpp`（新增转向响应/跨零反打/无抽搐回正/速度衰减/灵敏度/前轮转角、加速/刹车/倒车/氮气爆发、漂移角度微调/断触续气/连漂小喷、撞墙防弹防卡/路肩平滑、零滞后弯道预判镜头及三赛道 AI 完整单圈闭环回归，全部通过）。
+- JVM 离线单元测试：`TouchControlStateTest`（204 项断言：左右滑切零丢帧、滑出释放与滑回恢复、双向同按中立与独立抬指、四指并发+刹车优先、可见框优先防邻键误触、左手模式滑切）与 `UpdateManifestTest`（86 项断言）全部通过。
+- 全量 Java 编译：`javac -encoding UTF-8`（JDK 17 + `android-36/android.jar`）编译全部主源码与 `androidTest` 通过。
+- NDK arm64-v8a 编译链接：Android NDK 28.2.13676358 编译并链接 `libneonrush.so` 零警告通过。
+- 本轮**未执行**：APK 构建打包、真机手势实测与设备端 `RaceControlInstrumentation` 跑测、真机体感（转向灵敏度默认档、漂移/连漂节奏、镜头眩晕度、拇指热区舒适度）实际驾驶验收。
+

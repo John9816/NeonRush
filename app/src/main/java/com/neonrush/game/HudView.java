@@ -167,7 +167,7 @@ public class HudView extends View {
         this.lastLapMs = Math.max(0, lastLapMs);
         this.raceTimeMs = Math.max(0, raceTimeMs);
         this.speedKmh = Math.max(0f, speedKmh);
-        this.gear = Math.max(1, Math.min(6, gear));
+        this.gear = Math.max(0, Math.min(6, gear));
         this.rpm = clamp01(rpm);
         this.boost = clamp01(boost);
         this.countdown = countdown;
@@ -641,8 +641,8 @@ public class HudView extends View {
         textCenter(c, centerPaint, kmhStr, cx, cy + dialR * 0.28f, dialR * 0.44f, WHITE);
         textCenter(c, centerPaint, "km/h", cx, cy + dialR * 0.56f, dialR * 0.17f, GREY);
 
-        final String gearStr = carDrive == 0 ? "纯电" : (gear + "挡");
-        textCenter(c, centerPaint, gearStr, cx, cy - dialR * 0.34f, dialR * 0.21f, AMBER);
+        final String gearStr = gear == 0 ? "倒挡" : (carDrive == 0 ? "纯电" : (gear + "挡"));
+        textCenter(c, centerPaint, gearStr, cx, cy - dialR * 0.34f, dialR * 0.21f, gear == 0 ? RED : AMBER);
 
         // ---- Concentric outer curved Nitro Gauge hugging the speedometer ----
         final float nitroStart = 148f;

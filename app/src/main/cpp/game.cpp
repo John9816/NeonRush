@@ -48,7 +48,6 @@ enum Events {
 };
 
 static const float PI = 3.14159265358979f;
-static const float WHEELBASE = 2.7f;
 
 struct Rng {
     uint32_t s = 0x1234567u;
@@ -313,10 +312,12 @@ struct Car {
     bool boosting = false;
     bool bigNitro = false;
     float nitroLatchTimer = 0.f;
+    float boostSurgeTimer = 0.f;
     float boostTime = 0;
     // drift & boost-pad state
     RaceMech::DriftState drift{};
     bool driftInput = false;
+    bool aiDrifting = false;
     float padBoostTimer = 0.f;
     float padCooldown = 0.f;
     float smokeEmitAcc = 0.f;
@@ -328,6 +329,11 @@ struct Car {
     float rpm = 0.2f;
     int gear = 1;
     float wheelSpin = 0;
+    float wheelSteer = 0.f;  // visual front wheel yaw (rad)
+    float bodyRoll = 0.f;    // damped outward chassis roll (rad)
+    float bodyPitch = 0.f;   // damped longitudinal pitch dive/squat (rad)
+    float visY = 0.f;        // smoothed suspension vertical offset
+    float prevSpeed = 0.f;
 };
 
 struct Popup { float x, y, t, life; Color c; float cell; char txt[32]; };
@@ -379,11 +385,13 @@ struct Game {
     float envTime = 0.f; // time of day 0..1 for sky/sun tint
     float worldTime = 0.f;
 
-    // camera
+    // camera & handling physics state
     float camX = 0, camY = 0, camZ = 0, camYaw = 0, camPitch = 0;
-    float camFov = 62.f;
+    float camFov = 55.f;
     float camShake = 0;
     float camOrbit = 0;
+    RaceMech::HandlingConfig handling{};
+    RaceMech::ChaseCameraState chaseCam{};
 
     std::vector<Popup> popups;
     Rng rng;
@@ -399,6 +407,7 @@ struct Game {
 
     // controls (UI thread)
     std::atomic<uint32_t> controls{0};
+    std::atomic<float> steerSensitivity{1.0f};
     std::atomic<float> observedHeading{0}, observedSteer{0};
     std::atomic<int> events{0};
 
@@ -557,6 +566,8 @@ struct Game {
         setupGrid();
         state = ST_PLAYING;
         camOrbit = 0;
+        RaceMech::resetChaseCamera(chaseCam, cars[playerIdx].heading);
+        updateCamera(0.f, true);
         LOGI("start mode=%d track=%d len=%.0f pads=%zu", m, t, track.length, boostPads.size());
     }
     void pause() { controls.store(0); if (state == ST_PLAYING) state = ST_PAUSED; }
@@ -744,6 +755,10 @@ struct Game {
             c.s = s; c.lat = 0; c.x = p.x; c.z = p.z; c.heading = atan2f(p.tx, p.tz);
             c.progress = s - track.length;
         }
+        for (int i = 0; i < n; i++) {
+            cars[i].visY = groundY(cars[i].x, cars[i].z);
+        }
+        RaceMech::resetChaseCamera(chaseCam, cars[playerIdx].heading);
         updatePositions();
     }
 
@@ -847,9 +862,9 @@ struct Game {
     }
 
     void updateRace(float dt) {
-        const RaceInput input = RaceInput::unpack(controls.load());
         bool racing = countdown <= 0.f;
         if (!racing) {
+            const RaceInput input = RaceInput::unpack(controls.load());
             int ci = int(ceilf(countdown));
             if (ci != lastCountdownInt && ci >= 1 && ci <= 3) {
                 lastCountdownInt = ci;
@@ -873,6 +888,23 @@ struct Game {
             pl.rpm = lerpf(pl.rpm, targetRpm, 1.f - expf(-dt * 7.5f));
             return;
         }
+
+        // Fixed-ceiling physics substepping (<= 1/120 s per step, max 6 steps) aligned directly with
+        // the latest atomic touch/key controls so 30/60/90/120Hz all feel identical with zero jitter.
+        const int steps = std::max(1, std::min(handling.maxSubsteps, int(ceilf(dt / handling.fixedDt))));
+        const float subDt = dt / float(steps);
+        for (int step = 0; step < steps; ++step) {
+            stepRacePhysics(subDt);
+        }
+
+        // Emit drift rear-tire smoke, skid marks, and boost trail motes once per render frame
+        for (int i = 0; i < NUM_CARS; i++) {
+            if (!cars[i].out) emitCarParticles(cars[i], i == playerIdx, dt);
+        }
+    }
+
+    void stepRacePhysics(float dt) {
+        const RaceInput input = RaceInput::unpack(controls.load());
         raceTime += dt;
         // elimination timer
         if (mode == MODE_ELIM) {
@@ -882,7 +914,7 @@ struct Game {
                 eliminateLast();
             }
         }
-        // player input
+        // player input (sampled fresh each physics step for instant press response)
         Car& pl = cars[playerIdx];
         // A +Z chase camera sees +X on its left: UI right must decrease yaw.
         pl.steerInput = -input.steer;
@@ -892,17 +924,21 @@ struct Game {
         if (!pl.finished) {
             if (input.boost && !input.brake) {
                 if (!pl.boosting && pl.boostCharge >= 0.94f) {
-                    // Full-tank QQ-Speed big nitro burst: latches automatically!
+                    // Full-tank QQ-Speed big nitro burst: latches automatically with explosive surge!
                     pl.boosting = true;
                     pl.bigNitro = true;
                     pl.nitroLatchTimer = 2.65f;
+                    pl.boostSurgeTimer = 0.44f;
                     pl.boostTime = 0.f;
+                    chaseCam.shake = std::max(chaseCam.shake, 0.12f);
                     events |= EV_BOOST;
                 } else if (!pl.boosting && pl.boostCharge > 0.05f) {
-                    // Partial nitro while held
+                    // Partial nitro while held with snappy ignition surge
                     pl.boosting = true;
                     pl.bigNitro = false;
+                    pl.boostSurgeTimer = 0.28f;
                     pl.boostTime = 0.f;
+                    chaseCam.shake = std::max(chaseCam.shake, 0.07f);
                     events |= EV_BOOST;
                 }
             }
@@ -927,6 +963,7 @@ struct Game {
             pl.boosting = false;
             pl.bigNitro = false;
             pl.nitroLatchTimer = 0.f;
+            pl.boostSurgeTimer = 0.f;
             pl.driftInput = false;
         }
 
@@ -935,6 +972,7 @@ struct Game {
             if (c.out) continue;
             c.padBoostTimer = std::max(0.f, c.padBoostTimer - dt);
             c.padCooldown = std::max(0.f, c.padCooldown - dt);
+            c.boostSurgeTimer = std::max(0.f, c.boostSurgeTimer - dt);
 
             if (c.ai) driveAI(c, dt, false);
 
@@ -943,8 +981,12 @@ struct Game {
                     c.drift, c.driftInput, c.steerInput, c.speed,
                     c.brake > 0.1f, c.boosting, CAR_SPECS[c.spec].chargeRate, dt);
             c.boostCharge = clampf(c.boostCharge + driftOut.chargeGain, 0.f, 1.f);
-            if (driftOut.triggeredMiniBoost && i == playerIdx) {
-                events |= EV_MINI_BOOST;
+            if (driftOut.triggeredMiniBoost) {
+                c.boostSurgeTimer = std::max(c.boostSurgeTimer, 0.24f);
+                if (i == playerIdx) {
+                    chaseCam.shake = std::max(chaseCam.shake, 0.06f);
+                    events |= EV_MINI_BOOST;
+                }
             }
 
             integrate(c, dt, false, driftOut);
@@ -967,18 +1009,15 @@ struct Game {
             if (padIdx >= 0) {
                 c.padBoostTimer = 1.25f;
                 c.padCooldown = 1.0f;
+                c.boostSurgeTimer = std::max(c.boostSurgeTimer, 0.26f);
                 c.boostCharge = std::min(1.f, c.boostCharge + 0.10f);
                 if (i == playerIdx) {
                     events |= EV_PAD_BOOST;
-                    camShake = std::max(camShake, 0.22f);
+                    chaseCam.shake = std::max(chaseCam.shake, 0.10f);
                 }
             }
 
-            // Emit drift rear-tire smoke, skid marks, and boost trail motes (distance-culled)
-            emitCarParticles(c, i == playerIdx, dt);
-
             // lap detection: ordered sector checkpoints (Q1 -> Q2 -> Q3) + start/finish crossing.
-            // Prevents reverse/shortcut lap exploits while remaining seamless on normal racing lines.
             float prevWrapped = c.prevS, curWrapped = c.s;
             if (RaceMech::stepCheckpoints(c.checkpoints, prevWrapped, curWrapped, track.length, c.lapDist)) {
                 c.lap++;
@@ -1114,125 +1153,86 @@ struct Game {
     }
 
     // ---------------------------------------------------------------- physics
-    static inline float maxSteerAt(float speed) {
-        float k = clampf(speed / 62.f, 0.f, 1.f);
-        return lerpf(0.42f, 0.085f, powf(k, 0.75f));
-    }
-
     void integrate(Car& c, float dt, bool attract, const RaceMech::DriftStepOutput& driftOut) {
-        float grip = track.def->gripMul;
-        bool off = fabsf(c.lat) > track.def->halfWidth - 0.4f;
+        const float halfW = track.def->halfWidth;
+        bool off = fabsf(c.lat) > halfW - 0.15f;
         if (off != c.offTrack) {
             c.offTrack = off;
             if (!c.ai && off) events |= EV_OFFTRACK;
         }
-        float surfaceGrip = grip * (off ? 0.62f : 1.f);
+        // Smooth curb/shoulder grip transition (no sudden snap when riding road edges)
+        const float surfaceGrip = RaceMech::computeSurfaceGrip(track.def->gripMul, fabsf(c.lat), halfW, handling);
 
-        // --- steering ---
-        float maxSteer = maxSteerAt(c.speed);
-        float steerTarget = clampf(c.steerInput, -1.f, 1.f);
-        c.steer = lerpf(c.steer, steerTarget, 1.f - expf(-dt * 12.f));
-        float steerAngle = c.steer * maxSteer;
+        // --- steering rack & yaw rate (instant press, asymmetric cross-over, speed-decayed yaw) ---
+        const float sens = c.ai ? 1.0f : steerSensitivity.load();
+        const RaceMech::SteerYawResult steerRes = RaceMech::stepSteerAndYaw(
+                c.steer, c.yawRate, c.steerInput, c.speed, surfaceGrip, sens,
+                c.drift, driftOut, dt, handling);
+        c.steer = steerRes.steer;
+        c.yawRate = steerRes.yawRate;
+        c.wheelSteer = steerRes.wheelSteerAngle;
 
-        // --- drivetrain (per-spec + nitro / mini-boost / boost-pad) ---
+        // --- drivetrain (punchy launch/mid torque, decisive brake, reverse gear, explosive boost) ---
         const CarSpec& sp = CAR_SPECS[c.spec];
         const bool hasMini = c.drift.miniBoostTimer > 0.f;
         const bool hasPad = c.padBoostTimer > 0.f;
-        float speedMul = 1.f
-                + (c.boosting ? (c.bigNitro ? 0.30f : 0.20f) : 0.f)
-                + (hasMini ? 0.14f : 0.f)
-                + (hasPad ? 0.18f : 0.f);
-        speedMul = std::min(speedMul, 1.42f);
+        c.prevSpeed = c.speed;
+        c.speed = RaceMech::stepLongitudinalSpeed(
+                c.speed, c.throttle, c.brake, int(sp.drive),
+                sp.power, sp.topSpeed, sp.brakeG, sp.boostMul,
+                c.pace, surfaceGrip,
+                c.boosting, c.bigNitro, c.boostSurgeTimer,
+                hasMini, hasPad, driftOut.dragPenalty, dt, handling);
 
-        float enginePower = sp.power;
-        float topSpeed = sp.topSpeed * c.pace * speedMul;
-        float drag = 0.00042f * c.speed * c.speed * sp.topSpeed + (c.speed > 0.f ? 0.35f : 0.f);
-        float accel = 0.f;
-        float effectiveThrottle = (hasPad || hasMini) ? std::max(c.throttle, 0.85f) : c.throttle;
-        if (effectiveThrottle > 0.f) {
-            // Petrol builds power with revs (weak off the line, strong up top);
-            // EV has full torque from zero (flat curve, tapers at speed);
-            // hybrid sits between the two.
-            float vNorm = clampf(c.speed / (sp.topSpeed * speedMul), 0.f, 1.f);
-            float curve;
-            if (sp.drive == DRV_EV)          curve = 1.f - 0.72f * vNorm;
-            else if (sp.drive == DRV_PETROL) curve = 0.74f + 0.36f * vNorm - 0.80f * vNorm * vNorm;
-            else                             curve = 0.86f + 0.16f * vNorm - 0.80f * vNorm * vNorm;
-            float power = enginePower * effectiveThrottle * curve;
-            if (c.boosting) power *= (c.bigNitro ? sp.boostMul * 1.18f : sp.boostMul);
-            accel += power * surfaceGrip;
-        }
-        if (hasMini) accel += 5.8f * surfaceGrip;
-        if (hasPad) accel += 7.5f * surfaceGrip;
-        accel -= drag;
-        accel -= driftOut.dragPenalty;
-        if (c.brake > 0.f) accel -= sp.brakeG * c.brake * surfaceGrip;
-        if (c.speed < 0.f) c.speed = 0.f;
-
-        // --- slip angle & lateral grip ---
-        float slipAngle = atan2f(c.vx * cosf(c.heading) - c.vz * sinf(c.heading),
-                                 c.vz * cosf(c.heading) + c.vx * sinf(c.heading) + 1e-4f);
-        float maxLat = 11.5f * sp.grip * surfaceGrip * (c.drift.drifting ? 0.78f : 1.f);
-        float latForce = clampf(-slipAngle * 9.0f, -maxLat, maxLat);
-        c.slip = clampf(std::max(fabsf(slipAngle) * 3.2f, c.drift.intensity), 0.f, 1.f);
-
-        // --- integrate velocity in car frame ---
-        c.speed += accel * dt;
-        c.speed = clampf(c.speed, 0.f, topSpeed);
+        // --- arcade lateral grip & world velocity ---
         float vLat = c.vx * cosf(c.heading) - c.vz * sinf(c.heading);
-        vLat += latForce * dt * 1.2f;
-        vLat *= expf(-dt * (c.drift.drifting ? 2.0f : 2.6f));
-
-        // yaw from bicycle model + drift tighter turning radius
-        float yawTarget = 0.f;
-        if (c.speed > 0.5f) {
-            yawTarget = (c.speed / WHEELBASE) * tanf(steerAngle) * driftOut.yawMultiplier + driftOut.extraYawBias;
-        }
-        c.yawRate = lerpf(c.yawRate, yawTarget, 1.f - expf(-dt * (c.drift.drifting ? 9.5f : 7.f)));
+        vLat = RaceMech::stepLateralVelocity(vLat, c.speed, surfaceGrip * sp.grip, c.drift, driftOut, dt, handling);
         c.heading += c.yawRate * dt;
 
-        // world velocity from forward + lateral components
-        float fx = sinf(c.heading), fz = cosf(c.heading);
-        float lx = cosf(c.heading), lz = -sinf(c.heading);
+        const float fx = sinf(c.heading), fz = cosf(c.heading);
+        const float lx = cosf(c.heading), lz = -sinf(c.heading);
         c.vx = fx * c.speed + lx * vLat;
         c.vz = fz * c.speed + lz * vLat;
         c.x += c.vx * dt;
         c.z += c.vz * dt;
 
-        // project onto the track
+        const float slipAngle = atan2f(vLat, fabsf(c.speed) + 1.5f);
+        c.slip = clampf(std::max(fabsf(slipAngle) * 2.8f, c.drift.intensity), 0.f, 1.f);
+
+        // --- project onto track & arcade wall collision (no bounce-fly, no wall-stick) ---
         track.project(c.x, c.z, c.seg, c.s, c.lat, c.seg);
-        float halfW = track.def->halfWidth;
-        // wall / barrier collision
-        float wallLimit = halfW + 1.6f;
-        if (fabsf(c.lat) > wallLimit) {
-            float sign = c.lat > 0 ? 1.f : -1.f;
-            float push = fabsf(c.lat) - wallLimit;
-            SplinePt p = track.pts[c.seg];
-            c.x -= p.nx * sign * push;
-            c.z -= p.nz * sign * push;
-            c.lat = sign * wallLimit;
-            // scrub speed and kill lateral velocity into the wall
-            float into = (c.vx * p.nx + c.vz * p.nz) * sign;
-            if (into > 0.f) {
-                c.vx -= p.nx * sign * into * 1.3f;
-                c.vz -= p.nz * sign * into * 1.3f;
-                c.speed *= (1.f - clampf(into * 0.05f, 0.f, 0.35f));
-                if (!attract && into > 1.8f) {
-                    float sx = c.x + p.nx * sign * 0.95f;
-                    float sz = c.z + p.nz * sign * 0.95f;
-                    int sparkCount = !c.ai ? (into > 6.f ? 20 : 12) : 6;
-                    spawnWallSparks(sx, 0.45f, sz, p.nx * sign, p.nz * sign, c.vx, c.vz, sparkCount);
-                }
-                if (into > 3.f && !c.ai) { camShake = std::max(camShake, 0.5f); c.crashFlash = 1.f; events |= EV_CRASH; }
+        const float wallLimit = halfW + 1.55f;
+        const SplinePt& segPt = track.pts[c.seg];
+        const RaceMech::WallCollisionResult wall = RaceMech::resolveWallCollision(
+                c.x, c.z, c.vx, c.vz, c.speed, c.heading, c.yawRate, c.lat,
+                wallLimit, segPt.nx, segPt.nz, segPt.tx, segPt.tz, dt, handling);
+        if (wall.hit) {
+            c.x = wall.x; c.z = wall.z;
+            c.vx = wall.vx; c.vz = wall.vz;
+            c.speed = wall.speed;
+            c.heading = wall.heading;
+            c.yawRate = wall.yawRate;
+            c.lat = wall.lat;
+            if (wall.hardHit && c.drift.drifting) {
+                c.drift.drifting = false;
+                c.drift.dir = 0;
+                c.drift.duration = 0.f;
             }
-            // steer back toward the track
-            float targetHeading = atan2f(p.tx, p.tz);
-            float diff = targetHeading - c.heading;
-            while (diff > PI) diff -= 2 * PI;
-            while (diff < -PI) diff += 2 * PI;
-            c.heading += diff * clampf(dt * 2.5f, 0.f, 1.f);
+            const float sign = c.lat > 0.f ? 1.f : -1.f;
+            if (!attract && wall.impactSpeed > 1.8f) {
+                float sx = c.x + segPt.nx * sign * 0.95f;
+                float sz = c.z + segPt.nz * sign * 0.95f;
+                int sparkCount = !c.ai ? (wall.impactSpeed > 6.f ? 18 : 10) : 5;
+                spawnWallSparks(sx, 0.45f, sz, segPt.nx * sign, segPt.nz * sign, c.vx, c.vz, sparkCount);
+            }
+            if (wall.impactSpeed > 2.8f && !c.ai) {
+                chaseCam.shake = std::max(chaseCam.shake, clampf(wall.impactSpeed * 0.022f, 0.06f, 0.24f));
+                c.crashFlash = clampf(wall.impactSpeed * 0.09f, 0.25f, 0.95f);
+                events |= EV_CRASH;
+            }
         }
-        // car-to-car collisions
+
+        // --- car-to-car collisions ---
         if (!attract) {
             for (int j = 0; j < NUM_CARS; j++) {
                 if (j == (&c - &cars[0]) || cars[j].out) continue;
@@ -1248,27 +1248,56 @@ struct Game {
                     o.x += nx * overlap * 0.5f; o.z += nz * overlap * 0.5f;
                     float rel = (o.vx - c.vx) * nx + (o.vz - c.vz) * nz;
                     if (rel < 0.f) {
-                        c.vx += nx * rel * 0.5f; c.vz += nz * rel * 0.5f;
-                        o.vx -= nx * rel * 0.5f; o.vz -= nz * rel * 0.5f;
-                        c.speed *= 0.97f; o.speed *= 0.97f;
-                        if ((&c == &cars[playerIdx] || j == playerIdx) && fabsf(rel) > 2.f) {
-                            spawnWallSparks((c.x + o.x) * 0.5f, 0.5f, (c.z + o.z) * 0.5f, nx, nz, c.vx, c.vz, 10);
-                            camShake = std::max(camShake, 0.3f);
+                        c.vx += nx * rel * 0.42f; c.vz += nz * rel * 0.42f;
+                        o.vx -= nx * rel * 0.42f; o.vz -= nz * rel * 0.42f;
+                        c.speed *= 0.98f; o.speed *= 0.98f;
+                        if ((&c == &cars[playerIdx] || j == playerIdx) && fabsf(rel) > 2.2f) {
+                            spawnWallSparks((c.x + o.x) * 0.5f, 0.5f, (c.z + o.z) * 0.5f, nx, nz, c.vx, c.vz, 9);
+                            chaseCam.shake = std::max(chaseCam.shake, clampf(fabsf(rel) * 0.018f, 0.06f, 0.18f));
                             if (!c.ai) events |= EV_CRASH;
                         }
                     }
                 }
             }
         }
-        // recompute forward speed after collisions
-        c.speed = c.vx * fx + c.vz * fz;
-        if (c.speed < 0.f) c.speed = 0.f;
-        // gear / rpm for the HUD and audio
+
+        // Recompute signed forward speed consistently after car-to-car collisions (preserve wall tangent speed)
+        if (!wall.hit) {
+            const float nfx = sinf(c.heading), nfz = cosf(c.heading);
+            const float projSpeed = c.vx * nfx + c.vz * nfz;
+            if (c.speed >= -0.05f && projSpeed < 0.f) {
+                c.speed = 0.f;
+            } else {
+                c.speed = clampf(projSpeed, -handling.maxReverseSpeed, sp.topSpeed * c.pace * handling.maxSpeedMulCap);
+            }
+        }
+
+        // --- visual chassis suspension sync (smooth curb settle, outward body roll, pitch dive/squat) ---
+        const float curbSink = (fabsf(c.lat) > halfW - 0.15f)
+                ? -0.015f * clampf((fabsf(c.lat) - (halfW - 0.15f)) / 1.0f, 0.f, 1.f)
+                : 0.f;
+        const float targetVisY = groundY(c.x, c.z) + curbSink;
+        c.visY = lerpf(c.visY, targetVisY, 1.f - expf(-dt * 16.f));
+
+        // Outward roll: +rotZ leans roof toward -X (right) when turning left (+yaw / +steer / +drift.angle)
+        const float speedWeight = clampf(fabsf(c.speed) / 16.f, 0.f, 1.f);
+        const float targetRoll = clampf(
+                (c.yawRate * 0.042f + c.steer * 0.028f + c.drift.angle * 0.16f) * speedWeight,
+                -0.16f, 0.16f);
+        c.bodyRoll = lerpf(c.bodyRoll, targetRoll, 1.f - expf(-dt * 12.5f));
+
+        const float longAccel = (c.speed - c.prevSpeed) / std::max(dt, 1e-4f);
+        const float targetPitch = clampf(-longAccel * 0.0014f, -0.028f, 0.036f);
+        c.bodyPitch = lerpf(c.bodyPitch, targetPitch, 1.f - expf(-dt * 10.f));
+
+        // --- gear / rpm for HUD and audio (supports reverse gear 0 = "倒挡") ---
         const CarSpec& gsp = CAR_SPECS[c.spec];
-        float kmh = c.speed * 3.6f;
-        float topKmh = gsp.topSpeed * 3.6f;
-        if (gsp.drive == DRV_EV) {
-            // single-speed reduction: rpm rises linearly with speed
+        const float kmh = fabsf(c.speed) * 3.6f;
+        const float topKmh = gsp.topSpeed * 3.6f;
+        if (c.speed < -0.5f) {
+            c.gear = 0;
+            c.rpm = clampf(0.18f + 0.65f * (fabsf(c.speed) / handling.maxReverseSpeed), 0.15f, 0.85f);
+        } else if (gsp.drive == DRV_EV) {
             c.gear = 1;
             c.rpm = clampf(0.08f + 0.88f * (kmh / topKmh), 0.05f, 0.99f);
         } else {
@@ -1282,59 +1311,102 @@ struct Game {
 
     // ---------------------------------------------------------------- AI
     void driveAI(Car& c, float dt, bool attract) {
-        float lookAhead = 8.f + c.speed * 0.55f;
-        SplinePt ahead = track.sample(c.s + lookAhead);
-        SplinePt behind = track.sample(c.s - 28.f);
-        // racing line: drift toward the inside of the upcoming corner
-        float curv = ahead.curvature;
-        float inside = clampf(-curv * 60.f, -1.f, 1.f) * (track.def->halfWidth - 2.2f);
-        float targetLat = inside * 0.75f + c.lineOffset;
-        // avoid cars directly ahead
+        const float halfW = track.def->halfWidth;
+        const float absSpeed = fabsf(c.speed);
+        const float steerLook = 7.5f + absSpeed * 0.36f;
+        const float brakeLook = 14.f + absSpeed * 0.62f;
+        const SplinePt ahead = track.sample(c.s + steerLook);
+        const SplinePt farAhead = track.sample(c.s + brakeLook);
+        const SplinePt midAhead = track.sample(c.s + (steerLook + brakeLook) * 0.5f);
+        const SplinePt behind = track.sample(c.s - 28.f);
+
+        // Peak upcoming curvature across entry & apex so AI slows/drifts BEFORE the hairpin
+        const float curvNear = ahead.curvature;
+        const float peakCurv = std::max({ fabsf(curvNear), fabsf(midAhead.curvature), fabsf(farAhead.curvature) });
+        const float signedPeakCurv = (fabsf(farAhead.curvature) > fabsf(curvNear)) ? farAhead.curvature : curvNear;
+
+        // Racing line: bias toward the inside of upcoming corner (extra inside margin when drifting)
+        const float insideBias = c.aiDrifting ? 0.85f : 0.68f;
+        const float inside = clampf(-signedPeakCurv * 58.f, -1.f, 1.f) * std::max(1.2f, halfW - 1.8f);
+        float targetLat = inside * insideBias + c.lineOffset * (c.aiDrifting ? 0.35f : 0.85f);
+
+        // Avoid cars directly ahead
+        bool crowdedAhead = false;
         for (int j = 0; j < NUM_CARS; j++) {
             if (j == (&c - &cars[0]) || cars[j].out) continue;
             Car& o = cars[j];
             float ds = track.sDelta(c.s, o.s);
-            if (ds > 0.5f && ds < 14.f && fabsf(o.lat - c.lat) < 2.4f) {
+            if (ds > 0.5f && ds < 15.f && fabsf(o.lat - c.lat) < 2.35f) {
                 float side = (c.lat > o.lat) ? 1.f : -1.f;
-                if (fabsf(c.lat) > track.def->halfWidth - 2.5f) side = -side;
-                targetLat = o.lat + side * 2.6f;
-                if (ds < 7.f) c.throttle = 0.55f;
+                if (fabsf(c.lat) > halfW - 2.2f) side = -side;
+                targetLat = o.lat + side * 2.5f;
+                if (ds < 6.5f) crowdedAhead = true;
             }
         }
-        c.aiTargetLat = lerpf(c.aiTargetLat, targetLat, 1.f - expf(-dt * 2.2f));
-        // pure pursuit: aim at the look-ahead point
+        targetLat = clampf(targetLat, -(halfW - 1.3f), halfW - 1.3f);
+        c.aiTargetLat = lerpf(c.aiTargetLat, targetLat, 1.f - expf(-dt * 3.8f));
+
+        // Pure pursuit aim at look-ahead point + edge repulsion keep-out
         float tx = ahead.x + ahead.nx * c.aiTargetLat;
         float tz = ahead.z + ahead.nz * c.aiTargetLat;
         float desired = atan2f(tx - c.x, tz - c.z);
-        float diff = desired - c.heading;
-        while (diff > PI) diff -= 2 * PI;
-        while (diff < -PI) diff += 2 * PI;
-        c.steerInput = clampf(diff * 2.4f, -1.f, 1.f);
+        float diff = RaceMech::wrapPi(desired - c.heading);
+        float edgePush = 0.f;
+        const float edgeSafe = halfW - 1.25f;
+        if (fabsf(c.lat) > edgeSafe) {
+            const float exc = fabsf(c.lat) - edgeSafe;
+            // (nx, nz) = (-tz, tx) is the right normal: lat > 0 is right edge -> push left (+yaw steer)
+            edgePush = (c.lat > 0.f ? 1.f : -1.f) * clampf(exc * 0.45f, 0.f, 0.70f);
+        }
+        c.steerInput = clampf(diff * 2.25f + edgePush, -1.f, 1.f);
 
-        // speed target from upcoming curvature
-        float maxLatAccel = 11.5f * c.skill;
-        float kAbs = fabsf(curv) + 1e-5f;
+        // Corner speed target matched to new high-grip & drift physics
+        const float maxLatAccel = ((c.aiDrifting || peakCurv > 0.0125f) ? 38.f : 26.f) * c.skill;
+        const float kAbs = peakCurv + 1e-5f;
         float cornerSpeed = sqrtf(maxLatAccel / kAbs);
-        cornerSpeed = std::min(cornerSpeed, 78.f * c.pace);
+        cornerSpeed = std::min(cornerSpeed, CAR_SPECS[c.spec].topSpeed * c.pace * 1.04f);
         if (attract) cornerSpeed = 22.f;
-        c.throttle = 1.f;
-        c.brake = 0.f;
-        if (c.speed > cornerSpeed * 1.06f) { c.brake = clampf((c.speed - cornerSpeed) * 0.25f, 0.f, 1.f); c.throttle = 0.f; }
 
-        // AI drifts through tighter corners to build nitro naturally
-        c.driftInput = !attract && c.brake < 0.05f && fabsf(curv) > 0.013f && fabsf(c.steerInput) > 0.35f && c.speed > 26.f;
+        c.throttle = crowdedAhead ? 0.72f : 1.f;
+        c.brake = 0.f;
+        // Never brake into reverse gear; only brake smoothly when arriving too hot for a hairpin
+        if (c.speed > std::max(16.f, cornerSpeed * 1.12f)) {
+            c.brake = clampf((c.speed - cornerSpeed) * 0.14f, 0.f, 0.85f);
+            c.throttle = 0.f;
+        }
+        // Recovery safety if AI ever gets bumped near standstill
+        if (c.speed < 6.f) {
+            c.brake = 0.f;
+            c.throttle = 1.f;
+        }
+
+        // Hysteretic AI drift: enter on corners, release cleanly on exit to bank mini-boost!
+        const bool roomOutside = fabsf(c.lat) < halfW - 0.65f;
+        if (attract || c.brake > 0.12f || c.speed < 16.f) {
+            c.aiDrifting = false;
+        } else if (c.aiDrifting) {
+            if (peakCurv < 0.0075f || c.drift.duration > 1.8f || !roomOutside) {
+                c.aiDrifting = false;
+            }
+        } else {
+            if (peakCurv > 0.0125f && fabsf(c.steerInput) > 0.18f && c.speed > 20.f && roomOutside) {
+                c.aiDrifting = true;
+            }
+        }
+        c.driftInput = c.aiDrifting;
 
         // AI nitro: probabilistic trigger on corner-exit straights
         if (!attract) {
             if (!c.boosting && RaceMech::shouldAiTriggerBoost(
-                    fabsf(behind.curvature), fabsf(curv), c.speed, c.boostCharge, rng.f01(), dt)) {
+                    fabsf(behind.curvature), peakCurv, c.speed, c.boostCharge, rng.f01(), dt)) {
                 c.boosting = true;
                 c.bigNitro = (c.boostCharge >= 0.85f);
                 c.nitroLatchTimer = c.bigNitro ? 2.1f : 1.35f;
+                c.boostSurgeTimer = c.bigNitro ? 0.36f : 0.22f;
             }
             if (c.boosting) {
                 c.nitroLatchTimer = std::max(0.f, c.nitroLatchTimer - dt);
-                if (fabsf(curv) > 0.012f || c.boostCharge <= 0.02f || c.nitroLatchTimer <= 0.f) {
+                if (peakCurv > 0.015f || c.boostCharge <= 0.02f || c.nitroLatchTimer <= 0.f) {
                     c.boosting = false;
                     c.bigNitro = false;
                     c.nitroLatchTimer = 0.f;
@@ -1347,7 +1419,6 @@ struct Game {
     void updateCamera(float dt, bool frozen) {
         Car& p = cars[playerIdx];
         float fx = sinf(p.heading), fz = cosf(p.heading);
-        float speed = p.speed;
         if (state == ST_MENU) {
             // attract-mode: slow cinematic chase
             float dist = 7.5f + 2.5f * sinf(time * 0.3f);
@@ -1360,27 +1431,24 @@ struct Game {
             camFov = 52.f;
             return;
         }
-        const bool hasMini = p.drift.miniBoostTimer > 0.f;
-        const bool hasPad = p.padBoostTimer > 0.f;
-        float boostStretch = (p.boosting ? (p.bigNitro ? 13.f : 8.5f) : 0.f)
-                + (hasPad ? 6.5f : 0.f)
-                + (hasMini ? 4.5f : 0.f);
-        boostStretch = std::min(boostStretch, 16.f);
-
-        float back = 7.5f + speed * 0.048f + (p.boosting ? 0.55f : 0.f);
-        float height = 2.75f + speed * 0.012f;
-        float driftCamLat = -p.drift.angle * 1.4f;
-        float lx = cosf(p.heading), lz = -sinf(p.heading);
-        float wantX = p.x - fx * back + lx * driftCamLat;
-        float wantZ = p.z - fz * back + lz * driftCamLat;
-        float wantY = height;
-        float k = frozen ? 0.f : 1.f - expf(-dt * 9.f);
-        camX = lerpf(camX, wantX, k); camY = lerpf(camY, wantY, k); camZ = lerpf(camZ, wantZ, k);
-        float yawTarget = p.heading - p.steer * 0.11f + p.drift.angle * 0.26f;
-        camYaw = lerpf(camYaw, yawTarget, k);
-        camPitch = lerpf(camPitch, -0.105f - clampf(speed / 400.f, 0.f, 0.05f), k);
-        float targetFov = 56.f + clampf(speed / 78.f, 0.f, 1.f) * 14.f + boostStretch;
-        camFov = lerpf(camFov, targetFov, frozen ? 0.f : 1.f - expf(-dt * 5.0f));
+        // Sample road curvature ahead for corner look-ahead framing
+        const float upcomingCurv = track.pts.empty()
+                ? 0.f
+                : (track.sample(p.s + 22.f).curvature * 0.62f + track.sample(p.s + 42.f).curvature * 0.38f);
+        const RaceMech::ChaseCameraPose pose = RaceMech::stepChaseCamera(
+                chaseCam, p.x, p.visY, p.z, p.heading,
+                p.speed, p.steer, p.brake,
+                p.drift.angle, p.drift.drifting,
+                p.boosting, p.bigNitro, p.boostSurgeTimer,
+                p.drift.miniBoostTimer > 0.f, p.padBoostTimer > 0.f,
+                upcomingCurv, dt, frozen);
+        camX = pose.camX;
+        camY = pose.camY;
+        camZ = pose.camZ;
+        camYaw = pose.camYaw;
+        camPitch = pose.camPitch;
+        camFov = pose.camFov;
+        camShake = chaseCam.shake;
     }
 
     // ---------------------------------------------------------------- render
@@ -1414,9 +1482,9 @@ struct Game {
             return;
         }
         float aspect = float(r.W) / float(r.H);
-        float shake = camShake;
-        float sx = shake > 0.001f ? sinf(time * 61.f) * shake * 0.05f : 0.f;
-        float sy = shake > 0.001f ? cosf(time * 53.f) * shake * 0.04f : 0.f;
+        float shake = clampf(camShake, 0.f, 0.35f);
+        float sx = shake > 0.001f ? sinf(time * 58.f) * shake * 0.025f : 0.f;
+        float sy = shake > 0.001f ? cosf(time * 49.f) * shake * 0.022f : 0.f;
         float cy = camY + sy;
         float fwdX = sinf(camYaw), fwdZ = cosf(camYaw);
         float pitch = camPitch;
@@ -1466,6 +1534,7 @@ struct Game {
             Mat4 root;
             CarCustom::Config cfg;
             float wheelSpin;
+            float wheelSteer;
             bool isPlayer;
             float distance;
         };
@@ -1475,10 +1544,10 @@ struct Game {
             Car& c = cars[i];
             if (c.out) continue;
             if (state == ST_MENU && i != playerIdx && i > 2) continue;
-            float y = groundY(c.x, c.z) + (c.offTrack ? -0.02f : 0.f);
+            float y = c.visY;
             float visYaw = c.heading + c.drift.angle;
-            float bodyRoll = (-c.steer * 0.035f - c.drift.angle * 0.14f) * clampf(c.speed / 18.f, 0.f, 1.f);
-            Mat4 root = Mat4::mul(Mat4::translate(c.x, y, c.z), Mat4::mul(Mat4::rotY(visYaw), Mat4::rotZ(bodyRoll)));
+            Mat4 bodyOrient = Mat4::mul(Mat4::rotY(visYaw), Mat4::mul(Mat4::rotZ(c.bodyRoll), Mat4::rotX(c.bodyPitch)));
+            Mat4 root = Mat4::mul(Mat4::translate(c.x, y, c.z), bodyOrient);
             float dx = c.x - camX, dz = c.z - camZ;
             float distance = dx * dx + dz * dz;
             const bool isPl = (i == playerIdx);
@@ -1499,7 +1568,7 @@ struct Game {
             }
 
             if (useDetailed) {
-                detailedCars[detailedCount++] = { root, drawCfg, c.wheelSpin, isPl, distance };
+                detailedCars[detailedCount++] = { root, drawCfg, c.wheelSpin, c.wheelSteer, isPl, distance };
             } else {
                 buildCarMesh(r.mesh, root, c.paint, c.accent, c.style, true);
             }
@@ -1555,13 +1624,15 @@ struct Game {
         r.drawWorld(staticVertCount, Mat4::identity());
         for (int i = 0; i < detailedCount; i++) {
             carAsset.draw(r, detailedCars[i].root, detailedCars[i].cfg, detailedCars[i].wheelSpin,
-                          detailedCars[i].isPlayer, false, nullptr, false, qBudget.reflectionQuality);
+                          detailedCars[i].isPlayer, false, nullptr, false, qBudget.reflectionQuality,
+                          false, 1.f, -100.f, 1.f, 1.f, detailedCars[i].wheelSteer);
         }
         r.drawAlphaFx();
         std::sort(detailedCars, detailedCars + detailedCount, [](const CarDraw& a, const CarDraw& b) { return a.distance > b.distance; });
         for (int i = 0; i < detailedCount; i++) {
             carAsset.draw(r, detailedCars[i].root, detailedCars[i].cfg, detailedCars[i].wheelSpin,
-                          detailedCars[i].isPlayer, true, nullptr, false, qBudget.reflectionQuality);
+                          detailedCars[i].isPlayer, true, nullptr, false, qBudget.reflectionQuality,
+                          false, 1.f, -100.f, 1.f, 1.f, detailedCars[i].wheelSteer);
         }
         r.drawFx();
         r.resolveAaPass(qBudget.aaMode);
@@ -3087,6 +3158,10 @@ JNIEXPORT void JNICALL Java_com_neonrush_game_MainActivity_nativeToMenu(JNIEnv*,
 JNIEXPORT void JNICALL Java_com_neonrush_game_MainActivity_nativeSetControls(JNIEnv*, jclass, jfloat steer, jfloat throttle, jboolean brake, jboolean boost, jboolean drift) {
     g.controls.store(RaceInput::pack(steer, throttle, brake, boost, drift));
 }
+JNIEXPORT void JNICALL Java_com_neonrush_game_MainActivity_nativeSetSteerSensitivity(JNIEnv*, jclass, jfloat sensitivity) {
+    float s = std::isfinite(sensitivity) ? clampf(sensitivity, 0.60f, 1.50f) : 1.0f;
+    g.steerSensitivity.store(s);
+}
 JNIEXPORT jfloatArray JNICALL Java_com_neonrush_game_MainActivity_nativeControlTelemetry(JNIEnv* env, jclass) {
     RaceInput input = RaceInput::unpack(g.controls.load());
     float values[] = {input.steer, input.throttle, input.brake ? 1.f : 0.f,
@@ -3114,7 +3189,7 @@ JNIEXPORT jint JNICALL Java_com_neonrush_game_MainActivity_nativeBoostState(JNIE
 }
 
 JNIEXPORT jint JNICALL Java_com_neonrush_game_MainActivity_nativeState(JNIEnv*, jclass) { std::lock_guard<std::mutex> lock(gMutex); return int(g.state); }
-JNIEXPORT jfloat JNICALL Java_com_neonrush_game_MainActivity_nativeSpeedKmh(JNIEnv*, jclass) { std::lock_guard<std::mutex> lock(gMutex); return g.cars[g.playerIdx].speed * 3.6f; }
+JNIEXPORT jfloat JNICALL Java_com_neonrush_game_MainActivity_nativeSpeedKmh(JNIEnv*, jclass) { std::lock_guard<std::mutex> lock(gMutex); return fabsf(g.cars[g.playerIdx].speed) * 3.6f; }
 JNIEXPORT jint JNICALL Java_com_neonrush_game_MainActivity_nativeGear(JNIEnv*, jclass) { std::lock_guard<std::mutex> lock(gMutex); return g.cars[g.playerIdx].gear; }
 JNIEXPORT jfloat JNICALL Java_com_neonrush_game_MainActivity_nativeRpm(JNIEnv*, jclass) { std::lock_guard<std::mutex> lock(gMutex); return g.cars[g.playerIdx].rpm; }
 JNIEXPORT jint JNICALL Java_com_neonrush_game_MainActivity_nativePosition(JNIEnv*, jclass) { std::lock_guard<std::mutex> lock(gMutex); return g.cars[g.playerIdx].position; }

@@ -76,6 +76,8 @@ public class MainActivity extends Activity {
     public static native void nativeToMenu();
     /** Steering: left=-1/right=+1; throttle=0..1; brake takes priority. */
     public static native void nativeSetControls(float steer, float throttle, boolean brake, boolean boost, boolean drift);
+    /** Steering sensitivity multiplier in [0.60, 1.50], default 1.0. */
+    public static native void nativeSetSteerSensitivity(float sensitivity);
     static native float[] nativeControlTelemetry(); // atomic input + observed steering, for device regression tests
     public static native float nativeDriftIntensity();
     public static native int nativeBoostState();
@@ -254,6 +256,9 @@ public class MainActivity extends Activity {
     private SeekBar settingsBgmSeek;
     private TextView settingsBgmVal;
     private final Button[] ctrlSizeButtons = new Button[3];
+    private SeekBar settingsSteerSensSeek;
+    private TextView settingsSteerSensVal;
+    private Button settingsAutoThrottleToggle;
     private Button settingsHandToggle;
     private Button settingsFpsToggle;
 
@@ -493,7 +498,10 @@ public class MainActivity extends Activity {
             try {
                 nativeInit(getAssets());
                 nativeSetBest(bestLap);   // in case nativeInit() reset the stored best
-                if (gameSettings != null) nativeSetQuality(gameSettings.qualityTier);
+                if (gameSettings != null) {
+                    nativeSetQuality(gameSettings.qualityTier);
+                    nativeSetSteerSensitivity(gameSettings.steerSensitivity);
+                }
                 // nativeInit() resets the native side; re-apply the persisted car & workshop config.
                 nativeCarApplied = false;
                 nativeWorkshopApplied = false;
@@ -1026,6 +1034,7 @@ public class MainActivity extends Activity {
         }
         try {
             nativeSetQuality(gameSettings.qualityTier);
+            nativeSetSteerSensitivity(gameSettings.steerSensitivity);
         } catch (Throwable ignored) {
         }
         updateMenuBackdropForQuality();
@@ -1089,6 +1098,7 @@ public class MainActivity extends Activity {
             @Override public void onPauseRequested() { togglePause(); }
             @Override public void onAutoThrottleChanged(boolean enabled) {
                 prefs.edit().putBoolean(KEY_AUTO_THROTTLE, enabled).apply();
+                refreshSettingsOverlayUi();
             }
             @Override public void onSoundToggleRequested() { toggleSound(); }
         });
@@ -1844,22 +1854,68 @@ public class MainActivity extends Activity {
         szRowLp.topMargin = dpi(6);
         body.addView(szRow, szRowLp);
 
+        // 转向灵敏度滑杆（60% ~ 150%，持久化）
+        final LinearLayout sensRow = new LinearLayout(this);
+        sensRow.setOrientation(LinearLayout.HORIZONTAL);
+        sensRow.setGravity(Gravity.CENTER_VERTICAL);
+        final TextView sensLabel = makeText("转向灵敏度", 12.5f, COLOR_WHITE, Typeface.DEFAULT_BOLD);
+        sensRow.addView(sensLabel, new LinearLayout.LayoutParams(dpi(92), ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        settingsSteerSensSeek = new SeekBar(this);
+        settingsSteerSensSeek.setMax(90); // 0..90 -> 60%..150%
+        settingsSteerSensSeek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar sb, int progress, boolean fromUser) {
+                if (fromUser && gameSettings != null) {
+                    gameSettings.steerSensitivity = (60 + progress) / 100f;
+                    applySettingsEverywhere(false);
+                }
+            }
+            @Override public void onStartTrackingTouch(SeekBar sb) {}
+            @Override public void onStopTrackingTouch(SeekBar sb) {
+                if (gameSettings != null) gameSettings.save(prefs);
+            }
+        });
+        final LinearLayout.LayoutParams sensSeekLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        sensSeekLp.leftMargin = dpi(10);
+        sensRow.addView(settingsSteerSensSeek, sensSeekLp);
+
+        settingsSteerSensVal = makeText("100%", 12f, COLOR_WHITE, Typeface.MONOSPACE);
+        settingsSteerSensVal.setGravity(Gravity.END);
+        sensRow.addView(settingsSteerSensVal, new LinearLayout.LayoutParams(dpi(48), ViewGroup.LayoutParams.WRAP_CONTENT));
+        final LinearLayout.LayoutParams sensRowLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        sensRowLp.topMargin = dpi(8);
+        body.addView(sensRow, sensRowLp);
+
         final LinearLayout extraRow = new LinearLayout(this);
         extraRow.setOrientation(LinearLayout.HORIZONTAL);
-        settingsHandToggle = makeButton("右手油门（默认）", false, v -> {
+        settingsAutoThrottleToggle = makeButton("自动油门：关", false, v -> {
+            final boolean next = !prefs.getBoolean(KEY_AUTO_THROTTLE, false);
+            prefs.edit().putBoolean(KEY_AUTO_THROTTLE, next).apply();
+            if (raceControls != null) raceControls.setAutoThrottle(next);
+            pushControlsIfChanged(false);
+            refreshSettingsOverlayUi();
+        });
+        settingsAutoThrottleToggle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        settingsAutoThrottleToggle.setPadding(dpi(6), dpi(4), dpi(6), dpi(4));
+        extraRow.addView(settingsAutoThrottleToggle, new LinearLayout.LayoutParams(0, dpi(48), 1f));
+
+        settingsHandToggle = makeButton("右手油门", false, v -> {
             gameSettings.leftHandMode = !gameSettings.leftHandMode;
             applySettingsEverywhere(true);
         });
-        settingsHandToggle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
-        settingsHandToggle.setPadding(dpi(8), dpi(4), dpi(8), dpi(4));
-        extraRow.addView(settingsHandToggle, new LinearLayout.LayoutParams(0, dpi(48), 1f));
+        settingsHandToggle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        settingsHandToggle.setPadding(dpi(6), dpi(4), dpi(6), dpi(4));
+        final LinearLayout.LayoutParams handLp = new LinearLayout.LayoutParams(0, dpi(48), 1f);
+        handLp.leftMargin = dpi(8);
+        extraRow.addView(settingsHandToggle, handLp);
 
-        settingsFpsToggle = makeButton("帧率显示：关", false, v -> {
+        settingsFpsToggle = makeButton("帧率：关", false, v -> {
             gameSettings.showFps = !gameSettings.showFps;
             applySettingsEverywhere(true);
         });
-        settingsFpsToggle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
-        settingsFpsToggle.setPadding(dpi(8), dpi(4), dpi(8), dpi(4));
+        settingsFpsToggle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        settingsFpsToggle.setPadding(dpi(6), dpi(4), dpi(6), dpi(4));
         final LinearLayout.LayoutParams fpsLp = new LinearLayout.LayoutParams(0, dpi(48), 1f);
         fpsLp.leftMargin = dpi(8);
         extraRow.addView(settingsFpsToggle, fpsLp);
@@ -1924,12 +1980,23 @@ public class MainActivity extends Activity {
             ctrlSizeButtons[i].setBackground(buttonBackground(sel));
             ctrlSizeButtons[i].setTextColor(sel ? COLOR_WHITE : COLOR_GREY);
         }
+        if (settingsSteerSensSeek != null) {
+            final int pct = Math.round(gameSettings.steerSensitivity * 100f);
+            final int p = Math.max(0, Math.min(90, pct - 60));
+            if (settingsSteerSensSeek.getProgress() != p) settingsSteerSensSeek.setProgress(p);
+            if (settingsSteerSensVal != null) settingsSteerSensVal.setText((60 + p) + "%");
+        }
+        if (settingsAutoThrottleToggle != null && prefs != null) {
+            final boolean autoOn = prefs.getBoolean(KEY_AUTO_THROTTLE, false);
+            settingsAutoThrottleToggle.setText(autoOn ? "自动油门：开" : "自动油门：关");
+            settingsAutoThrottleToggle.setBackground(buttonBackground(autoOn));
+        }
         if (settingsHandToggle != null) {
-            settingsHandToggle.setText(gameSettings.leftHandMode ? "左手油门" : "右手油门（默认）");
+            settingsHandToggle.setText(gameSettings.leftHandMode ? "左手油门" : "右手油门");
             settingsHandToggle.setBackground(buttonBackground(gameSettings.leftHandMode));
         }
         if (settingsFpsToggle != null) {
-            settingsFpsToggle.setText(gameSettings.showFps ? "帧率显示：开" : "帧率显示：关");
+            settingsFpsToggle.setText(gameSettings.showFps ? "帧率：开" : "帧率：关");
             settingsFpsToggle.setBackground(buttonBackground(gameSettings.showFps));
         }
     }

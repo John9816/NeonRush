@@ -24,6 +24,10 @@ public final class GameSettings {
     public static final int CTRL_SIZE_XLARGE = 2;
     public static final String[] CTRL_SIZE_LABELS = {"标准", "偏大", "特大"};
 
+    public static final float STEER_SENS_MIN = 0.60f;
+    public static final float STEER_SENS_MAX = 1.50f;
+    public static final float STEER_SENS_DEFAULT = 1.00f;
+
     private static final String KEY_LEGACY_SOUND = "sound";
     private static final String KEY_QUALITY = "cfg_quality";
     private static final String KEY_SFX_VOL = "cfg_sfx_vol";
@@ -33,6 +37,7 @@ public final class GameSettings {
     private static final String KEY_LEFT_HAND = "cfg_left_hand";
     private static final String KEY_SHOW_FPS = "cfg_show_fps";
     private static final String KEY_TUTORIAL_SEEN = "cfg_tutorial_seen";
+    private static final String KEY_STEER_SENS = "cfg_steer_sens";
 
     public int qualityTier = QUALITY_HIGH;
     public boolean sfxEnabled = true;
@@ -43,12 +48,14 @@ public final class GameSettings {
     public boolean leftHandMode = false;
     public boolean showFps = false;
     public boolean tutorialSeen = false;
+    public float steerSensitivity = STEER_SENS_DEFAULT;
 
     public void sanitize() {
         qualityTier = clampInt(qualityTier, QUALITY_LOW, QUALITY_HIGH);
         sfxVolume = clampFloat(sfxVolume, 0f, 1f);
         bgmVolume = clampFloat(bgmVolume, 0f, 1f);
         controlSize = clampInt(controlSize, CTRL_SIZE_NORMAL, CTRL_SIZE_XLARGE);
+        steerSensitivity = clampFloat(steerSensitivity, STEER_SENS_MIN, STEER_SENS_MAX);
     }
 
     public boolean anyAudioActive() {
@@ -93,6 +100,7 @@ public final class GameSettings {
         s.leftHandMode = prefs.getBoolean(KEY_LEFT_HAND, false);
         s.showFps = prefs.getBoolean(KEY_SHOW_FPS, false);
         s.tutorialSeen = prefs.getBoolean(KEY_TUTORIAL_SEEN, false);
+        s.steerSensitivity = prefs.getFloat(KEY_STEER_SENS, STEER_SENS_DEFAULT);
         s.sanitize();
         return s;
     }
@@ -110,6 +118,7 @@ public final class GameSettings {
                 .putBoolean(KEY_LEFT_HAND, leftHandMode)
                 .putBoolean(KEY_SHOW_FPS, showFps)
                 .putBoolean(KEY_TUTORIAL_SEEN, tutorialSeen)
+                .putFloat(KEY_STEER_SENS, steerSensitivity)
                 .apply();
     }
 

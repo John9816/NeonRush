@@ -12,7 +12,10 @@ import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.TextView;
 
-/** Real, accessible controls with independent pointer ownership (split multi-touch). */
+/**
+ * Ergonomic QQ-Speed-style touch controls with reliable split multi-touch and
+ * seamless horizontal thumb slide-switching between LEFT and RIGHT steering pads.
+ */
 public final class RaceControlsView extends FrameLayout {
     public interface Listener {
         void onControlsChanged();
@@ -20,10 +23,23 @@ public final class RaceControlsView extends FrameLayout {
         void onAutoThrottleChanged(boolean enabled);
         default void onSoundToggleRequested() {}
     }
+
+    private static final float REST_ALPHA = 0.80f;
+    private static final float GAS_AUTO_ALPHA = 0.52f;
+    private static final float BOOST_EMPTY_ALPHA = 0.56f;
+
     private final Listener listener;
     private final HoldButton left, right, gas, brake, boost, drift;
+    private final HoldButton[] driveButtons;
     private final Button pause, assist, mute;
+    private final Button[] utilButtons;
     private final TextView hint;
+    private final TouchControlState touchState = new TouchControlState();
+
+    // Independent pointer tracking for top utility buttons so tapping Pause/Auto/Mute
+    // while holding Gas or Steering never drops either input.
+    private final int[] utilPointer = { -1, -1, -1 };
+
     private boolean autoThrottle;
     private boolean soundEnabled = true;
     private int controlSize = GameSettings.CTRL_SIZE_NORMAL;
@@ -37,12 +53,15 @@ public final class RaceControlsView extends FrameLayout {
         setMotionEventSplittingEnabled(true);
         setClipChildren(false);
         setClickable(false);
-        left = hold("◀", "向左转向，按住", 0xFFF2F4F7);
-        right = hold("▶", "向右转向，按住", 0xFFF2F4F7);
-        gas = hold("油门", "油门，按住加速，松开滑行", 0xFF46E5A0);
-        brake = hold("刹车", "刹车，按住减速，优先于油门", 0xFFFFB340);
-        drift = hold("漂移", "漂移，按住配合转向漂移攒氮气", 0xFFFF66CC);
-        boost = hold("氮气", "氮气，按住加速，消耗能量", 0xFF5AE8FF);
+
+        left = hold(TouchControlState.BTN_LEFT, "◀", "向左转向，按住或左右滑动切换", 0xFFF2F6FF, 18f);
+        right = hold(TouchControlState.BTN_RIGHT, "▶", "向右转向，按住或左右滑动切换", 0xFFF2F6FF, 18f);
+        gas = hold(TouchControlState.BTN_GAS, "油门", "油门，按住加速，松开滑行", 0xFF46E8A4, 15f);
+        brake = hold(TouchControlState.BTN_BRAKE, "刹车", "刹车，按住减速或倒车，优先于油门", 0xFFFFB24A, 14f);
+        drift = hold(TouchControlState.BTN_DRIFT, "漂移", "漂移，按住配合转向漂移攒氮气，松开触发小喷", 0xFFFF66CC, 15f);
+        boost = hold(TouchControlState.BTN_BOOST, "氮气", "氮气，按住喷射加速，满槽点击释放超级大喷", 0xFF5CEBFF, 14f);
+        driveButtons = new HoldButton[] { left, right, gas, brake, drift, boost };
+
         pause = button("Ⅱ 暂停", "暂停比赛", 0xFFF2F4F7);
         pause.setOnClickListener(v -> listener.onPauseRequested());
         assist = button("自动油门 关", "切换自动油门", 0xFFF2F4F7);
@@ -53,58 +72,131 @@ public final class RaceControlsView extends FrameLayout {
         });
         mute = button("声音 开", "切换音效开关", 0xFF79D8FF);
         mute.setOnClickListener(v -> listener.onSoundToggleRequested());
+        utilButtons = new Button[] { pause, assist, mute };
+
         hint = new TextView(context);
-        hint.setText("◀ ▶ 转向 · 漂移+转向集气 · 松漂小喷 · 满槽大喷");
-        hint.setTextSize(12); hint.setTextColor(0xFFF2F4F7);
+        hint.setText("◀ ▶ 支持滑动切向 · 漂移+转向集气 · 松漂小喷 · 满槽大喷");
+        hint.setTextSize(12);
+        hint.setTextColor(0xFFF2F4F7);
         hint.setGravity(Gravity.CENTER);
-        hint.setBackground(panel(0xD80B1324, 0x9938D8FF));
+        hint.setBackground(panel(0xCC0B1324, 0x9938D8FF, 14));
         hint.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
         hideHint = () -> hint.setVisibility(INVISIBLE);
         addView(hint);
+
+        touchState.setSlops(dp(14), dp(18), dp(10), dp(18));
+        syncButtonVisuals();
     }
 
     private int dp(float value) { return Math.round(value * getResources().getDisplayMetrics().density); }
-    private GradientDrawable panel(int fill, int border) {
+
+    private GradientDrawable panel(int fill, int border, float radiusDp) {
         GradientDrawable drawable = new GradientDrawable();
-        drawable.setColor(fill); drawable.setCornerRadius(dp(16));
-        drawable.setStroke(dp(2), border); return drawable;
+        drawable.setColor(fill);
+        drawable.setCornerRadius(dp(radiusDp));
+        drawable.setStroke(dp(2), border);
+        return drawable;
     }
-    private void style(Button button, int accent) {
+
+    private void styleDriveButton(Button button, int accent, float textSp) {
         StateListDrawable background = new StateListDrawable();
-        background.addState(new int[]{android.R.attr.state_pressed}, panel(0xEE2B4D70, accent));
-        background.addState(new int[]{android.R.attr.state_selected}, panel(0xEE184840, 0xFF46E5A0));
-        background.addState(new int[]{android.R.attr.state_focused}, panel(0xEE24374C, accent));
-        background.addState(new int[]{}, panel(0xDD101B2B, 0xCC587494));
-        button.setBackground(background); button.setTextColor(accent);
-        button.setTextSize(14); button.setTypeface(Typeface.DEFAULT_BOLD);
-        button.setAllCaps(false); button.setPadding(0, 0, 0, 0);
-        button.setMinWidth(0); button.setMinHeight(0);
-        button.setMinimumWidth(0); button.setMinimumHeight(0);
+        int pressedFill = (0xE8 << 24) | ((accent & 0x00FFFFFF) == 0xF2F6FF ? 0x265278 : darkenRgb(accent, 0.34f));
+        int restBorder = (0xA8 << 24) | (accent & 0x00FFFFFF);
+        background.addState(new int[]{android.R.attr.state_pressed}, panel(pressedFill, accent, 18));
+        background.addState(new int[]{android.R.attr.state_selected}, panel(0xD815423E, 0xFF46E8A4, 18));
+        background.addState(new int[]{android.R.attr.state_focused}, panel(0xD820344A, accent, 18));
+        background.addState(new int[]{}, panel(0xB40E1A2C, restBorder, 18));
+        button.setBackground(background);
+        button.setTextColor(accent);
+        button.setTextSize(textSp);
+        button.setTypeface(Typeface.DEFAULT_BOLD);
+        button.setAllCaps(false);
+        button.setPadding(0, 0, 0, 0);
+        button.setMinWidth(0);
+        button.setMinHeight(0);
+        button.setMinimumWidth(0);
+        button.setMinimumHeight(0);
         button.setElevation(dp(4));
+        button.setAlpha(REST_ALPHA);
     }
+
+    private void styleUtilButton(Button button, int accent) {
+        StateListDrawable background = new StateListDrawable();
+        background.addState(new int[]{android.R.attr.state_pressed}, panel(0xE8244362, accent, 14));
+        background.addState(new int[]{android.R.attr.state_selected}, panel(0xDC16443C, 0xFF46E8A4, 14));
+        background.addState(new int[]{android.R.attr.state_focused}, panel(0xDC223448, accent, 14));
+        background.addState(new int[]{}, panel(0xB80E1828, 0x99587494, 14));
+        button.setBackground(background);
+        button.setTextColor(accent);
+        button.setTextSize(13.5f);
+        button.setTypeface(Typeface.DEFAULT_BOLD);
+        button.setAllCaps(false);
+        button.setPadding(0, 0, 0, 0);
+        button.setMinWidth(0);
+        button.setMinHeight(0);
+        button.setMinimumWidth(0);
+        button.setMinimumHeight(0);
+        button.setElevation(dp(3));
+    }
+
+    private static int darkenRgb(int color, float factor) {
+        int r = Math.min(255, Math.round(((color >> 16) & 0xFF) * factor));
+        int g = Math.min(255, Math.round(((color >> 8) & 0xFF) * factor));
+        int b = Math.min(255, Math.round((color & 0xFF) * factor));
+        return (r << 16) | (g << 8) | b;
+    }
+
     private Button button(String label, String description, int accent) {
-        Button button = new Button(getContext()); style(button, accent);
-        button.setText(label); button.setContentDescription(description);
-        addView(button); return button;
+        Button button = new Button(getContext());
+        styleUtilButton(button, accent);
+        button.setText(label);
+        button.setContentDescription(description);
+        addView(button);
+        return button;
     }
-    private HoldButton hold(String label, String description, int accent) {
-        HoldButton button = new HoldButton(getContext()); style(button, accent);
-        button.setText(label); button.setContentDescription(description);
-        addView(button); return button;
+
+    private HoldButton hold(int btnId, String label, String description, int accent, float textSp) {
+        HoldButton button = new HoldButton(getContext(), btnId);
+        styleDriveButton(button, accent, textSp);
+        button.setText(label);
+        button.setContentDescription(description);
+        addView(button);
+        return button;
     }
+
     private void place(View view, int x, int y, int w, int h) {
         LayoutParams params = new LayoutParams(w, h);
-        params.leftMargin = x; params.topMargin = y; view.setLayoutParams(params);
+        params.leftMargin = x;
+        params.topMargin = y;
+        view.setLayoutParams(params);
     }
+
     private int layoutWidth = -1, layoutHeight = -1;
-    @Override protected void onMeasure(int widthSpec, int heightSpec) {
+
+    @Override
+    protected void onMeasure(int widthSpec, int heightSpec) {
         int w = MeasureSpec.getSize(widthSpec), h = MeasureSpec.getSize(heightSpec);
         if (w != layoutWidth || h != layoutHeight) {
-            layoutWidth = w; layoutHeight = h;
+            layoutWidth = w;
+            layoutHeight = h;
             configureLayout(w, h);
         }
         super.onMeasure(widthSpec, heightSpec);
     }
+
+    @Override
+    protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
+        super.onLayout(changed, left, top, right, bottom);
+        syncTouchRects();
+    }
+
+    private void syncTouchRects() {
+        for (int i = 0; i < driveButtons.length; i++) {
+            HoldButton b = driveButtons[i];
+            touchState.setButtonRect(i, b.getLeft(), b.getTop(), b.getRight(), b.getBottom());
+        }
+    }
+
     public void applyLayoutSettings(int sizeMode, boolean leftHand) {
         if (controlSize == sizeMode && leftHandMode == leftHand) return;
         controlSize = sizeMode;
@@ -119,38 +211,47 @@ public final class RaceControlsView extends FrameLayout {
         final float scale = GameSettings.controlScaleFactor(controlSize);
         int pad = Math.max(dp(12), Math.round(w * 0.024f));
         int gap = dp(8);
-        int height = Math.max(dp(52), Math.min(Math.round(h * 0.24f), Math.round(h * 0.185f * scale)));
+        int steerGap = dp(6); // tight gap between ◀ and ▶ for effortless thumb slide-switching
+
+        // Thumb-zone sizing: generous steering & gas/drift pads while strictly >= 48dp and in-viewport
+        int steerH = Math.max(dp(56), Math.min(Math.round(h * 0.25f), Math.round(h * 0.205f * scale)));
+        int pedalH = Math.max(dp(54), Math.min(Math.round(h * 0.24f), Math.round(h * 0.195f * scale)));
+        int upperH = Math.max(dp(48), Math.min(Math.round(h * 0.20f), Math.round(h * 0.160f * scale)));
+
         int maxWidthByScreen = (w - 2 * pad - 4 * gap) / 5;
-        int width = Math.min(maxWidthByScreen, Math.round(h * 0.23f * scale));
-        width = Math.max(dp(54), width);
-        int topBtnH = Math.max(dp(48), Math.min(Math.round(h * 0.19f), Math.round(h * 0.145f * scale)));
-        int y = h - pad - height;
-        int upperY = Math.max(dp(4), y - topBtnH - gap);
+        int colW = Math.min(maxWidthByScreen, Math.round(h * 0.235f * scale));
+        colW = Math.max(dp(56), colW);
+
+        int steerY = h - pad - steerH;
+        int pedalY = h - pad - pedalH;
+        int upperY = Math.max(dp(4), pedalY - upperH - gap);
+        // Subtle thumb-arc stagger on inner column (drift sits slightly higher in natural thumb sweep)
+        int driftY = Math.max(dp(4), upperY - dp(4));
 
         if (!leftHandMode) {
-            // Default: bottom-left steering, bottom-right pedals
-            place(left, pad, y, width, height);
-            place(right, pad + width + gap, y, width, height);
+            // Default: bottom-left steering pair, bottom-right thumb-arc action cluster
+            place(left, pad, steerY, colW, steerH);
+            place(right, pad + colW + steerGap, steerY, colW, steerH);
 
-            int gasX = w - pad - width;
-            int brakeX = w - pad - 2 * width - gap;
-            place(gas, gasX, y, width, height);
-            place(brake, brakeX, y, width, height);
-            place(boost, gasX, upperY, width, topBtnH);
-            place(drift, brakeX, upperY, width, topBtnH);
+            int gasX = w - pad - colW;
+            int brakeX = w - pad - 2 * colW - gap;
+            place(gas, gasX, pedalY, colW, pedalH);
+            place(brake, brakeX, pedalY, colW, pedalH);
+            place(boost, gasX, upperY, colW, upperH);
+            place(drift, brakeX, driftY, colW, upperH);
         } else {
             // Left-hand mode: bottom-left pedals, bottom-right steering
             int gasX = pad;
-            int brakeX = pad + width + gap;
-            place(gas, gasX, y, width, height);
-            place(brake, brakeX, y, width, height);
-            place(boost, gasX, upperY, width, topBtnH);
-            place(drift, brakeX, upperY, width, topBtnH);
+            int brakeX = pad + colW + gap;
+            place(gas, gasX, pedalY, colW, pedalH);
+            place(brake, brakeX, pedalY, colW, pedalH);
+            place(boost, gasX, upperY, colW, upperH);
+            place(drift, brakeX, driftY, colW, upperH);
 
-            int steerRightX = w - pad - width;
-            int steerLeftX = w - pad - 2 * width - gap;
-            place(left, steerLeftX, y, width, height);
-            place(right, steerRightX, y, width, height);
+            int steerRightX = w - pad - colW;
+            int steerLeftX = w - pad - 2 * colW - steerGap;
+            place(left, steerLeftX, steerY, colW, steerH);
+            place(right, steerRightX, steerY, colW, steerH);
         }
 
         // Top-center utility bar: pause | auto-throttle | sound
@@ -164,7 +265,7 @@ public final class RaceControlsView extends FrameLayout {
         place(assist, toolsX + pauseW + gap, top, assistW, dp(48));
         place(mute, toolsX + pauseW + gap + assistW + gap, top, muteW, dp(48));
 
-        int hintW = Math.min(Math.round(w * 0.48f), w - 2 * pad);
+        int hintW = Math.min(Math.round(w * 0.52f), w - 2 * pad);
         place(hint, (w - hintW) / 2, Math.round(h * 0.20f), hintW, dp(34));
     }
 
@@ -178,28 +279,197 @@ public final class RaceControlsView extends FrameLayout {
         int pad = Math.max(Math.round(12f * density), Math.round(w * 0.024f));
         int gap = Math.round(8f * density);
         int maxW = (Math.round(w) - 2 * pad - 4 * gap) / 5;
-        int width = Math.min(maxW, Math.round(h * 0.23f * scale));
-        width = Math.max(Math.round(54f * density), width);
+        int width = Math.min(maxW, Math.round(h * 0.235f * scale));
+        width = Math.max(Math.round(56f * density), width);
         return w - pad - 2f * width - gap;
     }
 
-    public float steering() { return (right.held ? 1f : 0f) - (left.held ? 1f : 0f); }
-    public boolean braking() { return brake.held; }
-    public boolean boosting() { return boost.held; }
-    public boolean drifting() { return drift.held; }
-    public float throttle() { return braking() ? 0f : (autoThrottle || gas.held || boost.held ? 1f : 0f); }
+    @Override
+    public boolean dispatchTouchEvent(MotionEvent event) {
+        if (getVisibility() != VISIBLE) return false;
+        syncTouchRects();
+
+        final int action = event.getActionMasked();
+        boolean changed = false;
+
+        switch (action) {
+            case MotionEvent.ACTION_DOWN:
+            case MotionEvent.ACTION_POINTER_DOWN: {
+                final int idx = event.getActionIndex();
+                final int ptrId = event.getPointerId(idx);
+                final float x = event.getX(idx);
+                final float y = event.getY(idx);
+
+                // 1. Check top utility buttons (Pause / Auto-Throttle / Sound)
+                int utilIdx = hitUtilButton(x, y);
+                if (utilIdx >= 0) {
+                    utilPointer[utilIdx] = ptrId;
+                    utilButtons[utilIdx].setPressed(true);
+                    return true;
+                }
+
+                // 2. Check driving controls (steering slide-zone & right-side pedals)
+                int claimed = touchState.onPointerDown(ptrId, x, y);
+                if (claimed != TouchControlState.BTN_NONE) {
+                    changed = true;
+                    performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+                }
+                if (changed) {
+                    syncButtonVisuals();
+                    listener.onControlsChanged();
+                }
+                return claimed != TouchControlState.BTN_NONE || touchState.hasActivePointers() || anyUtilTracked();
+            }
+
+            case MotionEvent.ACTION_MOVE: {
+                final int count = event.getPointerCount();
+                boolean steerSwitched = false;
+                for (int i = 0; i < count; i++) {
+                    final int ptrId = event.getPointerId(i);
+                    final float x = event.getX(i);
+                    final float y = event.getY(i);
+
+                    // Update utility pressed feedback if dragging off a utility button
+                    for (int u = 0; u < utilButtons.length; u++) {
+                        if (utilPointer[u] == ptrId) {
+                            utilButtons[u].setPressed(isInsideView(utilButtons[u], x, y));
+                        }
+                    }
+
+                    if (touchState.isTrackingPointer(ptrId)) {
+                        int before = touchState.pointerActiveButton(ptrId);
+                        if (touchState.onPointerMove(ptrId, x, y)) {
+                            changed = true;
+                            int after = touchState.pointerActiveButton(ptrId);
+                            if ((before == TouchControlState.BTN_LEFT && after == TouchControlState.BTN_RIGHT)
+                                    || (before == TouchControlState.BTN_RIGHT && after == TouchControlState.BTN_LEFT)) {
+                                steerSwitched = true;
+                            }
+                        }
+                    }
+                }
+                if (steerSwitched) {
+                    performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+                }
+                if (changed) {
+                    syncButtonVisuals();
+                    listener.onControlsChanged();
+                }
+                return touchState.hasActivePointers() || anyUtilTracked();
+            }
+
+            case MotionEvent.ACTION_POINTER_UP:
+            case MotionEvent.ACTION_UP: {
+                final int idx = event.getActionIndex();
+                final int ptrId = event.getPointerId(idx);
+                final float x = event.getX(idx);
+                final float y = event.getY(idx);
+
+                // Check utility button click release
+                for (int u = 0; u < utilButtons.length; u++) {
+                    if (utilPointer[u] == ptrId) {
+                        utilPointer[u] = -1;
+                        utilButtons[u].setPressed(false);
+                        if (isInsideView(utilButtons[u], x, y)) {
+                            utilButtons[u].performClick();
+                        }
+                    }
+                }
+
+                if (touchState.onPointerUp(ptrId)) {
+                    changed = true;
+                }
+                if (action == MotionEvent.ACTION_UP) {
+                    // Safety net: final finger lifted guarantees clean release
+                    if (touchState.clearAll()) changed = true;
+                    clearUtilPointers();
+                }
+                if (changed) {
+                    syncButtonVisuals();
+                    listener.onControlsChanged();
+                }
+                return true;
+            }
+
+            case MotionEvent.ACTION_CANCEL: {
+                clearUtilPointers();
+                if (touchState.clearAll()) {
+                    changed = true;
+                }
+                syncButtonVisuals();
+                if (changed) listener.onControlsChanged();
+                return true;
+            }
+
+            default:
+                return touchState.hasActivePointers() || anyUtilTracked();
+        }
+    }
+
+    private int hitUtilButton(float x, float y) {
+        for (int i = 0; i < utilButtons.length; i++) {
+            if (isInsideView(utilButtons[i], x, y)) return i;
+        }
+        return -1;
+    }
+
+    private boolean isInsideView(View v, float x, float y) {
+        return v.getVisibility() == VISIBLE
+                && x >= v.getLeft() && x < v.getRight()
+                && y >= v.getTop() && y < v.getBottom();
+    }
+
+    private boolean anyUtilTracked() {
+        for (int p : utilPointer) if (p >= 0) return true;
+        return false;
+    }
+
+    private void clearUtilPointers() {
+        for (int i = 0; i < utilPointer.length; i++) {
+            utilPointer[i] = -1;
+            utilButtons[i].setPressed(false);
+        }
+    }
+
+    private void syncButtonVisuals() {
+        for (int i = 0; i < driveButtons.length; i++) {
+            final HoldButton b = driveButtons[i];
+            final boolean held = touchState.isHeld(i);
+            b.setPressed(held);
+            b.setScaleX(held ? 0.92f : 1f);
+            b.setScaleY(held ? 0.92f : 1f);
+            float restAlpha = REST_ALPHA;
+            if (i == TouchControlState.BTN_GAS && autoThrottle) {
+                restAlpha = GAS_AUTO_ALPHA;
+            } else if (i == TouchControlState.BTN_BOOST) {
+                restAlpha = charge >= 0.94f ? 1.0f : (charge > 0.05f ? 0.88f : BOOST_EMPTY_ALPHA);
+            }
+            b.setAlpha(held ? 1.0f : restAlpha);
+        }
+    }
+
+    public float steering() { return touchState.steering(); }
+    public boolean braking() { return touchState.braking(); }
+    public boolean boosting() { return touchState.boosting(); }
+    public boolean drifting() { return touchState.drifting(); }
+    public float throttle() { return touchState.throttle(autoThrottle); }
+
     public void setAutoThrottle(boolean enabled) {
-        autoThrottle = enabled; assist.setSelected(enabled);
+        autoThrottle = enabled;
+        assist.setSelected(enabled);
         assist.setText(enabled ? "自动油门 开" : "自动油门 关");
         assist.setContentDescription(enabled ? "自动油门已开启，点击关闭" : "自动油门已关闭，点击开启");
         gas.setSelected(enabled);
+        syncButtonVisuals();
     }
+
     public void setSoundEnabled(boolean enabled) {
         soundEnabled = enabled;
         mute.setText(enabled ? "声音 开" : "声音 关");
         mute.setTextColor(enabled ? 0xFF79D8FF : 0xFF9AA3AD);
         mute.setContentDescription(enabled ? "声音已开启，点击静音" : "声音已关闭，点击开启");
     }
+
     public void setCharge(float value) {
         float next = Math.max(0f, Math.min(1f, value));
         int pct = Math.round(next * 100f);
@@ -208,60 +478,58 @@ public final class RaceControlsView extends FrameLayout {
         if (next >= 0.94f) {
             boost.setText("满槽大喷");
             boost.setSelected(true);
-            boost.setAlpha(1f);
         } else if (next > 0.05f) {
             boost.setText("氮气 " + pct + "%");
             boost.setSelected(false);
-            boost.setAlpha(1f);
         } else {
             boost.setText("漂移集气");
             boost.setSelected(false);
-            boost.setAlpha(0.62f);
         }
+        syncButtonVisuals();
     }
+
     public void showGuidance() {
-        removeCallbacks(hideHint); hint.setVisibility(VISIBLE); postDelayed(hideHint, 10000);
+        removeCallbacks(hideHint);
+        hint.setVisibility(VISIBLE);
+        postDelayed(hideHint, 10000);
     }
+
     public void clear() {
-        left.release(); right.release(); gas.release(); brake.release(); boost.release(); drift.release();
+        for (HoldButton b : driveButtons) b.cancelPulse();
+        clearUtilPointers();
+        boolean changed = touchState.clearAll();
+        syncButtonVisuals();
+        if (changed) listener.onControlsChanged();
     }
 
     private final class HoldButton extends Button {
-        private int pointer = -1;
-        private boolean held;
-        private final Runnable endPulse = () -> setHeld(false);
-        HoldButton(Context context) { super(context); }
-        private void setHeld(boolean value) {
-            if (held == value) return;
-            held = value; setPressed(value);
-            setScaleX(value ? 0.94f : 1f);
-            setScaleY(value ? 0.94f : 1f);
-            if (value) performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+        private final int btnId;
+        private final Runnable endPulse;
+
+        HoldButton(Context context, int btnId) {
+            super(context);
+            this.btnId = btnId;
+            this.endPulse = () -> {
+                touchState.setPulse(btnId, false);
+                syncButtonVisuals();
+                listener.onControlsChanged();
+            };
+        }
+
+        void cancelPulse() {
+            removeCallbacks(endPulse);
+        }
+
+        /** Accessibility / keyboard click produces a bounded pulse, never a stuck pedal. */
+        @Override
+        public boolean performClick() {
+            super.performClick();
+            removeCallbacks(endPulse);
+            touchState.setPulse(btnId, true);
+            syncButtonVisuals();
             listener.onControlsChanged();
-        }
-        void release() { removeCallbacks(endPulse); pointer = -1; setHeld(false); }
-        @Override public boolean onTouchEvent(MotionEvent event) {
-            switch (event.getActionMasked()) {
-                case MotionEvent.ACTION_DOWN:
-                    removeCallbacks(endPulse); pointer = event.getPointerId(0); setHeld(true); return true;
-                case MotionEvent.ACTION_MOVE:
-                    int index = event.findPointerIndex(pointer);
-                    setHeld(index >= 0 && event.getX(index) >= 0 && event.getX(index) < getWidth()
-                            && event.getY(index) >= 0 && event.getY(index) < getHeight());
-                    return true;
-                case MotionEvent.ACTION_POINTER_UP:
-                    if (event.getPointerId(event.getActionIndex()) == pointer) release();
-                    return true;
-                case MotionEvent.ACTION_UP:
-                    release(); super.performClick(); return true;
-                case MotionEvent.ACTION_CANCEL:
-                    release(); return true;
-                default: return true;
-            }
-        }
-        /** Accessibility/keyboard click produces a bounded pulse, never a stuck pedal. */
-        @Override public boolean performClick() {
-            super.performClick(); removeCallbacks(endPulse); setHeld(true); postDelayed(endPulse, 220); return true;
+            postDelayed(endPulse, 220);
+            return true;
         }
     }
 }
