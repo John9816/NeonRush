@@ -93,6 +93,8 @@ struct VehicleInteract {
     float hoodMaxRad;
     float trunkMaxRad;
     float headlightPos[2][3]; // left (+X), right (-X)
+    float taillightPos[2][3]; // left (+X), right (-X)
+    bool fullWidthTaillight;  // true for SU7 Star-Ring & Lynk 08 bar; false for Ferrari twin round
 };
 
 // Graphics & FX budget derived from QualityTier.
@@ -102,6 +104,9 @@ struct QualityBudget {
     bool enableShadows;
     float reflectionQuality;  // 0.0 = low (simple sky), 0.5 = medium, 1.0 = high (full neon env + dual clearcoat)
     float detailedCarDist;    // max distance (m) for detailed GLB AI cars
+    int aaMode;               // 0 = Off (流畅), 1 = FXAA Standard (均衡), 2 = FXAA High + Sharpen (高清)
+    float maxAniso;           // Max anisotropic filtering level (1.0 / 4.0 / 8.0)
+    bool liveMenuScene;       // True = live 3D vehicle showroom in main menu; False = static backdrop
 };
 
 // Workshop showroom rendering budget derived from QualityTier.
@@ -134,11 +139,11 @@ static inline Config sanitize(Config c) {
 static inline QualityBudget qualityBudget(int tier) {
     switch (clampInt(tier, 0, QUALITY_COUNT - 1)) {
         case QUALITY_LOW:
-            return { 64, 32, false, 0.15f, 42.f };
+            return { 64, 32, false, 0.15f, 42.f, 0, 1.f, false };
         case QUALITY_MEDIUM:
-            return { 128, 64, true, 0.60f, 58.f };
+            return { 128, 64, true, 0.60f, 58.f, 1, 4.f, true };
         default:
-            return { 192, 96, true, 1.00f, 72.f };
+            return { 192, 96, true, 1.00f, 72.f, 2, 8.f, true };
     }
 }
 
@@ -323,7 +328,9 @@ static inline VehicleInteract vehicleInteract(int bodyModel) {
             0.96f,
             0.58f,
             0.66f,
-            { {  0.69f, 0.59f, 1.86f }, { -0.69f, 0.59f, 1.86f } }
+            { {  0.69f, 0.59f, 1.86f }, { -0.69f, 0.59f, 1.86f } },
+            { {  0.76f, 0.82f, -2.06f }, { -0.76f, 0.82f, -2.06f } },
+            false
         };
     }
     if (bodyModel == BODY_LYNK08) {
@@ -338,7 +345,9 @@ static inline VehicleInteract vehicleInteract(int bodyModel) {
             0.92f,
             0.56f,
             0.78f,
-            { {  0.66f, 0.88f, 2.10f }, { -0.66f, 0.88f, 2.10f } }
+            { {  0.66f, 0.88f, 2.10f }, { -0.66f, 0.88f, 2.10f } },
+            { {  0.68f, 0.96f, -2.18f }, { -0.68f, 0.96f, -2.18f } },
+            true
         };
     }
     // Xiaomi SU7
@@ -353,7 +362,9 @@ static inline VehicleInteract vehicleInteract(int bodyModel) {
         0.92f,
         0.58f,
         0.74f,
-        { {  0.68f, 0.56f, 2.06f }, { -0.68f, 0.56f, 2.06f } }
+        { {  0.68f, 0.56f, 2.06f }, { -0.68f, 0.56f, 2.06f } },
+        { {  0.66f, 0.75f, -2.19f }, { -0.66f, 0.75f, -2.19f } },
+        true
     };
 }
 

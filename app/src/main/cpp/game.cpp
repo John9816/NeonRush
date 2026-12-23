@@ -407,23 +407,39 @@ struct Game {
     size_t staticVertCount = 0;
     bool staticMeshDirty = false;
 
-    // workshop customization, showcase camera, interactive panels & quality tier
+    // workshop customization, unified tuning-shop camera, transitions, swap feedback & quality tier
     AAssetManager* assetMgr = nullptr;
     CarCustom::Config playerCustom{};
     CarCustom::InteractState wsInteract{};
     std::vector<uint8_t> plateRgba;
     int plateW = 0, plateH = 0;
     bool plateTexDirty = false;
-    float wsYaw = Workshop::DEFAULT_YAW;         // showcase orbit azimuth (0 = front, PI = rear)
-    float wsPitch = Workshop::DEFAULT_PITCH;     // showcase elevation angle
-    float wsDist = Workshop::DEFAULT_DIST;       // showcase zoom distance [3.35, 8.20]
+    float wsYaw = Workshop::MENU_YAW;
+    float wsPitch = Workshop::MENU_PITCH;
+    float wsDist = Workshop::MENU_DIST;
+    float wsTgtX = 0.f, wsTgtY = Workshop::MENU_TARGET_Y, wsTgtZ = 0.f;
+    float wsFov = 42.f;
     float wsTargetYaw = Workshop::DEFAULT_YAW;
-    bool wsUseTargetYaw = false;
+    float wsTargetPitch = Workshop::DEFAULT_PITCH;
+    float wsTargetDist = Workshop::DEFAULT_DIST;
+    float wsTargetX = 0.f, wsTargetY = Workshop::TARGET_Y, wsTargetZ = 0.f;
+    bool wsUseTargetCam = false;
     float wsAutoDelay = 0.f;
     bool wsShowExhaust = false;
+    // Instant customization feedback (suspension bounce + holographic flash ring + part pop scale)
+    float wsSwapBounce = 0.f;
+    float wsSwapFlash = 0.f; // 0 = inactive, >0 advances 0..1 over 0.45s
+    int wsSwapTab = 0;
+    float wsSpoilerPop = 1.f;
+    float wsWheelPop = 1.f;
+    // Cinematic camera rush-in transition when pressing Start Race from live 3D menu
+    bool menuLaunching = false;
+    float menuLaunchT = 0.f;
     int qualityTier = CarCustom::QUALITY_HIGH;
+    int appliedAnisoTier = -1;
     int showroomBuiltQuality = -1;
     float fpsSmooth = 60.f;
+    std::atomic<bool> firstFrameRendered{false};
 
     void clearPools() {
         for (auto& p : particles) p.alive = false;
@@ -530,6 +546,8 @@ struct Game {
         t = CarCustom::clampInt(t, 0, TRACK_COUNT - 1);
         if (t != trackIdx || staticMesh.empty()) buildTrack(t);
         controls.store(0);
+        menuLaunching = false;
+        menuLaunchT = 0.f;
         totalLaps = (mode == MODE_ELIM) ? 99 : 3;
         raceTime = 0; countdown = 3.0f; lastCountdownInt = 4; elimTimer = 15.f;
         finishTimer = 0; playerFinished = false; raceBestLap = 0;
@@ -542,15 +560,50 @@ struct Game {
     }
     void pause() { controls.store(0); if (state == ST_PLAYING) state = ST_PAUSED; }
     void resume() { controls.store(0); if (state == ST_PAUSED) state = ST_PLAYING; }
-    void toMenu() { controls.store(0); state = ST_MENU; setupGrid(); }
+    void toMenu() {
+        controls.store(0);
+        menuLaunching = false;
+        menuLaunchT = 0.f;
+        wsFov = 42.f;
+        wsYaw = Workshop::MENU_YAW;
+        wsPitch = Workshop::MENU_PITCH;
+        wsDist = Workshop::MENU_DIST;
+        wsTgtX = 0.f; wsTgtY = Workshop::MENU_TARGET_Y; wsTgtZ = 0.f;
+        wsUseTargetCam = false;
+        wsInteract = {};
+        state = ST_MENU;
+        setupGrid();
+    }
+    void beginRaceTransition() {
+        if (state != ST_MENU) return;
+        menuLaunching = true;
+        menuLaunchT = 0.f;
+    }
+    void menuCameraNudge(int trackIndex) {
+        if (state != ST_MENU || menuLaunching) return;
+        // Subtle hero angle nudge when user picks different tracks on the live 3D menu
+        static const float TRACK_YAWS[3] = { 0.56f, 0.92f, 0.34f };
+        wsTargetYaw = TRACK_YAWS[CarCustom::clampInt(trackIndex, 0, 2)];
+        wsTargetPitch = Workshop::MENU_PITCH;
+        wsTargetDist = Workshop::MENU_DIST;
+        wsTargetX = 0.f; wsTargetY = Workshop::MENU_TARGET_Y; wsTargetZ = 0.f;
+        wsUseTargetCam = true;
+        wsAutoDelay = 2.6f;
+    }
     void enterWorkshop() {
         controls.store(0);
+        menuLaunching = false;
+        menuLaunchT = 0.f;
         state = ST_WORKSHOP;
-        wsYaw = Workshop::DEFAULT_YAW;
-        wsPitch = Workshop::DEFAULT_PITCH;
-        wsDist = Workshop::DEFAULT_DIST;
-        wsTargetYaw = Workshop::DEFAULT_YAW;
-        wsUseTargetYaw = false;
+        // Smooth camera glide from current live menu pose into workshop hero pose (zero snap!)
+        const Workshop::FocusPreset fp = Workshop::focusPreset(0);
+        wsTargetYaw = fp.yaw;
+        wsTargetPitch = fp.pitch;
+        wsTargetDist = fp.dist;
+        wsTargetX = fp.tgtX;
+        wsTargetY = fp.tgtY;
+        wsTargetZ = fp.tgtZ;
+        wsUseTargetCam = true;
         wsAutoDelay = 3.5f;
         wsShowExhaust = false;
         wsInteract = {};
@@ -560,6 +613,15 @@ struct Game {
         wsInteract = {};
         if (state == ST_WORKSHOP) {
             state = ST_MENU;
+            // Smooth camera glide back out to menu showcase framing (zero snap!)
+            wsTargetYaw = Workshop::MENU_YAW;
+            wsTargetPitch = Workshop::MENU_PITCH;
+            wsTargetDist = Workshop::MENU_DIST;
+            wsTargetX = 0.f;
+            wsTargetY = Workshop::MENU_TARGET_Y;
+            wsTargetZ = 0.f;
+            wsUseTargetCam = true;
+            wsAutoDelay = 2.0f;
             setupGrid();
         }
     }
@@ -567,12 +629,13 @@ struct Game {
         if (!std::isfinite(dxRad) || !std::isfinite(dyRad)) return;
         wsYaw += dxRad;
         wsPitch = clampf(wsPitch + dyRad, Workshop::MIN_PITCH, Workshop::MAX_PITCH);
-        wsUseTargetYaw = false;
+        wsUseTargetCam = false;
         wsAutoDelay = 4.0f;
     }
     void workshopZoom(float delta) {
         if (!std::isfinite(delta)) return;
         wsDist = clampf(wsDist + delta, Workshop::MIN_DIST, Workshop::MAX_DIST);
+        wsUseTargetCam = false;
         wsAutoDelay = std::max(wsAutoDelay, 2.0f);
     }
     void workshopInteract(bool doors, bool hood, bool trunk, bool lights) {
@@ -586,15 +649,23 @@ struct Game {
         qualityTier = CarCustom::clampInt(tier, 0, CarCustom::QUALITY_COUNT - 1);
     }
     void workshopFocus(int tabIndex) {
-        // Nudge showcase camera toward the most informative angle for each tab (user drag overrides).
-        float target = Workshop::DEFAULT_YAW;   // front 3/4 for body / paint / wrap
-        if (tabIndex == 3) target = 2.48f;      // spoiler -> rear 3/4
-        else if (tabIndex == 4) target = 1.38f; // wheels -> side 3/4
-        else if (tabIndex == 5) target = 2.30f; // lights & exhaust -> low rear 3/4
-        else if (tabIndex == 6) target = 3.05f; // plate -> rear close view
-        wsTargetYaw = target;
-        wsUseTargetYaw = true;
-        wsAutoDelay = 3.2f;
+        const Workshop::FocusPreset fp = Workshop::focusPreset(tabIndex);
+        wsTargetYaw = fp.yaw;
+        wsTargetPitch = fp.pitch;
+        wsTargetDist = fp.dist;
+        wsTargetX = fp.tgtX;
+        wsTargetY = fp.tgtY;
+        wsTargetZ = fp.tgtZ;
+        wsUseTargetCam = true;
+        wsAutoDelay = 3.5f;
+    }
+    void workshopPartFeedback(int category) {
+        wsSwapBounce = 1.0f;
+        wsSwapFlash = 0.001f;
+        wsSwapTab = category;
+        if (category == 3) wsSpoilerPop = 0.78f;
+        else if (category == 4) wsWheelPop = 0.80f;
+        wsAutoDelay = std::max(wsAutoDelay, 2.5f);
     }
     void setPlayerCustom(const CarCustom::Config& cfg) {
         playerCustom = CarCustom::sanitize(cfg);
@@ -687,45 +758,87 @@ struct Game {
         if (state == ST_WORKSHOP) { updateWorkshop(dt); return; }
         if (state == ST_PAUSED || state == ST_RESULT) { updateCamera(dt, true); return; }
         updatePools(dt);
-        if (state == ST_MENU) { updateMenu(dt); updateCamera(dt, false); return; }
+        if (state == ST_MENU) { updateMenu(dt); return; }
         updateRace(dt);
         updateCamera(dt, false);
+    }
+
+    void updateShowroomCamera(float dt, bool inWorkshop) {
+        const float k = 1.f - expf(-dt * 6.0f);
+        if (wsSwapBounce > 0.f) {
+            wsSwapBounce = std::max(0.f, wsSwapBounce - dt * 2.9f);
+        }
+        if (wsSwapFlash > 0.f) {
+            wsSwapFlash += dt * 2.15f;
+            if (wsSwapFlash >= 1.f) wsSwapFlash = 0.f;
+        }
+        wsSpoilerPop += (1.f - wsSpoilerPop) * (1.f - expf(-dt * 12.f));
+        wsWheelPop += (1.f - wsWheelPop) * (1.f - expf(-dt * 12.f));
+
+        if (!inWorkshop && menuLaunching) {
+            // Dramatic push-in launch transition toward vehicle nose before entering race grid
+            menuLaunchT = std::min(1.f, menuLaunchT + dt * 2.35f);
+            const float e = menuLaunchT * menuLaunchT * (3.f - 2.f * menuLaunchT);
+            float diff = 0.28f - wsYaw;
+            while (diff > PI) diff -= 2.f * PI;
+            while (diff < -PI) diff += 2.f * PI;
+            wsYaw += diff * (1.f - expf(-dt * 7.5f));
+            wsPitch = lerpf(wsPitch, 0.085f, k * 1.4f);
+            wsDist = lerpf(wsDist, 2.35f, e * 0.45f + k * 0.6f);
+            wsTgtX = lerpf(wsTgtX, 0.f, k);
+            wsTgtY = lerpf(wsTgtY, 0.56f, k);
+            wsTgtZ = lerpf(wsTgtZ, 1.05f, k);
+            wsFov = lerpf(wsFov, 57.f, e * 0.55f + k * 0.35f);
+            return;
+        }
+
+        wsFov = lerpf(wsFov, 42.f, k);
+        if (wsUseTargetCam) {
+            float diff = wsTargetYaw - wsYaw;
+            while (diff > PI) diff -= 2.f * PI;
+            while (diff < -PI) diff += 2.f * PI;
+            wsYaw += diff * k;
+            wsPitch = lerpf(wsPitch, wsTargetPitch, k);
+            wsDist = lerpf(wsDist, wsTargetDist, k);
+            wsTgtX = lerpf(wsTgtX, wsTargetX, k);
+            wsTgtY = lerpf(wsTgtY, wsTargetY, k);
+            wsTgtZ = lerpf(wsTgtZ, wsTargetZ, k);
+            if (fabsf(diff) < 0.015f && fabsf(wsPitch - wsTargetPitch) < 0.008f
+                && fabsf(wsDist - wsTargetDist) < 0.03f
+                && fabsf(wsTgtZ - wsTargetZ) < 0.02f) {
+                wsUseTargetCam = false;
+            }
+        } else if (wsAutoDelay > 0.f) {
+            wsAutoDelay = std::max(0.f, wsAutoDelay - dt);
+        } else {
+            wsYaw += dt * (inWorkshop ? Workshop::AUTO_ORBIT_SPEED : Workshop::MENU_ORBIT_SPEED);
+            if (!inWorkshop) {
+                // Keep menu showcase target gently centered while orbiting
+                wsPitch = lerpf(wsPitch, Workshop::MENU_PITCH, dt * 1.5f);
+                wsDist = lerpf(wsDist, Workshop::MENU_DIST, dt * 1.5f);
+                wsTgtX = lerpf(wsTgtX, 0.f, dt * 2.0f);
+                wsTgtY = lerpf(wsTgtY, Workshop::MENU_TARGET_Y, dt * 2.0f);
+                wsTgtZ = lerpf(wsTgtZ, 0.f, dt * 2.0f);
+            }
+        }
+        if (wsYaw > 2.f * PI) wsYaw -= 2.f * PI;
+        if (wsYaw < -2.f * PI) wsYaw += 2.f * PI;
     }
 
     void updateWorkshop(float dt) {
         wsInteract.doorAnim = CarCustom::stepInteractAnim(wsInteract.doorAnim, wsInteract.doorsOpen, dt);
         wsInteract.hoodAnim = CarCustom::stepInteractAnim(wsInteract.hoodAnim, wsInteract.hoodOpen, dt);
         wsInteract.trunkAnim = CarCustom::stepInteractAnim(wsInteract.trunkAnim, wsInteract.trunkOpen, dt);
-
-        if (wsUseTargetYaw) {
-            float diff = wsTargetYaw - wsYaw;
-            while (diff > PI) diff -= 2.f * PI;
-            while (diff < -PI) diff += 2.f * PI;
-            wsYaw += diff * (1.f - expf(-dt * 5.5f));
-            if (fabsf(diff) < 0.015f) wsUseTargetYaw = false;
-        } else if (wsAutoDelay > 0.f) {
-            wsAutoDelay = std::max(0.f, wsAutoDelay - dt);
-        } else {
-            wsYaw += dt * Workshop::AUTO_ORBIT_SPEED;
-        }
-        if (wsYaw > 2.f * PI) wsYaw -= 2.f * PI;
-        if (wsYaw < -2.f * PI) wsYaw += 2.f * PI;
+        updateShowroomCamera(dt, true);
     }
 
     void updateMenu(float dt) {
-        // attract mode: the player's car cruises the track on autopilot
-        Car& c = cars[playerIdx];
-        c.ai = true; c.pace = 0.55f;
-        envTime += dt * 0.004f; if (envTime > 1.f) envTime -= 1.f;
-        const RaceMech::DriftStepOutput noDrift{};
-        for (int i = 0; i < NUM_CARS; i++) {
-            if (cars[i].out) continue;
-            if (i != playerIdx && i > 2) { cars[i].out = true; continue; }
-            driveAI(cars[i], dt, true);
-            integrate(cars[i], dt, true, noDrift);
-            cars[i].wheelSpin += (cars[i].speed / 0.33f) * dt;
-        }
-        camOrbit += dt * 0.12f;
+        wsInteract.doorsOpen = wsInteract.hoodOpen = wsInteract.trunkOpen = false;
+        wsInteract.lightsOn = true;
+        wsInteract.doorAnim = CarCustom::stepInteractAnim(wsInteract.doorAnim, false, dt);
+        wsInteract.hoodAnim = CarCustom::stepInteractAnim(wsInteract.hoodAnim, false, dt);
+        wsInteract.trunkAnim = CarCustom::stepInteractAnim(wsInteract.trunkAnim, false, dt);
+        updateShowroomCamera(dt, false);
     }
 
     void updateRace(float dt) {
@@ -1268,12 +1381,31 @@ struct Game {
     // ---------------------------------------------------------------- render
     void render() {
         if (r.W <= 0 || r.H <= 0) return;
+        const CarCustom::QualityBudget qBudget = CarCustom::qualityBudget(qualityTier);
+        if (appliedAnisoTier != qualityTier && carAsset.ready()) {
+            carAsset.setAnisotropy(qBudget.maxAniso);
+            appliedAnisoTier = qualityTier;
+        }
         if (plateTexDirty && carAsset.ready() && !plateRgba.empty()) {
             carAsset.updatePlateTexture(plateRgba.data(), plateW, plateH);
             plateTexDirty = false;
         }
         if (state == ST_WORKSHOP) {
-            renderWorkshop();
+            renderShowroomScene(true);
+            firstFrameRendered.store(true);
+            return;
+        }
+        if (state == ST_MENU) {
+            if (qBudget.liveMenuScene || menuLaunching) {
+                renderShowroomScene(false);
+            } else {
+                // Low quality tier uses static menu backdrop; clear fast to dark showroom color
+                glBindFramebuffer(GL_FRAMEBUFFER, 0);
+                glViewport(0, 0, r.W, r.H);
+                glClearColor(0.016f, 0.022f, 0.034f, 1.f);
+                glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+            }
+            firstFrameRendered.store(true);
             return;
         }
         float aspect = float(r.W) / float(r.H);
@@ -1324,7 +1456,6 @@ struct Game {
         buildParticles(r.alphaFxMesh, r.fxMesh, rx, ry, rz, ux, uy, uz);
 
         // ---- cars & dynamic speed/light effects (zero per-frame heap allocations) ----
-        const CarCustom::QualityBudget qBudget = CarCustom::qualityBudget(qualityTier);
         const float detailDist2 = qBudget.detailedCarDist * qBudget.detailedCarDist;
         struct CarDraw {
             Mat4 root;
@@ -1407,12 +1538,17 @@ struct Game {
             if (c.brake > 0.1f) {
                 buildBrakeGlow(r.fxMesh, root, c.brake, kind);
             }
+            // Soft camera-facing headlight & taillight halo billboards on nearby detailed cars in race mode
+            if (useDetailed && distance < 52.f * 52.f) {
+                buildLampGlowBillboards(r.fxMesh, root, drawCfg.bodyModel, rx, ry, rz, ux, uy, uz, false, 0.72f);
+            }
         }
         if (staticMeshDirty) {
             r.uploadStaticMesh(staticMesh);
             staticMeshDirty = false;
         }
         r.uploadMesh();
+        r.beginScenePass(qBudget.aaMode);
         r.drawWorld(staticVertCount, Mat4::identity());
         for (int i = 0; i < detailedCount; i++) {
             carAsset.draw(r, detailedCars[i].root, detailedCars[i].cfg, detailedCars[i].wheelSpin,
@@ -1425,6 +1561,7 @@ struct Game {
                           detailedCars[i].isPlayer, true, nullptr, false, qBudget.reflectionQuality);
         }
         r.drawFx();
+        r.resolveAaPass(qBudget.aaMode);
 
         // ---- peripheral radial speed streaks at high speed / nitro / pad / mini-boost ----
         if (state == ST_PLAYING) {
@@ -1436,15 +1573,16 @@ struct Game {
         }
         drawPopups();
         r.drawUi();
+        firstFrameRendered.store(true);
     }
 
-    // ---------------------------------------------------------------- workshop 3D showcase
-    void renderWorkshop() {
-        // Lazy-load high-poly Ferrari 458 preview model on GL thread when user selects Ferrari in workshop.
+    // ---------------------------------------------------------------- unified 3D tuning shop (Menu + Workshop)
+    void renderShowroomScene(bool inWorkshop) {
         if (playerCustom.bodyModel == CarCustom::BODY_FERRARI458 && assetMgr) {
             carAsset.ensureFerrariPreview(assetMgr);
         }
 
+        const CarCustom::QualityBudget qBudget = CarCustom::qualityBudget(qualityTier);
         const CarCustom::WorkshopQuality wsQual = CarCustom::workshopQuality(qualityTier);
         if (showroomBuiltQuality != qualityTier) {
             MeshBatch srOpaque, srFloor, srMirror;
@@ -1456,13 +1594,13 @@ struct Game {
         }
 
         const float aspect = float(r.W) / float(r.H);
-        const float fov = 42.f;
+        const float fov = clampf(wsFov, 36.f, 64.f);
         const float dist = wsDist;
-        const float tgtX = 0.f, tgtY = Workshop::TARGET_Y, tgtZ = 0.f;
+        const float tgtX = wsTgtX, tgtY = wsTgtY, tgtZ = wsTgtZ;
         const float cp = cosf(wsPitch), sp = sinf(wsPitch);
-        const float ex = sinf(wsYaw) * cp * dist;
+        const float ex = tgtX + sinf(wsYaw) * cp * dist;
         const float ey = tgtY + sp * dist + Workshop::CAM_Y_BIAS;
-        const float ez = cosf(wsYaw) * cp * dist;
+        const float ez = tgtZ + cosf(wsYaw) * cp * dist;
 
         r.sunDir[0] = 0.46f; r.sunDir[1] = 0.80f; r.sunDir[2] = 0.44f;
         r.skyZenith = col(0x0A0E16);
@@ -1473,8 +1611,7 @@ struct Game {
         r.fogEnd = 90.f;
         r.skyTime = time;
 
-        // Tight near/far planes maximize 16-bit depth precision inside the enclosed 24m showroom.
-        Mat4 proj = Mat4::perspective(fov, aspect, 0.30f, 42.f);
+        Mat4 proj = Mat4::perspective(fov, aspect, 0.25f, 44.f);
         Mat4 view = Mat4::lookAt(ex, ey, ez, tgtX, tgtY, tgtZ, 0.f, 1.f, 0.f);
         Mat4 vp = Mat4::mul(proj, view);
 
@@ -1490,37 +1627,48 @@ struct Game {
         r.setCamera(vp, camArr, rightArr, upArr, fwdArr, tanf(fov * 0.5f * PI / 180.f), aspect);
 
         r.begin();
-        const Mat4 carRoot = Mat4::identity();
-        const Mat4 mirrorRoot = Workshop::mirrorMatrix(Workshop::FLOOR_Y);
+        // Subtle damped suspension settle bounce when swapping customization parts in workshop
+        float bounceY = 0.f;
+        if (wsSwapBounce > 0.001f) {
+            bounceY = -0.024f * sinf(wsSwapBounce * PI * 2.5f) * wsSwapBounce;
+        }
+        const Mat4 carRoot = fabsf(bounceY) > 1e-5f ? Mat4::translate(0.f, bounceY, 0.f) : Mat4::identity();
+        const Mat4 mirrorRoot = Mat4::mul(Workshop::mirrorMatrix(Workshop::FLOOR_Y), carRoot);
         const CarAsset::ModelKind kind = carAsset.resolvedKind(playerCustom.bodyModel);
+        const bool lightsActive = inWorkshop ? wsInteract.lightsOn : true;
+        const bool showLaunchFlame = (!inWorkshop && menuLaunching && menuLaunchT > 0.15f);
 
         if (!carAsset.ready()) {
-            buildCarMesh(r.mesh, carRoot, col(playerCustom.paintRgb), col(0xE8ECEF), 0, wsInteract.lightsOn);
+            buildCarMesh(r.mesh, carRoot, col(playerCustom.paintRgb), col(0xE8ECEF), 0, lightsActive);
         }
 
-        // Grounded soft chassis AO + 4 per-tire contact shadows tailored to current vehicle mounts
-        Workshop::buildWorkshopContactShadow(r.alphaFxMesh, carRoot, playerCustom.bodyModel);
+        Workshop::buildWorkshopContactShadow(r.alphaFxMesh, Mat4::identity(), playerCustom.bodyModel);
 
-        // Real car additive FX (underglow, showroom headlight flares/beams, exhaust flames)
+        // Real car additive FX (underglow, camera-facing billboard lamp halos & beams, exhaust, swap flash)
         if (playerCustom.underglowColor > 0) {
             buildUnderglow(r.fxMesh, carRoot, CarCustom::underglowRgb(playerCustom.underglowColor), time);
         }
-        if (wsInteract.lightsOn) {
-            buildWorkshopHeadlights(r.fxMesh, carRoot, playerCustom.bodyModel);
+        if (lightsActive) {
+            float glowStrength = menuLaunching ? (1.0f + menuLaunchT * 0.65f) : 1.0f;
+            buildLampGlowBillboards(r.fxMesh, carRoot, playerCustom.bodyModel, rx, ry, rz, ux, uy, uz, true, glowStrength);
         }
-        if (wsShowExhaust) {
-            buildNitroFlame(r.fxMesh, carRoot, 48.f, time, 0, kind, CarCustom::exhaustPalette(playerCustom.exhaustColor), 1.25f);
+        if (wsShowExhaust || showLaunchFlame) {
+            buildNitroFlame(r.fxMesh, carRoot, 48.f, time, 0, kind, CarCustom::exhaustPalette(playerCustom.exhaustColor),
+                            showLaunchFlame ? 1.40f : 1.25f);
+        }
+        if (inWorkshop && wsSwapFlash > 0.f) {
+            Workshop::buildSwapFlashFx(r.fxMesh, playerCustom.bodyModel, wsSwapTab, wsSwapFlash);
         }
 
-        // Mirrored car additive FX for Pass 1 planar floor reflection (attenuated for natural floor absorption)
+        // Mirrored car additive FX for Pass 1 planar floor reflection
         if (wsQual.enablePlanarReflection) {
             if (playerCustom.underglowColor > 0) {
                 buildUnderglow(r.mirrorFxMesh, mirrorRoot, CarCustom::underglowRgb(playerCustom.underglowColor), time);
             }
-            if (wsInteract.lightsOn) {
-                buildWorkshopHeadlights(r.mirrorFxMesh, mirrorRoot, playerCustom.bodyModel);
+            if (lightsActive) {
+                buildLampGlowBillboards(r.mirrorFxMesh, mirrorRoot, playerCustom.bodyModel, rx, -ry, rz, ux, -uy, uz, true, 0.90f);
             }
-            if (wsShowExhaust) {
+            if (wsShowExhaust || showLaunchFlame) {
                 buildNitroFlame(r.mirrorFxMesh, mirrorRoot, 48.f, time, 0, kind, CarCustom::exhaustPalette(playerCustom.exhaustColor), 1.25f);
             }
             for (size_t i = 9; i < r.mirrorFxMesh.v.size(); i += 10) {
@@ -1530,43 +1678,44 @@ struct Game {
 
         r.uploadMesh();
 
-        // ---- Pass 0: Clear enclosed dark showroom framebuffer ----
+        // ---- Bind FXAA offscreen FBO (bypassed automatically on Low tier or unsupported GPUs) ----
+        r.beginScenePass(qBudget.aaMode);
+
+        // ---- Pass 0: Clear enclosed dark tuning-shop framebuffer ----
         r.beginShowroomFrame();
 
-        // ---- Pass 1: Planar Mirror Reflection (Medium & High tiers; skipped on Low for FPS) ----
+        // ---- Pass 1: Planar Mirror Reflection (Medium & High tiers) ----
         if (wsQual.enablePlanarReflection) {
             glFrontFace(GL_CW);
-            // 1a. Mirrored showroom cyan neon wall strips, ceiling tubes, pillars & turntable LED ring
             r.drawShowroomVbo(r.showroomMirrorVbo, r.showroomMirrorCount, Mat4::identity(),
                               false, wsQual.floorAlphaMin, wsQual.floorAlphaMax, wsQual.deckAlpha,
                               -1.f, Workshop::FLOOR_Y, wsQual.reflectQuality);
-            // 1b. Mirrored vehicle (keeps open doors/hood/trunk, spoiler, custom rims & 3D plate identical!)
             if (carAsset.ready()) {
                 const bool panelsAnimating = (wsInteract.doorAnim > 1e-4f ||
                                               wsInteract.hoodAnim > 1e-4f ||
                                               wsInteract.trunkAnim > 1e-4f);
                 const bool mirrorHighPoly = wsQual.mirrorUseHighPoly || panelsAnimating;
                 carAsset.draw(r, mirrorRoot, playerCustom, 0.f, true, false, &wsInteract,
-                              mirrorHighPoly, wsQual.reflectQuality, true, -1.f, Workshop::FLOOR_Y);
+                              mirrorHighPoly, wsQual.reflectQuality, true, -1.f, Workshop::FLOOR_Y,
+                              wsSpoilerPop, wsWheelPop);
                 carAsset.draw(r, mirrorRoot, playerCustom, 0.f, true, true, &wsInteract,
-                              mirrorHighPoly, wsQual.reflectQuality, true, -1.f, Workshop::FLOOR_Y);
+                              mirrorHighPoly, wsQual.reflectQuality, true, -1.f, Workshop::FLOOR_Y,
+                              wsSpoilerPop, wsWheelPop);
             } else {
                 r.drawDynamicMeshOnly(mirrorRoot);
             }
-            // 1c. Mirrored additive FX (underglow, headlights, exhaust)
             r.drawMirrorFx();
             glFrontFace(GL_CCW);
-            // Clear ONLY depth so Pass 2 floor blends cleanly over the reflected color buffer
             glClear(GL_DEPTH_BUFFER_BIT);
         }
 
-        // ---- Pass 2: Semi-transparent polished dark showroom floor + brushed circular turntable deck ----
+        // ---- Pass 2: Semi-transparent polished tuning-bay floor (with safety lines & oil sheen) + turntable ----
         r.drawShowroomVbo(r.showroomFloorVbo, r.showroomFloorCount, Mat4::identity(),
                           wsQual.enablePlanarReflection,
                           wsQual.floorAlphaMin, wsQual.floorAlphaMax, wsQual.deckAlpha,
                           1.f, Workshop::FLOOR_Y, wsQual.reflectQuality);
 
-        // ---- Pass 3: Opaque showroom enclosure (dark walls, cyan neon strips, pillars, alcove, ceiling, turntable rim) ----
+        // ---- Pass 3: Opaque 360-deg tuning shop (lift, tools, wheel rack, tires, spoiler rack, neon sign, ducts, fan) ----
         r.drawShowroomVbo(r.showroomOpaqueVbo, r.showroomOpaqueCount, Mat4::identity(),
                           false, wsQual.floorAlphaMin, wsQual.floorAlphaMax, wsQual.deckAlpha,
                           1.f, Workshop::FLOOR_Y, wsQual.reflectQuality);
@@ -1574,44 +1723,94 @@ struct Game {
         // ---- Pass 4: Grounded soft chassis AO & 4 per-tire contact shadows on turntable deck ----
         r.drawAlphaFx();
 
-        // ---- Pass 5 & 6: Real vehicle opaque + glass passes with luxury showroom multi-spotlight PBR ----
+        // ---- Pass 5 & 6: Real vehicle opaque + glass passes with multi-spotlight PBR ----
         if (carAsset.ready()) {
             carAsset.draw(r, carRoot, playerCustom, 0.f, true, false, &wsInteract,
-                          true, wsQual.reflectQuality, true, 1.f, Workshop::FLOOR_Y);
+                          true, wsQual.reflectQuality, true, 1.f, Workshop::FLOOR_Y,
+                          wsSpoilerPop, wsWheelPop);
             carAsset.draw(r, carRoot, playerCustom, 0.f, true, true, &wsInteract,
-                          true, wsQual.reflectQuality, true, 1.f, Workshop::FLOOR_Y);
+                          true, wsQual.reflectQuality, true, 1.f, Workshop::FLOOR_Y,
+                          wsSpoilerPop, wsWheelPop);
         } else {
             r.drawDynamicMeshOnly(carRoot);
         }
 
-        // ---- Pass 7: Real additive showroom FX (underglow, headlight flares/pools, exhaust) ----
+        // ---- Pass 7: Real additive showroom FX (underglow, billboard lamp halos, beams, exhaust, swap flash) ----
         r.drawFx();
+
+        // ---- Resolve FXAA onto default framebuffer 0 ----
+        r.resolveAaPass(qBudget.aaMode);
 
         // Restore race fog defaults for when user exits workshop
         r.fogStart = 125.f;
         r.fogEnd = 460.f;
     }
 
-    // Additive showroom headlight flares, soft volumetric beams & ground pools when workshop lights are ON.
-    static void buildWorkshopHeadlights(MeshBatch& fx, const Mat4& root, int bodyModel) {
+    // Soft radial feathered camera-facing billboard disc (bright center -> alpha 0 perimeter, zero boxy edges).
+    static void addGlowBillboard(MeshBatch& fx, const float center[3],
+                                 float rx, float ry, float rz, float ux, float uy, float uz,
+                                 float radX, float radY, Color cCenter, int segs = 12) {
+        const Color cEdge = { cCenter.r, cCenter.g, cCenter.b, 0.f };
+        for (int s = 0; s < segs; s++) {
+            float a0 = 2.f * PI * float(s) / float(segs);
+            float a1 = 2.f * PI * float(s + 1) / float(segs);
+            float ca0 = cosf(a0) * radX, sa0 = sinf(a0) * radY;
+            float ca1 = cosf(a1) * radX, sa1 = sinf(a1) * radY;
+            float P0[3] = {
+                center[0] + rx * ca0 + ux * sa0,
+                center[1] + ry * ca0 + uy * sa0,
+                center[2] + rz * ca0 + uz * sa0
+            };
+            float P1[3] = {
+                center[0] + rx * ca1 + ux * sa1,
+                center[1] + ry * ca1 + uy * sa1,
+                center[2] + rz * ca1 + uz * sa1
+            };
+            fx.vert(center[0], center[1], center[2], 0.f, 1.f, 0.f, cCenter);
+            fx.vert(P0[0], P0[1], P0[2], 0.f, 1.f, 0.f, cEdge);
+            fx.vert(P1[0], P1[1], P1[2], 0.f, 1.f, 0.f, cEdge);
+        }
+    }
+
+    // Camera-facing soft billboard lamp halos (headlights + taillights tailored per vehicle)
+    // plus optional volumetric headlight beams & ground light pools in the tuning shop.
+    static void buildLampGlowBillboards(MeshBatch& fx, const Mat4& root, int bodyModel,
+                                        float rx, float ry, float rz, float ux, float uy, float uz,
+                                        bool includeBeamsAndPools, float strength) {
         const CarCustom::VehicleInteract inter = CarCustom::vehicleInteract(bodyModel);
-        const Color coreLens = col(0xF6FBFF, 0.72f);
-        const Color beamCol = col(0xC6ECFF, 0.10f);
-        const Color poolCol = col(0xDCEFFF, 0.16f);
-        const Color poolOuter = col(0x70D4FF, 0.07f);
+        const float st = clampf(strength, 0.2f, 2.0f);
+        const Color headCore = col(0xF6FBFF, 0.56f * st);
+        const Color headHalo = col(0x88E2FF, 0.22f * st);
+        const Color tailCore = col(0xFF2828, 0.52f * st);
+        const Color tailHalo = col(0xFF1422, 0.20f * st);
+        const Color beamCol = col(0xC6ECFF, 0.09f * st);
+        const Color poolCol = col(0xDCEFFF, 0.14f * st);
+        const Color poolOuter = col(0x70D4FF, 0.06f * st);
+
         for (int s = 0; s < 2; s++) {
             const float lx = inter.headlightPos[s][0];
             const float ly = inter.headlightPos[s][1];
             const float lz = inter.headlightPos[s][2];
-            // Crisp headlamp flare halo
-            float H0[3], H1[3], H2[3], H3[3];
-            transformPoint(root, lx - 0.14f, ly - 0.065f, lz + 0.055f, H0);
-            transformPoint(root, lx + 0.14f, ly - 0.065f, lz + 0.055f, H1);
-            transformPoint(root, lx + 0.14f, ly + 0.065f, lz + 0.055f, H2);
-            transformPoint(root, lx - 0.14f, ly + 0.065f, lz + 0.055f, H3);
-            fx.quad3(H0, H1, H2, H3, coreLens);
+            float hc[3];
+            transformPoint(root, lx, ly, lz + 0.055f, hc);
+            // Dual-layer radial soft billboard bloom for headlights (crisp white core + wide icy halo)
+            addGlowBillboard(fx, hc, rx, ry, rz, ux, uy, uz, 0.16f, 0.11f, headCore, 12);
+            addGlowBillboard(fx, hc, rx, ry, rz, ux, uy, uz, 0.42f, 0.28f, headHalo, 14);
 
-            // Soft feathered volumetric light cone projecting forward & downward (fades to 0 at far edge)
+            // Rear taillight soft billboard glow
+            const float tx = inter.taillightPos[s][0];
+            const float ty = inter.taillightPos[s][1];
+            const float tz = inter.taillightPos[s][2];
+            float tc[3];
+            transformPoint(root, tx, ty, tz - 0.045f, tc);
+            const float trX = inter.fullWidthTaillight ? 0.22f : 0.15f;
+            const float trY = inter.fullWidthTaillight ? 0.10f : 0.14f;
+            addGlowBillboard(fx, tc, rx, ry, rz, ux, uy, uz, trX, trY, tailCore, 12);
+            addGlowBillboard(fx, tc, rx, ry, rz, ux, uy, uz, trX * 2.1f, trY * 2.0f, tailHalo, 14);
+
+            if (!includeBeamsAndPools) continue;
+
+            // Soft feathered volumetric headlight beam projecting forward & downward
             const float zFar = lz + 4.0f;
             const float xSpread = 0.76f;
             float B0[3], B1[3], B2[3], B3[3];
@@ -1627,7 +1826,7 @@ struct Game {
             fx.vert(B2[0], B2[1], B2[2], 0.f, 1.f, 0.f, beamZero);
             fx.vert(B3[0], B3[1], B3[2], 0.f, 1.f, 0.f, beamZero);
 
-            // Feathered ground light pool on turntable & showroom floor (near fades smoothly to far)
+            // Feathered ground light pool on turntable & shop floor
             float G0[3], G1[3], G2[3], G3[3];
             transformPoint(root, lx - 0.24f, 0.012f, lz + 0.30f, G0);
             transformPoint(root, lx + 0.24f, 0.012f, lz + 0.30f, G1);
@@ -1652,6 +1851,13 @@ struct Game {
             fx.vert(G0[0], G0[1], G0[2], 0.f, 1.f, 0.f, poolOuter);
             fx.vert(G2[0], G2[1], G2[2], 0.f, 1.f, 0.f, outerZero);
             fx.vert(G3[0], G3[1], G3[2], 0.f, 1.f, 0.f, outerZero);
+        }
+
+        // Full-width center ribbon soft red glow for SU7 Star-Ring & Lynk & Co 08 light bar
+        if (inter.fullWidthTaillight) {
+            float mid[3];
+            transformPoint(root, 0.f, inter.taillightPos[0][1], inter.taillightPos[0][2] - 0.045f, mid);
+            addGlowBillboard(fx, mid, rx, ry, rz, ux, uy, uz, 0.52f, 0.11f, col(0xFF1E28, 0.24f * st), 12);
         }
     }
 
@@ -2806,7 +3012,7 @@ JNIEXPORT void JNICALL Java_com_neonrush_game_MainActivity_nativeInit(JNIEnv* en
         g.assetMgr = AAssetManager_fromJava(env, gAssetsGlobalRef);
     }
     if (!done) { g.init(); done = true; }
-    else { g.r.init(); g.staticMeshDirty = true; g.showroomBuiltQuality = -1; } // recreate GPU resources after EGL context loss
+    else { g.r.init(); g.staticMeshDirty = true; g.showroomBuiltQuality = -1; g.appliedAnisoTier = -1; } // recreate GPU resources after EGL context loss
     g.carAsset.load(g.assetMgr);
     if (!g.plateRgba.empty()) g.plateTexDirty = true;
     LOGI("nativeInit done, detailed=%d su7=%d lynk08=%d ferrari=%d",
@@ -2958,6 +3164,21 @@ JNIEXPORT jint JNICALL Java_com_neonrush_game_MainActivity_nativeCarDriveType(JN
 }
 JNIEXPORT jboolean JNICALL Java_com_neonrush_game_MainActivity_nativeReady(JNIEnv*, jclass) {
     return g.ready.load() ? JNI_TRUE : JNI_FALSE;
+}
+JNIEXPORT jboolean JNICALL Java_com_neonrush_game_MainActivity_nativeFirstFrameReady(JNIEnv*, jclass) {
+    return g.firstFrameRendered.load() ? JNI_TRUE : JNI_FALSE;
+}
+JNIEXPORT void JNICALL Java_com_neonrush_game_MainActivity_nativeBeginRaceTransition(JNIEnv*, jclass) {
+    std::lock_guard<std::mutex> lock(gMutex);
+    g.beginRaceTransition();
+}
+JNIEXPORT void JNICALL Java_com_neonrush_game_MainActivity_nativeMenuCameraNudge(JNIEnv*, jclass, jint trackIdx) {
+    std::lock_guard<std::mutex> lock(gMutex);
+    g.menuCameraNudge(trackIdx);
+}
+JNIEXPORT void JNICALL Java_com_neonrush_game_MainActivity_nativeWorkshopPartFeedback(JNIEnv*, jclass, jint category) {
+    std::lock_guard<std::mutex> lock(gMutex);
+    g.workshopPartFeedback(category);
 }
 
 // ---- workshop customization & 3D showcase ----

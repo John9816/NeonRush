@@ -11,6 +11,7 @@ import android.content.res.AssetManager;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
+import android.graphics.Color;
 import android.graphics.LinearGradient;
 import android.graphics.Paint;
 import android.graphics.Path;
@@ -114,6 +115,10 @@ public class MainActivity extends Activity {
     public static native String nativeCarName();
     public static native int nativeCarDriveType();
     public static native boolean nativeReady();
+    public static native boolean nativeFirstFrameReady();
+    public static native void nativeBeginRaceTransition();
+    public static native void nativeMenuCameraNudge(int trackIdx);
+    public static native void nativeWorkshopPartFeedback(int category);
     // ---- workshop customization & 3D showcase ----
     public static native void nativeEnterWorkshop();
     public static native void nativeExitWorkshop();
@@ -253,7 +258,12 @@ public class MainActivity extends Activity {
     private Button settingsFpsToggle;
 
     private ImageView menuBgView;
+    private View menuScrimView;
     private Bitmap menuBgBitmap;
+    private boolean raceTransitionPending;
+    private float menuDragLastX;
+    private float menuDragLastY;
+    private boolean menuDragging;
     private TextView carNameView;
     private TextView carDetailView;
     private Button carPrevButton;
@@ -528,13 +538,13 @@ public class MainActivity extends Activity {
     private void pollOnce() {
         try {
             if (!initialLoadDismissed) {
-                if (nativeReady()) {
+                if (nativeReady() && nativeFirstFrameReady()) {
                     initialLoadDismissed = true;
                     loadingProgress = 100;
                     if (loadingBar != null) loadingBar.setProgress(100);
-                    hideLoadingOverlayDelayed(180L);
+                    hideLoadingOverlayDelayed(120L);
                 } else {
-                    loadingProgress = Math.min(92, loadingProgress + 4);
+                    loadingProgress = Math.min(94, loadingProgress + (nativeReady() ? 6 : 3));
                     if (loadingBar != null) loadingBar.setProgress(loadingProgress);
                 }
             }
@@ -705,17 +715,38 @@ public class MainActivity extends Activity {
     }
 
     private void launchRaceWithLoading(int mode, int track) {
-        showLoadingOverlay("正在准备赛道 · " + TRACK_TITLES[clamp(track, 0, TRACK_TITLES.length - 1)], 55);
-        handler.postDelayed(() -> {
-            if (!isActivityAlive()) return;
+        if (raceTransitionPending) return;
+        raceTransitionPending = true;
+        final boolean liveFromMenu = (gameState == STATE_MENU);
+        if (audio != null) audio.playCameraWhoosh();
+        if (liveFromMenu) {
             try {
-                nativeStart(mode, track);
-                refreshState();
+                nativeBeginRaceTransition();
             } catch (Throwable ignored) {
             }
-            if (loadingBar != null) loadingBar.setProgress(100);
-            hideLoadingOverlayDelayed(180L);
-        }, 90L);
+            if (menuOverlay != null && menuOverlay.getVisibility() == View.VISIBLE) {
+                menuOverlay.animate().alpha(0f).setDuration(220L).start();
+            }
+        }
+        final long pushInMs = liveFromMenu ? 290L : 40L;
+        handler.postDelayed(() -> {
+            if (!isActivityAlive()) {
+                raceTransitionPending = false;
+                return;
+            }
+            showLoadingOverlay("正在前往赛道 · " + TRACK_TITLES[clamp(track, 0, TRACK_TITLES.length - 1)], 65);
+            handler.postDelayed(() -> {
+                raceTransitionPending = false;
+                if (!isActivityAlive()) return;
+                try {
+                    nativeStart(mode, track);
+                    refreshState();
+                } catch (Throwable ignored) {
+                }
+                if (loadingBar != null) loadingBar.setProgress(100);
+                hideLoadingOverlayDelayed(150L);
+            }, 110L);
+        }, pushInMs);
     }
 
     /** Restart / retry the current mode on the selected circuit. */
@@ -787,6 +818,12 @@ public class MainActivity extends Activity {
         for (int i = 0; i < trackCards.length; i++) {
             trackCards[i].setCardSelected(i == selectedTrack);
         }
+        if (gameState == STATE_MENU && nativeReady()) {
+            try {
+                nativeMenuCameraNudge(selectedTrack);
+            } catch (Throwable ignored) {
+            }
+        }
     }
 
     // ------------------------------------------------------------ car selection
@@ -844,8 +881,9 @@ public class MainActivity extends Activity {
             showUpdateAvailableDialog(latestAvailableManifest);
             return;
         }
-        if (workshopOverlay == null) return;
+        if (workshopOverlay == null || raceTransitionPending) return;
         pushWorkshopToNative(savedWorkshop, pushedPlateText == null);
+        if (audio != null) audio.playCameraWhoosh();
         nativeEnterWorkshop();
         workshopOverlay.open(savedWorkshop);
         refreshState();
@@ -855,6 +893,7 @@ public class MainActivity extends Activity {
         savedWorkshop = draft.copy();
         savedWorkshop.save(prefs);
         pushWorkshopToNative(savedWorkshop, true);
+        if (audio != null) audio.playModSave();
         if (workshopOverlay != null) workshopOverlay.close();
         nativeExitWorkshop();
         refreshState();
@@ -863,6 +902,7 @@ public class MainActivity extends Activity {
 
     private void cancelWorkshop() {
         pushWorkshopToNative(savedWorkshop, true);
+        if (audio != null) audio.playCameraWhoosh();
         if (workshopOverlay != null) workshopOverlay.close();
         nativeExitWorkshop();
         refreshState();
@@ -892,7 +932,7 @@ public class MainActivity extends Activity {
         if (carNameView != null) carNameView.setText(name);
         if (carDetailView != null) {
             final String detail = driveLabel(drive) + " · " + String.format(java.util.Locale.CHINA, "%.1f 万元", parseInt(priceK, 0) / 10f)
-                    + "\n最高速度 " + topKmh + " 公里/时";
+                    + " · " + topKmh + " 公里/时";
             carDetailView.setText(detail);
             carDetailView.setTextColor(driveColor(drive));
         }
@@ -973,7 +1013,34 @@ public class MainActivity extends Activity {
             nativeSetQuality(gameSettings.qualityTier);
         } catch (Throwable ignored) {
         }
+        updateMenuBackdropForQuality();
         refreshSettingsOverlayUi();
+    }
+
+    /** Switches main menu between live 3D vehicle showcase (均衡/高清) and static image (流畅). */
+    private void updateMenuBackdropForQuality() {
+        if (menuOverlay == null || gameSettings == null) return;
+        final boolean live3d = gameSettings.qualityTier > GameSettings.QUALITY_LOW;
+        if (menuBgView != null) {
+            menuBgView.setVisibility(live3d ? View.GONE : View.VISIBLE);
+        }
+        if (live3d) {
+            menuOverlay.setBackgroundColor(Color.TRANSPARENT);
+            if (menuScrimView != null) {
+                final GradientDrawable liveVignette = new GradientDrawable(
+                        GradientDrawable.Orientation.TOP_BOTTOM,
+                        new int[]{0xB8060B14, 0x10060B14, 0x00060B14, 0x22060B14, 0xD8060B14});
+                menuScrimView.setBackground(liveVignette);
+            }
+        } else {
+            menuOverlay.setBackgroundColor(menuBgBitmap != null ? COLOR_CARBON : COLOR_SCRIM_MENU);
+            if (menuScrimView != null) {
+                final GradientDrawable staticScrim = new GradientDrawable(
+                        GradientDrawable.Orientation.TOP_BOTTOM,
+                        new int[]{0xC8080D15, 0x9E0B1320, 0xDE080D15});
+                menuScrimView.setBackground(staticScrim);
+            }
+        }
     }
 
     // ------------------------------------------------------------ UI construction
@@ -1018,6 +1085,21 @@ public class MainActivity extends Activity {
             @Override
             public void onPreviewChanged(WorkshopConfig draft, boolean plateChanged) {
                 pushWorkshopToNative(draft, plateChanged);
+            }
+
+            @Override
+            public void onPartModified(int tabCategory) {
+                try {
+                    nativeWorkshopPartFeedback(tabCategory);
+                } catch (Throwable ignored) {
+                }
+                if (audio != null) {
+                    if (tabCategory == 0 || tabCategory == 3 || tabCategory == 4) {
+                        audio.playModEquip();
+                    } else {
+                        audio.playModPaint();
+                    }
+                }
             }
 
             @Override
@@ -1068,7 +1150,7 @@ public class MainActivity extends Activity {
         setContentView(rootLayout);
     }
 
-    // ---- menu -------------------------------------------------------------
+    // ---- immersive live 3D menu -------------------------------------------
     private FrameLayout buildMenuOverlay() {
         final DisplayMetrics dm = getResources().getDisplayMetrics();
         final int landPxW = Math.max(dm.widthPixels, dm.heightPixels);
@@ -1083,7 +1165,7 @@ public class MainActivity extends Activity {
                 Math.min(landPxW, 1280),
                 Math.min(landPxH, 853));
 
-        menuOverlay = createOverlay(menuBgBitmap != null ? COLOR_CARBON : COLOR_SCRIM_MENU);
+        menuOverlay = createOverlay(Color.TRANSPARENT);
 
         if (menuBgBitmap != null) {
             menuBgView = new ImageView(this);
@@ -1091,111 +1173,206 @@ public class MainActivity extends Activity {
             menuBgView.setImageBitmap(menuBgBitmap);
             menuOverlay.addView(menuBgView, new FrameLayout.LayoutParams(
                     FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
-
-            final View scrimView = new View(this);
-            final GradientDrawable scrimGrad = new GradientDrawable(
-                    GradientDrawable.Orientation.TOP_BOTTOM,
-                    new int[]{0xC8080D15, 0x9E0B1320, 0xDE080D15});
-            scrimView.setBackground(scrimGrad);
-            menuOverlay.addView(scrimView, new FrameLayout.LayoutParams(
-                    FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         }
+
+        menuScrimView = new View(this);
+        menuOverlay.addView(menuScrimView, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        updateMenuBackdropForQuality();
 
         final LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setPadding(
-                dpi(compact ? 18 : 26),
-                dpi(compact ? 12 : 18),
-                dpi(compact ? 18 : 26),
-                dpi(compact ? 10 : 14));
-        root.setGravity(Gravity.CENTER_VERTICAL);
+                dpi(compact ? 14 : 20),
+                dpi(compact ? 8 : 12),
+                dpi(compact ? 14 : 20),
+                dpi(compact ? 8 : 12));
 
-        final int colGap = dpi(compact ? 12 : 18);
+        // ---- 1. Top floating glass bar: Brand + Version | Best Lap + Sound/Settings/Update ----
+        final LinearLayout topBar = new LinearLayout(this);
+        topBar.setOrientation(LinearLayout.HORIZONTAL);
+        topBar.setGravity(Gravity.CENTER_VERTICAL);
 
-        // --- four columns: title | race mode | circuit | car ---
-        final LinearLayout columns = new LinearLayout(this);
-        columns.setOrientation(LinearLayout.HORIZONTAL);
-        columns.setGravity(Gravity.CENTER_VERTICAL);
+        final LinearLayout brandCol = new LinearLayout(this);
+        brandCol.setOrientation(LinearLayout.VERTICAL);
+        final LinearLayout brandRow = new LinearLayout(this);
+        brandRow.setOrientation(LinearLayout.HORIZONTAL);
+        brandRow.setGravity(Gravity.CENTER_VERTICAL);
 
-        // left: title
-        final LinearLayout leftCol = new LinearLayout(this);
-        leftCol.setOrientation(LinearLayout.VERTICAL);
-        final TextView title = makeText("极夜狂飙", 22f, COLOR_WHITE, Typeface.DEFAULT_BOLD);
+        final TextView title = makeText("极夜狂飙", compact ? 20f : 23f, COLOR_WHITE, Typeface.DEFAULT_BOLD);
         title.setSingleLine(true);
-        leftCol.addView(title, wrapLp(0));
+        brandRow.addView(title);
 
-        final View underline = new View(this);
-        final GradientDrawable bar = new GradientDrawable();
-        bar.setColor(COLOR_RED);
-        bar.setCornerRadius(dp(1.5f));
-        underline.setBackground(bar);
-        final LinearLayout.LayoutParams ulLp = new LinearLayout.LayoutParams(dpi(84), dpi(3));
-        ulLp.topMargin = dpi(8);
-        leftCol.addView(underline, ulLp);
+        final View accentPill = new View(this);
+        final GradientDrawable pillBg = new GradientDrawable();
+        pillBg.setColor(COLOR_CYAN);
+        pillBg.setCornerRadius(dp(2f));
+        accentPill.setBackground(pillBg);
+        final LinearLayout.LayoutParams apLp = new LinearLayout.LayoutParams(dpi(4), dpi(18));
+        apLp.leftMargin = dpi(10);
+        apLp.rightMargin = dpi(8);
+        brandRow.addView(accentPill, apLp);
 
-        final TextView subtitle = makeText("街头竞速 · 突破极限", 9f, COLOR_GREY,
-                Typeface.DEFAULT_BOLD);
+        final TextView subtitle = makeText("实景展厅 · 极夜改装", compact ? 10.5f : 12f, COLOR_CYAN, Typeface.DEFAULT_BOLD);
         subtitle.setSingleLine(true);
-        final LinearLayout.LayoutParams subLp = wrapLp(10);
-        leftCol.addView(subtitle, subLp);
+        brandRow.addView(subtitle);
+        brandCol.addView(brandRow);
 
         menuVersionView = makeText("当前版本 " + updateManager.getCurrentVersionName(),
                 10f, COLOR_GREY, Typeface.DEFAULT_BOLD);
         menuVersionView.setSingleLine(true);
-        leftCol.addView(menuVersionView, wrapLp(8));
-        columns.addView(leftCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.95f));
+        brandCol.addView(menuVersionView, wrapLp(2));
 
-        // centre: race modes
-        final LinearLayout midCol = new LinearLayout(this);
-        midCol.setOrientation(LinearLayout.VERTICAL);
-        midCol.addView(makeSectionLabel("比赛模式"), wrapLp(0));
+        topBar.addView(brandCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        menuBestView = makeText("最佳圈速  --:--.---", compact ? 11f : 12.5f, COLOR_AMBER, Typeface.DEFAULT_BOLD);
+        menuBestView.setSingleLine(true);
+        menuBestView.setEllipsize(TextUtils.TruncateAt.END);
+        menuBestView.setPadding(dpi(10), dpi(6), dpi(10), dpi(6));
+        final GradientDrawable bestBg = new GradientDrawable();
+        bestBg.setColor(0xA80A1220);
+        bestBg.setCornerRadius(dp(10f));
+        bestBg.setStroke(Math.max(1, dpi(1)), 0x66FFC82E);
+        menuBestView.setBackground(bestBg);
+        topBar.addView(menuBestView, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        final int utilH = dpi(48);
+        final int utilGap = dpi(6);
+
+        soundButton = makeButton(soundEnabled ? "声音：开启" : "声音：关闭", false, v -> toggleSound());
+        soundButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, compact ? 11.5f : 12.5f);
+        soundButton.setSingleLine(true);
+        soundButton.setPadding(dpi(10), dpi(4), dpi(10), dpi(4));
+        final LinearLayout.LayoutParams soundLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, utilH);
+        soundLp.leftMargin = dpi(8);
+        topBar.addView(soundButton, soundLp);
+
+        final Button settingsBtn = makeButton("设置", false, v -> openSettingsOverlay());
+        settingsBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, compact ? 12f : 13f);
+        settingsBtn.setSingleLine(true);
+        settingsBtn.setPadding(dpi(12), dpi(4), dpi(12), dpi(4));
+        final LinearLayout.LayoutParams setLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, utilH);
+        setLp.leftMargin = utilGap;
+        topBar.addView(settingsBtn, setLp);
+
+        updateButton = makeButton("检查更新", false, v -> onManualCheckUpdateClicked());
+        updateButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, compact ? 11.5f : 12.5f);
+        updateButton.setSingleLine(true);
+        updateButton.setPadding(dpi(10), dpi(4), dpi(10), dpi(4));
+        final LinearLayout.LayoutParams updateLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, utilH);
+        updateLp.leftMargin = utilGap;
+        topBar.addView(updateButton, updateLp);
+
+        root.addView(topBar, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        // ---- 2. Open unobstructed 3D live vehicle showcase viewport (supports gentle drag-orbit) ----
+        final View showcaseWindow = new View(this);
+        showcaseWindow.setClickable(true);
+        showcaseWindow.setContentDescription("拖动环绕观赏实景展厅车辆");
+        showcaseWindow.setOnTouchListener((v, ev) -> {
+            if (gameSettings != null && gameSettings.qualityTier == GameSettings.QUALITY_LOW) return false;
+            final int act = ev.getActionMasked();
+            if (act == MotionEvent.ACTION_DOWN) {
+                menuDragLastX = ev.getX();
+                menuDragLastY = ev.getY();
+                menuDragging = true;
+                return true;
+            } else if (act == MotionEvent.ACTION_MOVE && menuDragging) {
+                final float dx = ev.getX() - menuDragLastX;
+                final float dy = ev.getY() - menuDragLastY;
+                menuDragLastX = ev.getX();
+                menuDragLastY = ev.getY();
+                final float w = Math.max(1f, v.getWidth());
+                final float h = Math.max(1f, v.getHeight());
+                try {
+                    nativeWorkshopDrag(-dx / w * 3.8f, dy / h * 1.4f);
+                } catch (Throwable ignored) {
+                }
+                return true;
+            } else if (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL) {
+                menuDragging = false;
+                return true;
+            }
+            return false;
+        });
+        root.addView(showcaseWindow, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        // ---- 3. Compact floating translucent bottom dock (Mode | Track | Car + Start / Workshop) ----
+        final LinearLayout dock = new LinearLayout(this);
+        dock.setOrientation(LinearLayout.VERTICAL);
+        final GradientDrawable dockBg = new GradientDrawable();
+        dockBg.setColor(0xBA09101D);
+        dockBg.setCornerRadius(dp(14f));
+        dockBg.setStroke(Math.max(1, dpi(1)), 0x55365A80);
+        dock.setBackground(dockBg);
+        dock.setPadding(dpi(compact ? 10 : 14), dpi(compact ? 8 : 10),
+                dpi(compact ? 10 : 14), dpi(compact ? 8 : 10));
+
+        final LinearLayout selectorRow = new LinearLayout(this);
+        selectorRow.setOrientation(LinearLayout.HORIZONTAL);
+        selectorRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        final int colGap = dpi(compact ? 8 : 12);
+
+        // 3a. Race Mode compact horizontal selector
+        final LinearLayout modeCol = new LinearLayout(this);
+        modeCol.setOrientation(LinearLayout.VERTICAL);
+        modeCol.addView(makeSectionLabel("比赛模式"), wrapLp(0));
+        final LinearLayout modeStrip = new LinearLayout(this);
+        modeStrip.setOrientation(LinearLayout.HORIZONTAL);
         for (int i = 0; i < MODE_TITLES.length; i++) {
             final int index = i;
             final RowView row = new RowView(this, MODE_TITLES[i], MODE_SUBS[i]);
             row.setOnClickListener(v -> selectMode(index));
             modeRows[i] = row;
             final LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            lp.topMargin = dpi(i == 0 ? 8 : (compact ? 6 : 8));
-            midCol.addView(row, lp);
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            if (i > 0) lp.leftMargin = dpi(5);
+            modeStrip.addView(row, lp);
         }
-        final LinearLayout.LayoutParams midLp =
-                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.30f);
-        midLp.leftMargin = colGap;
-        columns.addView(midCol, midLp);
+        final LinearLayout.LayoutParams msLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        msLp.topMargin = dpi(4);
+        modeCol.addView(modeStrip, msLp);
+        selectorRow.addView(modeCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.55f));
 
-        // right: 3 circuit cards + best lap
-        final LinearLayout rightCol = new LinearLayout(this);
-        rightCol.setOrientation(LinearLayout.VERTICAL);
-        rightCol.addView(makeSectionLabel("选择赛道"), wrapLp(0));
-        final int cardHeightDp = clamp(Math.round(screenHDp * 0.145f), 48, 66);
-        final int cardHeightPx = dpi(cardHeightDp);
-        final int cardTargetW = Math.max(dpi(180), Math.round(landPxW * 0.30f));
+        // 3b. Circuit compact horizontal card strip (3 tracks side by side)
+        final LinearLayout trackCol = new LinearLayout(this);
+        trackCol.setOrientation(LinearLayout.VERTICAL);
+        trackCol.addView(makeSectionLabel("选择赛道"), wrapLp(0));
+        final LinearLayout trackStrip = new LinearLayout(this);
+        trackStrip.setOrientation(LinearLayout.HORIZONTAL);
+        final int cardHeightPx = dpi(compact ? 48 : 52);
+        final int cardTargetW = Math.max(dpi(120), Math.round(landPxW * 0.18f));
         for (int i = 0; i < TRACK_TITLES.length; i++) {
             final int index = i;
             trackCardBitmaps[i] = decodeSampledAssetBitmap(
                     TRACK_CARD_ASSETS[i],
-                    Math.min(cardTargetW, 768),
-                    Math.min(Math.max(cardHeightPx, 112), 512));
+                    Math.min(cardTargetW, 512),
+                    Math.min(Math.max(cardHeightPx, 96), 256));
             final TrackCardView card = new TrackCardView(this, TRACK_TITLES[i], trackCardBitmaps[i]);
             card.setContentDescription(TRACK_TITLES[i]);
             card.setOnClickListener(v -> selectTrack(index));
             trackCards[i] = card;
-            final LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, cardHeightPx);
-            lp.topMargin = dpi(i == 0 ? 6 : 5);
-            rightCol.addView(card, lp);
+            final LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, cardHeightPx, 1f);
+            if (i > 0) lp.leftMargin = dpi(5);
+            trackStrip.addView(card, lp);
         }
-        menuBestView = makeText("最佳圈速  --:--.---", compact ? 11.5f : 13.5f, COLOR_AMBER, Typeface.DEFAULT_BOLD);
-        menuBestView.setSingleLine(true);
-        menuBestView.setEllipsize(TextUtils.TruncateAt.END);
-        rightCol.addView(menuBestView, wrapLp(compact ? 6 : 8));
-        final LinearLayout.LayoutParams rightLp =
-                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.45f);
-        rightLp.leftMargin = colGap;
-        columns.addView(rightCol, rightLp);
+        final LinearLayout.LayoutParams tsLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        tsLp.topMargin = dpi(4);
+        trackCol.addView(trackStrip, tsLp);
+        final LinearLayout.LayoutParams tcLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.85f);
+        tcLp.leftMargin = colGap;
+        selectorRow.addView(trackCol, tcLp);
 
-        // car: compact "< NAME >" selector with a drivetrain / price / top-speed line
+        // 3c. Car spec quick selector
         final LinearLayout carCol = new LinearLayout(this);
         carCol.setOrientation(LinearLayout.VERTICAL);
         carCol.addView(makeSectionLabel("选择座驾"), wrapLp(0));
@@ -1204,27 +1381,34 @@ public class MainActivity extends Activity {
         selector.setOrientation(LinearLayout.HORIZONTAL);
         selector.setGravity(Gravity.CENTER_VERTICAL);
         final GradientDrawable carPanelBg = new GradientDrawable();
-        carPanelBg.setColor(COLOR_PANEL);
-        carPanelBg.setCornerRadius(dp(6f));
+        carPanelBg.setColor(0xC8101A2C);
+        carPanelBg.setCornerRadius(dp(8f));
         carPanelBg.setStroke(Math.max(1, dpi(1)), COLOR_BORDER);
         selector.setBackground(carPanelBg);
-        selector.setPadding(dpi(6), dpi(8), dpi(6), dpi(8));
+        selector.setPadding(dpi(4), dpi(3), dpi(4), dpi(3));
 
-        final int arrowBtnW = dpi(compact ? 42 : 48);
+        final int arrowBtnW = dpi(compact ? 38 : 44);
 
         carPrevButton = makeButton("\u25C0", false, v -> selectCar(selectedCar - 1));
         carPrevButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f);
         carPrevButton.setPadding(0, 0, 0, 0);
         selector.addView(carPrevButton, new LinearLayout.LayoutParams(arrowBtnW, dpi(48)));
 
-        carNameView = makeText(CAR_NAMES[0], compact ? 14f : 15f, COLOR_WHITE, Typeface.DEFAULT_BOLD);
+        final LinearLayout carMid = new LinearLayout(this);
+        carMid.setOrientation(LinearLayout.VERTICAL);
+        carMid.setGravity(Gravity.CENTER);
+        carNameView = makeText(CAR_NAMES[0], compact ? 12.5f : 13.5f, COLOR_WHITE, Typeface.DEFAULT_BOLD);
         carNameView.setSingleLine(true);
         carNameView.setEllipsize(TextUtils.TruncateAt.END);
         carNameView.setGravity(Gravity.CENTER);
-        final LinearLayout.LayoutParams nameLp =
-                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        nameLp.gravity = Gravity.CENTER;
-        selector.addView(carNameView, nameLp);
+        carMid.addView(carNameView);
+
+        carDetailView = makeText("", 9.5f, COLOR_GREEN, Typeface.DEFAULT_BOLD);
+        carDetailView.setSingleLine(true);
+        carDetailView.setEllipsize(TextUtils.TruncateAt.END);
+        carDetailView.setGravity(Gravity.CENTER);
+        carMid.addView(carDetailView, wrapLp(1));
+        selector.addView(carMid, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         carNextButton = makeButton("\u25B6", false, v -> selectCar(selectedCar + 1));
         carNextButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f);
@@ -1233,86 +1417,53 @@ public class MainActivity extends Activity {
 
         final LinearLayout.LayoutParams selectorLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        selectorLp.topMargin = dpi(8);
+        selectorLp.topMargin = dpi(4);
         carCol.addView(selector, selectorLp);
-        carDetailView = makeText("", 10f, COLOR_GREEN, Typeface.DEFAULT_BOLD);
-        carDetailView.setSingleLine(false);
-        carDetailView.setMaxLines(2);
-        carDetailView.setEllipsize(TextUtils.TruncateAt.END);
-        final LinearLayout.LayoutParams detailLp = wrapLp(8);
-        detailLp.gravity = Gravity.CENTER_HORIZONTAL;
-        carCol.addView(carDetailView, detailLp);
 
-        final LinearLayout.LayoutParams carLp =
-                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.25f);
+        final LinearLayout.LayoutParams carLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.35f);
         carLp.leftMargin = colGap;
-        columns.addView(carCol, carLp);
+        selectorRow.addView(carCol, carLp);
 
-        root.addView(columns, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        dock.addView(selectorRow, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        // --- bottom bar: start / workshop / sound / update ---
-        final LinearLayout bottomBar = new LinearLayout(this);
-        bottomBar.setOrientation(LinearLayout.HORIZONTAL);
-        bottomBar.setGravity(Gravity.CENTER_VERTICAL);
+        // ---- 4. Primary Action Row: 开始比赛 | 汽车工坊 | Control Hint ----
+        final LinearLayout actionRow = new LinearLayout(this);
+        actionRow.setOrientation(LinearLayout.HORIZONTAL);
+        actionRow.setGravity(Gravity.CENTER_VERTICAL);
 
-        final int bottomBtnH = dpi(compact ? 48 : 54);
-        final int btnGap = dpi(compact ? 8 : 12);
-
+        final int bottomBtnH = dpi(compact ? 48 : 52);
         final Button start = makeButton("开始比赛", true, v -> startRace());
-        start.setTextSize(TypedValue.COMPLEX_UNIT_SP, compact ? 16f : 18f);
+        start.setTextSize(TypedValue.COMPLEX_UNIT_SP, compact ? 16f : 17.5f);
         start.setSingleLine(true);
-        start.setEllipsize(TextUtils.TruncateAt.END);
-        start.setPadding(dpi(10), dpi(6), dpi(10), dpi(6));
-        bottomBar.addView(start, new LinearLayout.LayoutParams(0, bottomBtnH, 1.25f));
+        start.setPadding(dpi(14), dpi(6), dpi(14), dpi(6));
+        actionRow.addView(start, new LinearLayout.LayoutParams(0, bottomBtnH, 1.35f));
 
         final Button workshopBtn = makeButton("汽车工坊", false, v -> openWorkshop());
-        workshopBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, compact ? 14f : 15f);
+        workshopBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, compact ? 14.5f : 15.5f);
         workshopBtn.setSingleLine(true);
-        workshopBtn.setEllipsize(TextUtils.TruncateAt.END);
-        workshopBtn.setPadding(dpi(8), dpi(6), dpi(8), dpi(6));
+        workshopBtn.setPadding(dpi(12), dpi(6), dpi(12), dpi(6));
         final LinearLayout.LayoutParams wsLp = new LinearLayout.LayoutParams(0, bottomBtnH, 1.05f);
-        wsLp.leftMargin = btnGap;
-        bottomBar.addView(workshopBtn, wsLp);
-
-        soundButton = makeButton(soundEnabled ? "声音：开启" : "声音：关闭", false, v -> toggleSound());
-        soundButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, compact ? 12.5f : 14f);
-        soundButton.setSingleLine(true);
-        soundButton.setEllipsize(TextUtils.TruncateAt.END);
-        soundButton.setPadding(dpi(6), dpi(6), dpi(6), dpi(6));
-        final LinearLayout.LayoutParams soundLp = new LinearLayout.LayoutParams(0, bottomBtnH, 0.92f);
-        soundLp.leftMargin = btnGap;
-        bottomBar.addView(soundButton, soundLp);
-
-        final Button settingsBtn = makeButton("设置", false, v -> openSettingsOverlay());
-        settingsBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, compact ? 13f : 14.5f);
-        settingsBtn.setSingleLine(true);
-        settingsBtn.setEllipsize(TextUtils.TruncateAt.END);
-        settingsBtn.setPadding(dpi(6), dpi(6), dpi(6), dpi(6));
-        final LinearLayout.LayoutParams setLp = new LinearLayout.LayoutParams(0, bottomBtnH, 0.72f);
-        setLp.leftMargin = btnGap;
-        bottomBar.addView(settingsBtn, setLp);
-
-        updateButton = makeButton("检查更新", false, v -> onManualCheckUpdateClicked());
-        updateButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, compact ? 12.5f : 14f);
-        updateButton.setSingleLine(true);
-        updateButton.setEllipsize(TextUtils.TruncateAt.END);
-        updateButton.setPadding(dpi(6), dpi(6), dpi(6), dpi(6));
-        final LinearLayout.LayoutParams updateLp = new LinearLayout.LayoutParams(0, bottomBtnH, 0.88f);
-        updateLp.leftMargin = btnGap;
-        bottomBar.addView(updateButton, updateLp);
-
-        final LinearLayout.LayoutParams bottomBarLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        bottomBarLp.topMargin = dpi(compact ? 8 : 14);
-        root.addView(bottomBar, bottomBarLp);
+        wsLp.leftMargin = dpi(10);
+        actionRow.addView(workshopBtn, wsLp);
 
         final TextView hint = makeText(
                 "方向键转向 · 漂移+转向集气 · 松漂小喷 · 满槽大喷",
-                10f, COLOR_GREY, Typeface.DEFAULT_BOLD);
+                compact ? 9.5f : 10.5f, COLOR_GREY, Typeface.DEFAULT_BOLD);
         hint.setSingleLine(true);
         hint.setEllipsize(TextUtils.TruncateAt.END);
-        root.addView(hint, centerLp(compact ? 8 : 12));
+        hint.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+        final LinearLayout.LayoutParams hintLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.70f);
+        hintLp.leftMargin = dpi(12);
+        actionRow.addView(hint, hintLp);
+
+        final LinearLayout.LayoutParams actLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        actLp.topMargin = dpi(compact ? 6 : 8);
+        dock.addView(actionRow, actLp);
+
+        root.addView(dock, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         menuOverlay.addView(root, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
@@ -1802,7 +1953,7 @@ public class MainActivity extends Activity {
         bg.setStroke(Math.max(1, dpi(1.5f)), COLOR_CYAN);
         box.setBackground(bg);
 
-        final TextView brand = makeText("极夜狂飙  NEON RUSH", 22f, COLOR_WHITE, Typeface.DEFAULT_BOLD);
+        final TextView brand = makeText("极夜狂飙", 22f, COLOR_WHITE, Typeface.DEFAULT_BOLD);
         box.addView(brand, centerLp(0));
 
         loadingTitleView = makeText("正在加载极夜引擎与车模…", 13f, COLOR_CYAN, Typeface.DEFAULT_BOLD);
@@ -1835,8 +1986,13 @@ public class MainActivity extends Activity {
             loadingTipView.setText(LOADING_TIPS[idx]);
         }
         loadingOverlay.animate().cancel();
-        loadingOverlay.setAlpha(1f);
-        loadingOverlay.setVisibility(View.VISIBLE);
+        if (loadingOverlay.getVisibility() != View.VISIBLE) {
+            loadingOverlay.setAlpha(0f);
+            loadingOverlay.setVisibility(View.VISIBLE);
+            loadingOverlay.animate().alpha(1f).setDuration(150L).start();
+        } else {
+            loadingOverlay.setAlpha(1f);
+        }
     }
 
     private void hideLoadingOverlayDelayed(long delayMs) {
@@ -1847,7 +2003,7 @@ public class MainActivity extends Activity {
         pendingHideLoading = () -> {
             pendingHideLoading = null;
             if (!isActivityAlive() || loadingOverlay == null) return;
-            loadingOverlay.animate().alpha(0f).setDuration(220L).withEndAction(() -> {
+            loadingOverlay.animate().alpha(0f).setDuration(320L).withEndAction(() -> {
                 if (loadingOverlay != null) {
                     loadingOverlay.setVisibility(View.GONE);
                     loadingOverlay.setAlpha(1f);

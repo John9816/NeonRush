@@ -1,6 +1,8 @@
 // Native unit tests for workshop customization sanitization, palettes, mount geometry,
-// quality budgets, and procedural luxury showroom geometry & planar mirror invariants.
+// quality budgets (AA/aniso/live menu), procedural 360-deg tuning shop geometry & planar mirror,
+// focus camera presets, swap flash FX, and procedural high-res vehicle textures (proctex.h).
 #include "../app/src/main/cpp/carcustom.h"
+#include "../app/src/main/cpp/proctex.h"
 #include <cassert>
 #include <cmath>
 #include <cstdio>
@@ -14,6 +16,14 @@ struct Mat4 {
     static Mat4 identity() { Mat4 r{}; r.m[0] = r.m[5] = r.m[10] = r.m[15] = 1.f; return r; }
     static Mat4 translate(float x, float y, float z) { Mat4 r = identity(); r.m[12] = x; r.m[13] = y; r.m[14] = z; return r; }
     static Mat4 scale(float x, float y, float z) { Mat4 r = identity(); r.m[0] = x; r.m[5] = y; r.m[10] = z; return r; }
+    static Mat4 rotY(float a) {
+        Mat4 r = identity(); float c = cosf(a), s = sinf(a);
+        r.m[0] = c; r.m[2] = -s; r.m[8] = s; r.m[10] = c; return r;
+    }
+    static Mat4 rotX(float a) {
+        Mat4 r = identity(); float c = cosf(a), s = sinf(a);
+        r.m[5] = c; r.m[6] = s; r.m[9] = -s; r.m[10] = c; return r;
+    }
     static Mat4 mul(const Mat4& a, const Mat4& b) {
         Mat4 r{};
         for (int c = 0; c < 4; c++)
@@ -162,6 +172,9 @@ static void testVehicleInteractAndAnimation() {
         assert(inter.trunkMaxRad > 0.4f && inter.trunkMaxRad < 1.1f);
         assert(inter.headlightPos[0][0] > 0.5f && inter.headlightPos[1][0] < -0.5f);
         assert(inter.headlightPos[0][2] > 1.6f);
+        assert(inter.taillightPos[0][0] > 0.5f && inter.taillightPos[1][0] < -0.5f);
+        assert(inter.taillightPos[0][2] < -1.9f);
+        assert(inter.fullWidthTaillight == (body != CarCustom::BODY_FERRARI458));
     }
 
     // Smooth open & close animation monotonically approaches target within [0, 1]
@@ -189,6 +202,10 @@ static void testQualityBudgets() {
     assert(!lo.enableShadows && med.enableShadows && hi.enableShadows);
     assert(lo.reflectionQuality < med.reflectionQuality && med.reflectionQuality < hi.reflectionQuality);
     assert(lo.detailedCarDist < med.detailedCarDist && med.detailedCarDist < hi.detailedCarDist);
+    // AA mode (0=off, 1=FXAA standard, 2=FXAA high), anisotropy, and live 3D menu control
+    assert(lo.aaMode == 0 && med.aaMode == 1 && hi.aaMode == 2);
+    assert(lo.maxAniso < med.maxAniso && med.maxAniso < hi.maxAniso);
+    assert(!lo.liveMenuScene && med.liveMenuScene && hi.liveMenuScene);
     // Out-of-bounds tiers clamp safely
     assert(CarCustom::qualityBudget(-5).maxParticles == lo.maxParticles);
     assert(CarCustom::qualityBudget(99).maxParticles == hi.maxParticles);
@@ -239,8 +256,10 @@ static void testWorkshopQualityAndShowroom() {
     const size_t trisOpHi = opHi.v.size() / 30;
     const size_t trisFlHi = flHi.v.size() / 30;
     const size_t trisMrHi = mrHi.v.size() / 30;
-    assert(trisOpLo > 100 && trisOpLo < trisOpHi);
-    assert(trisOpHi + trisFlHi + trisMrHi < 3000); // stays very lightweight on mid-range mobile GPUs
+    std::printf("tuning-shop tris: low=%zu high_opaque=%zu floor=%zu mirror=%zu total_high=%zu\n",
+                trisOpLo, trisOpHi, trisFlHi, trisMrHi, trisOpHi + trisFlHi + trisMrHi);
+    assert(trisOpLo > 200 && trisOpLo < trisOpHi);
+    assert(trisOpHi + trisFlHi + trisMrHi < 8000); // merged single-VBO tuning shop stays lightweight on mobile GPUs
 
     auto verifyBatch = [](const MeshBatch& mb) {
         assert(mb.v.size() % 30 == 0);
@@ -256,6 +275,28 @@ static void testWorkshopQualityAndShowroom() {
     // Every mirrored showroom prop vertex must lie at or below FLOOR_Y + 2mm (zero leak above floor).
     for (size_t i = 0; i < mrHi.v.size(); i += 10) {
         assert(mrHi.v[i + 1] <= Workshop::FLOOR_Y + 0.002f);
+    }
+
+    // Focus presets for all 7 workshop tabs: valid distances and distinct targeted views.
+    const auto fpBody = Workshop::focusPreset(0);
+    const auto fpSpoiler = Workshop::focusPreset(3);
+    const auto fpWheel = Workshop::focusPreset(4);
+    const auto fpPlate = Workshop::focusPreset(6);
+    for (int tab = 0; tab < 7; tab++) {
+        const auto fp = Workshop::focusPreset(tab);
+        assert(fp.dist >= Workshop::MIN_DIST && fp.dist <= Workshop::MAX_DIST);
+        assert(fp.pitch >= Workshop::MIN_PITCH && fp.pitch <= Workshop::MAX_PITCH);
+    }
+    assert(fpWheel.dist < fpBody.dist && fpWheel.tgtZ > 0.5f);      // zooms in on front wheel
+    assert(fpSpoiler.dist < fpBody.dist && fpSpoiler.tgtZ < -0.8f); // focuses on rear spoiler
+    assert(fpPlate.dist < fpBody.dist && fpPlate.tgtZ < -1.0f);     // focuses on rear plate
+
+    // Swap flash FX emits valid triangles across categories and fades cleanly.
+    for (int cat = 0; cat < 7; cat++) {
+        MeshBatch flash;
+        Workshop::buildSwapFlashFx(flash, CarCustom::BODY_SU7, cat, 0.35f);
+        assert(!flash.empty() && flash.v.size() % 30 == 0);
+        verifyBatch(flash);
     }
 
     // Contact shadows for all 3 vehicles: valid triangles, safe 16-bit depth lift above turntable, feathered edges.
@@ -274,6 +315,86 @@ static void testWorkshopQualityAndShowroom() {
     }
 }
 
+static void testProceduralTextures() {
+    auto verifyNormalMap = [](const ProcTex::ImageRGBA& nrm) {
+        assert(nrm.w > 0 && nrm.h > 0 && nrm.data.size() == size_t(nrm.w) * size_t(nrm.h) * 4);
+        int nonFlat = 0;
+        for (size_t i = 0; i < nrm.data.size(); i += 4) {
+            float nx = nrm.data[i] / 127.5f - 1.f;
+            float ny = nrm.data[i + 1] / 127.5f - 1.f;
+            float nz = nrm.data[i + 2] / 127.5f - 1.f;
+            float len = sqrtf(nx * nx + ny * ny + nz * nz);
+            assert(len > 0.85f && len < 1.15f);
+            assert(nz > 0.0f);
+            if (fabsf(nx) > 0.08f || fabsf(ny) > 0.08f) nonFlat++;
+        }
+        assert(nonFlat > (nrm.w * nrm.h) / 40);
+    };
+
+    auto diffImages = [](const ProcTex::ImageRGBA& a, const ProcTex::ImageRGBA& b) -> double {
+        assert(a.data.size() == b.data.size());
+        double sum = 0.0;
+        for (size_t i = 0; i < a.data.size(); i += 4) {
+            sum += std::abs(int(a.data[i]) - int(b.data[i]))
+                 + std::abs(int(a.data[i + 1]) - int(b.data[i + 1]))
+                 + std::abs(int(a.data[i + 2]) - int(b.data[i + 2]));
+        }
+        return sum / double(a.w * a.h * 3);
+    };
+
+    // 1. Bespoke headlights & taillights for all 3 vehicles: distinct patterns, non-white OFF base, crisp ON emission
+    ProcTex::TextureTriplet hl[3], tl[3];
+    for (int b = 0; b < 3; b++) {
+        hl[b] = ProcTex::generateHeadlightTextures(b, 128);
+        tl[b] = ProcTex::generateTaillightTextures(b, 128);
+        verifyNormalMap(hl[b].normal);
+        verifyNormalMap(tl[b].normal);
+
+        // Verify OFF base housing is dark & structured (mean luma < 0.35 -> never washes out white!)
+        double hlMean = 0.0, tlMean = 0.0;
+        int hlEmitBright = 0, tlEmitRed = 0;
+        for (size_t i = 0; i < hl[b].base.data.size(); i += 4) {
+            hlMean += (hl[b].base.data[i] + hl[b].base.data[i + 1] + hl[b].base.data[i + 2]) / (3.0 * 255.0);
+            tlMean += (tl[b].base.data[i] + tl[b].base.data[i + 1] + tl[b].base.data[i + 2]) / (3.0 * 255.0);
+            if (hl[b].emissive.data[i] > 180 && hl[b].emissive.data[i + 2] > 180) hlEmitBright++;
+            if (tl[b].emissive.data[i] > 180 && tl[b].emissive.data[i] > tl[b].emissive.data[i + 2] * 3) tlEmitRed++;
+        }
+        hlMean /= double(128 * 128);
+        tlMean /= double(128 * 128);
+        assert(hlMean > 0.04 && hlMean < 0.35);
+        assert(tlMean > 0.04 && tlMean < 0.35);
+        assert(hlEmitBright > 250);
+        assert(tlEmitRed > 250);
+    }
+    // Verify all 3 vehicles have distinctly shaped headlight & taillight cavities
+    assert(diffImages(hl[0].emissive, hl[1].emissive) > 8.0);
+    assert(diffImages(hl[0].emissive, hl[2].emissive) > 8.0);
+    assert(diffImages(hl[1].emissive, hl[2].emissive) > 8.0);
+    assert(diffImages(tl[0].emissive, tl[1].emissive) > 8.0);
+    assert(diffImages(tl[0].emissive, tl[2].emissive) > 8.0);
+    assert(diffImages(tl[1].emissive, tl[2].emissive) > 8.0);
+
+    // 2. Tire tread+sidewall, brushed rim+hubcap, cross-drilled brake rotor
+    auto tire = ProcTex::generateTireTextures(256);
+    auto rim = ProcTex::generateRimBrushedTextures(128);
+    auto brake = ProcTex::generateBrakeDiscTextures(128);
+    verifyNormalMap(tire.normal);
+    verifyNormalMap(rim.normal);
+    verifyNormalMap(brake.normal);
+
+    // 3. 2x Catmull-Rom + unsharp upscaler
+    std::vector<uint8_t> src(64 * 64 * 4, 120);
+    for (int y = 16; y < 48; y++)
+        for (int x = 16; x < 48; x++)
+            src[(y * 64 + x) * 4 + 0] = 220;
+    std::vector<uint8_t> dst;
+    int outW = 0, outH = 0;
+    ProcTex::upscale2xSharpen(src.data(), 64, 64, dst, outW, outH);
+    assert(outW == 128 && outH == 128 && dst.size() == 128 * 128 * 4);
+    assert(dst[(64 * 128 + 64) * 4 + 0] >= 215);
+    assert(dst[(8 * 128 + 8) * 4 + 0] <= 125);
+}
+
 int main() {
     testSanitizeBounds();
     testPalettesDistinct();
@@ -281,6 +402,7 @@ int main() {
     testVehicleInteractAndAnimation();
     testQualityBudgets();
     testWorkshopQualityAndShowroom();
+    testProceduralTextures();
     std::printf("carcustom_test: ALL PASSED\n");
     return 0;
 }

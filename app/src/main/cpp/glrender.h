@@ -6,6 +6,7 @@
 #pragma once
 #include <GLES2/gl2.h>
 #include <cmath>
+#include <cstring>
 #include <vector>
 #include <cstdint>
 
@@ -240,6 +241,14 @@ public:
     GLuint skyProg = 0, skyVbo = 0;
     GLint sPos = -1, sInvVP = -1, sSunDir = -1, sTime = -1, sCam = -1;
     GLint sFwd = -1, sTanY = -1, sAspect = -1, sZenith = -1, sMid = -1, sHorizon = -1;
+    // FXAA post-processing FBO (quality-controlled: 0=off, 1=standard FXAA, 2=high FXAA + micro-sharpen)
+    GLuint fxaaProg = 0;
+    GLint fxaaPos = -1, fxaaTex = -1, fxaaInvRes = -1, fxaaMode = -1;
+    GLuint aaFbo = 0, aaColorTex = 0, aaDepthRb = 0;
+    int aaW = 0, aaH = 0;
+    bool aaSupported = true;
+    bool aaActive = false;
+    bool depth24Supported = false;
 
     MeshBatch mesh;
     MeshBatch fxMesh;
@@ -386,33 +395,53 @@ public:
             "  vec3 V = normalize(uCam - vWorld);\n"
             "  float distR = length(vWorld.xz);\n"
             "  if (matTag <= 0.45) {\n"
-            "    // Polished dark epoxy / concrete showroom floor\n"
+            "    // Polished dark epoxy / concrete tuning-shop floor with bay safety markings & subtle oil sheen\n"
             "    vec3 N = vec3(0.0, 1.0, 0.0);\n"
             "    float nv = clamp(dot(N, V), 0.001, 0.999);\n"
             "    float fresnel = pow(max(1.0 - nv, 0.0001), 2.6);\n"
             "    float n1 = vnoise(vWorld.xz * 0.55);\n"
             "    float n2 = vnoise(vWorld.xz * 2.10 + vec2(4.7, 9.2));\n"
             "    float mottle = 0.78 + 0.44 * (n1 * 0.65 + n2 * 0.35);\n"
+            "    // Subtle concrete expansion grid joints (3.2m tiles)\n"
+            "    float gx = 1.0 - smoothstep(0.008, 0.025, abs(mod(vWorld.x + 1.6, 3.2) - 1.6));\n"
+            "    float gz = 1.0 - smoothstep(0.008, 0.025, abs(mod(vWorld.z + 1.6, 3.2) - 1.6));\n"
+            "    float slabJoint = 1.0 - 0.32 * clamp(gx + gz, 0.0, 1.0);\n"
+            "    // Subtle realistic garage oil-sheen / tire-rubber scuff patches outside turntable\n"
+            "    float oilNoise = smoothstep(0.68, 0.86, vnoise(vWorld.xz * 0.42 + vec2(11.3, 2.7))) * smoothstep(3.2, 4.4, distR);\n"
             "    float centerPool = exp(-distR * distR * 0.028);\n"
-            "    vec3 lit = baseLin * mottle * (0.38 + 1.15 * centerPool);\n"
+            "    vec3 lit = baseLin * mottle * slabJoint * (0.38 + 1.15 * centerPool);\n"
+            "    lit *= mix(1.0, 0.62, oilNoise);\n"
+            "    // Industrial tuning-bay amber/yellow painted safety border & hazard ticks around bay (|x|,|z| ~ 4.65m)\n"
+            "    float bayBox = max(abs(vWorld.x), abs(vWorld.z));\n"
+            "    float bayLine = (1.0 - smoothstep(0.032, 0.056, abs(bayBox - 4.65))) * step(3.15, distR);\n"
+            "    float hazardDiag = step(0.45, fract((vWorld.x + vWorld.z) * 1.4));\n"
+            "    float cornerHazard = (1.0 - smoothstep(0.06, 0.14, abs(bayBox - 4.92))) * smoothstep(2.8, 3.6, min(abs(vWorld.x), abs(vWorld.z))) * hazardDiag;\n"
+            "    float paintMask = clamp(bayLine * 0.72 + cornerHazard * 0.68, 0.0, 0.85) * (0.72 + 0.28 * n2);\n"
+            "    lit = mix(lit, vec3(0.42, 0.26, 0.03) * (0.45 + 0.75 * centerPool), paintMask);\n"
             "    // Cyan LED ring floor bounce immediately outside turntable edge\n"
             "    float ringDist = abs(distR - 3.04);\n"
             "    float ringGlow = exp(-ringDist * 2.35) * smoothstep(2.85, 3.02, distR);\n"
             "    lit += vec3(0.06, 0.48, 0.64) * ringGlow * 0.85;\n"
-            "    // Cyan feature wall bounce on floor near -X / -Z walls\n"
+            "    // Cyan & magenta neon bounce from 「极夜改装」 sign & feature wall\n"
             "    float wallProx = smoothstep(5.5, 11.2, max(-vWorld.x, -vWorld.z));\n"
-            "    lit += vec3(0.015, 0.14, 0.21) * wallProx * (0.6 + 0.4 * n1);\n"
-            "    // Specular sheen from overhead ceiling linear light tubes\n"
+            "    lit += vec3(0.018, 0.14, 0.22) * wallProx * (0.6 + 0.4 * n1);\n"
+            "    float signGlow = exp(-dot(vWorld.xz - vec2(-3.2, -9.2), vWorld.xz - vec2(-3.2, -9.2)) * 0.06);\n"
+            "    lit += vec3(0.16, 0.05, 0.15) * signGlow * 0.65;\n"
+            "    // Warm portable tripod shop work-lamp pools\n"
+            "    float lampL = exp(-dot(vWorld.xz - vec2(-8.2, -5.5), vWorld.xz - vec2(-8.2, -5.5)) * 0.14);\n"
+            "    float lampR = exp(-dot(vWorld.xz - vec2( 8.2, -5.9), vWorld.xz - vec2( 8.2, -5.9)) * 0.14);\n"
+            "    lit += vec3(0.28, 0.21, 0.11) * (lampL + lampR) * 0.65;\n"
+            "    // Specular sheen from overhead ceiling linear light tubes (enhanced over oil sheen)\n"
             "    vec3 R = reflect(-V, N);\n"
             "    vec2 ceilHit = vWorld.xz + R.xz * ((5.15 - vWorld.y) / max(R.y, 0.08));\n"
             "    float stripX = exp(-abs(mod(ceilHit.x + 1.2, 2.4) - 1.2) * 7.5) * step(abs(ceilHit.x), 3.6) * step(abs(ceilHit.y), 6.5);\n"
             "    float spotH = pow(max(dot(N, normalize(V + normalize(vec3(0.15, 1.0, 0.15)))), 0.0001), 36.0);\n"
-            "    lit += vec3(0.32, 0.38, 0.46) * (stripX * 0.22 + spotH * 0.18) * (0.4 + 0.6 * fresnel) * mottle;\n"
+            "    lit += vec3(0.32, 0.38, 0.46) * (stripX * 0.22 + spotH * 0.18) * (0.4 + 0.6 * fresnel) * mottle * (1.0 + oilNoise * 0.75);\n"
             "    // Reflection transparency: clearer reflection at grazing foreground angles, fading smoothly with distance\n"
             "    float farFade = smoothstep(3.2, 11.2, distR);\n"
             "    float reflFactor = clamp((0.30 + 0.70 * fresnel) * (1.0 - 0.62 * farFade), 0.0, 1.0);\n"
             "    float alpha = mix(uFloorParams.y, uFloorParams.x, reflFactor);\n"
-            "    alpha = clamp(alpha + (mottle - 1.0) * 0.08, uFloorParams.x, 1.0);\n"
+            "    alpha = clamp(alpha + (mottle - 1.0) * 0.08 + paintMask * 0.25 - oilNoise * 0.08, uFloorParams.x, 1.0);\n"
             "    gl_FragColor = vec4(toSrgb(acesTone(lit)), alpha);\n"
             "    return;\n"
             "  }\n"
@@ -549,10 +578,151 @@ public:
         glBufferData(GL_ARRAY_BUFFER, sizeof(TRI), TRI, GL_STATIC_DRAW);
         glBindBuffer(GL_ARRAY_BUFFER, 0);
 
+        // ---- FXAA 3.11-style post-processing shader (GLES 2.0, zero third-party deps) ----
+        static const char* FXAA_VS =
+            "attribute vec2 aPos; varying vec2 vUV;\n"
+            "void main(){ vUV = aPos * 0.5 + 0.5; gl_Position = vec4(aPos, 0.0, 1.0); }\n";
+        static const char* FXAA_FS =
+            "#ifdef GL_FRAGMENT_PRECISION_HIGH\n"
+            "precision highp float;\n"
+            "#else\n"
+            "precision mediump float;\n"
+            "#endif\n"
+            "uniform sampler2D uTex; uniform vec2 uInvRes; uniform float uMode;\n"
+            "varying vec2 vUV;\n"
+            "float luma(vec3 c){ return dot(c, vec3(0.299, 0.587, 0.114)); }\n"
+            "void main(){\n"
+            "  vec3 rgbM = texture2D(uTex, vUV).rgb;\n"
+            "  vec3 rgbNW = texture2D(uTex, vUV + vec2(-1.0, -1.0) * uInvRes).rgb;\n"
+            "  vec3 rgbNE = texture2D(uTex, vUV + vec2( 1.0, -1.0) * uInvRes).rgb;\n"
+            "  vec3 rgbSW = texture2D(uTex, vUV + vec2(-1.0,  1.0) * uInvRes).rgb;\n"
+            "  vec3 rgbSE = texture2D(uTex, vUV + vec2( 1.0,  1.0) * uInvRes).rgb;\n"
+            "  float lumaM = luma(rgbM), lumaNW = luma(rgbNW), lumaNE = luma(rgbNE), lumaSW = luma(rgbSW), lumaSE = luma(rgbSE);\n"
+            "  float lumaMin = min(lumaM, min(min(lumaNW, lumaNE), min(lumaSW, lumaSE)));\n"
+            "  float lumaMax = max(lumaM, max(max(lumaNW, lumaNE), max(lumaSW, lumaSE)));\n"
+            "  float range = lumaMax - lumaMin;\n"
+            "  float thresh = uMode > 1.5 ? 0.045 : 0.062;\n"
+            "  if (range < max(thresh, lumaMax * 0.125)) {\n"
+            "    gl_FragColor = vec4(rgbM, 1.0);\n"
+            "    return;\n"
+            "  }\n"
+            "  vec2 dir;\n"
+            "  dir.x = -((lumaNW + lumaNE) - (lumaSW + lumaSE));\n"
+            "  dir.y =  ((lumaNW + lumaSW) - (lumaNE + lumaSE));\n"
+            "  float dirReduce = max((lumaNW + lumaNE + lumaSW + lumaSE) * 0.03125, 0.0078125);\n"
+            "  float rcpDirMin = 1.0 / (min(abs(dir.x), abs(dir.y)) + dirReduce);\n"
+            "  float spanMax = uMode > 1.5 ? 8.0 : 5.0;\n"
+            "  dir = clamp(dir * rcpDirMin, vec2(-spanMax), vec2(spanMax)) * uInvRes;\n"
+            "  vec3 rgbA = 0.5 * (texture2D(uTex, vUV + dir * (1.0/3.0 - 0.5)).rgb + texture2D(uTex, vUV + dir * (2.0/3.0 - 0.5)).rgb);\n"
+            "  vec3 rgbB = rgbA * 0.5 + 0.25 * (texture2D(uTex, vUV + dir * -0.5).rgb + texture2D(uTex, vUV + dir * 0.5).rgb);\n"
+            "  float lumaB = luma(rgbB);\n"
+            "  vec3 outRgb = (lumaB < lumaMin || lumaB > lumaMax) ? rgbA : rgbB;\n"
+            "  // High mode: gentle contrast-adaptive unsharp restore so fine panel gaps & LEDs stay crisp\n"
+            "  if (uMode > 1.5) {\n"
+            "    vec3 blur = 0.25 * (rgbNW + rgbNE + rgbSW + rgbSE);\n"
+            "    outRgb = clamp(outRgb + (outRgb - blur) * 0.10, 0.0, 1.0);\n"
+            "  }\n"
+            "  gl_FragColor = vec4(outRgb, 1.0);\n"
+            "}\n";
+        const char* fxaaAttribs[] = { "aPos" };
+        fxaaProg = link(FXAA_VS, FXAA_FS, fxaaAttribs, 1);
+        fxaaPos = glGetAttribLocation(fxaaProg, "aPos");
+        fxaaTex = glGetUniformLocation(fxaaProg, "uTex");
+        fxaaInvRes = glGetUniformLocation(fxaaProg, "uInvRes");
+        fxaaMode = glGetUniformLocation(fxaaProg, "uMode");
+        aaFbo = aaColorTex = aaDepthRb = 0;
+        aaW = aaH = 0;
+        aaActive = false;
+        aaSupported = (fxaaProg != 0);
+        const char* exts = reinterpret_cast<const char*>(glGetString(GL_EXTENSIONS));
+        depth24Supported = (exts != nullptr && std::strstr(exts, "GL_OES_depth24") != nullptr);
+
         glDisable(GL_DEPTH_TEST);
         glDisable(GL_CULL_FACE);
         glEnable(GL_BLEND);
         ready = true;
+    }
+
+    // Lazily allocate/resize offscreen color+depth FBO for FXAA; auto-falls back to screen if incomplete.
+    bool ensureAaFbo() {
+        if (!ready || !aaSupported || W <= 0 || H <= 0) return false;
+        if (aaFbo != 0 && aaW == W && aaH == H) return true;
+        if (aaFbo) { glDeleteFramebuffers(1, &aaFbo); aaFbo = 0; }
+        if (aaColorTex) { glDeleteTextures(1, &aaColorTex); aaColorTex = 0; }
+        if (aaDepthRb) { glDeleteRenderbuffers(1, &aaDepthRb); aaDepthRb = 0; }
+
+        glGenTextures(1, &aaColorTex);
+        glBindTexture(GL_TEXTURE_2D, aaColorTex);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, W, H, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glBindTexture(GL_TEXTURE_2D, 0);
+
+        glGenRenderbuffers(1, &aaDepthRb);
+        glBindRenderbuffer(GL_RENDERBUFFER, aaDepthRb);
+        // GL_DEPTH_COMPONENT24_OES = 0x81A6 when GL_OES_depth24 is supported; else GL_DEPTH_COMPONENT16
+        glRenderbufferStorage(GL_RENDERBUFFER, depth24Supported ? GLenum(0x81A6) : GL_DEPTH_COMPONENT16, W, H);
+        glBindRenderbuffer(GL_RENDERBUFFER, 0);
+
+        glGenFramebuffers(1, &aaFbo);
+        glBindFramebuffer(GL_FRAMEBUFFER, aaFbo);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, aaColorTex, 0);
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, aaDepthRb);
+        GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+        if (status != GL_FRAMEBUFFER_COMPLETE && depth24Supported) {
+            // Retry with 16-bit depth if driver rejects 24-bit renderbuffer
+            depth24Supported = false;
+            glBindRenderbuffer(GL_RENDERBUFFER, aaDepthRb);
+            glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT16, W, H);
+            glBindRenderbuffer(GL_RENDERBUFFER, 0);
+            status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+        }
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        if (status != GL_FRAMEBUFFER_COMPLETE) {
+            glDeleteFramebuffers(1, &aaFbo); aaFbo = 0;
+            glDeleteTextures(1, &aaColorTex); aaColorTex = 0;
+            glDeleteRenderbuffers(1, &aaDepthRb); aaDepthRb = 0;
+            aaSupported = false;
+            return false;
+        }
+        aaW = W;
+        aaH = H;
+        return true;
+    }
+
+    // Bind FBO before 3D scene rendering when aaMode > 0 (falls back cleanly to framebuffer 0 if off/unsupported).
+    void beginScenePass(int aaMode) {
+        aaActive = (aaMode > 0 && ensureAaFbo());
+        glBindFramebuffer(GL_FRAMEBUFFER, aaActive ? aaFbo : 0);
+        glViewport(0, 0, W, H);
+    }
+
+    // Resolve offscreen 3D scene through FXAA onto default framebuffer 0 (before 2D HUD/popups).
+    void resolveAaPass(int aaMode) {
+        if (!aaActive) return;
+        aaActive = false;
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        glViewport(0, 0, W, H);
+        glDisable(GL_DEPTH_TEST);
+        glDepthMask(GL_FALSE);
+        glDisable(GL_BLEND);
+        glUseProgram(fxaaProg);
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, aaColorTex);
+        glUniform1i(fxaaTex, 0);
+        glUniform2f(fxaaInvRes, 1.f / float(W > 0 ? W : 1), 1.f / float(H > 0 ? H : 1));
+        glUniform1f(fxaaMode, float(aaMode));
+        glBindBuffer(GL_ARRAY_BUFFER, skyVbo);
+        glEnableVertexAttribArray(fxaaPos);
+        glVertexAttribPointer(fxaaPos, 2, GL_FLOAT, GL_FALSE, 0, (const void*)0);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+        glDisableVertexAttribArray(fxaaPos);
+        glBindBuffer(GL_ARRAY_BUFFER, 0);
+        glBindTexture(GL_TEXTURE_2D, 0);
+        glDepthMask(GL_TRUE);
+        glEnable(GL_DEPTH_TEST);
     }
 
     void resize(int w, int h) { W = w; H = h; }

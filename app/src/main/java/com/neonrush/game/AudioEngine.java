@@ -74,6 +74,10 @@ public final class AudioEngine {
     private static final int FANFARE_SAMPLES = FANFARE_THIRD * 3;
     private static final int TICK_SAMPLES = (int) (TICK_SECONDS * SAMPLE_RATE);
     private static final int GO_SAMPLES = (int) (GO_SECONDS * SAMPLE_RATE);
+    private static final int MOD_EQUIP_SAMPLES = (int) (0.24f * SAMPLE_RATE);
+    private static final int MOD_PAINT_SAMPLES = (int) (0.30f * SAMPLE_RATE);
+    private static final int MOD_SAVE_SAMPLES = (int) (0.42f * SAMPLE_RATE);
+    private static final int WHOOSH_SAMPLES = (int) (0.34f * SAMPLE_RATE);
 
     /** Two-note lap chime (A5 -> E6). */
     private static final float[] CHIME_HZ = {880.00f, 1318.51f};
@@ -109,6 +113,10 @@ public final class AudioEngine {
     private volatile boolean sfxFinish;
     private volatile boolean sfxTick;
     private volatile boolean sfxGo;
+    private volatile boolean sfxModEquip;
+    private volatile boolean sfxModPaint;
+    private volatile boolean sfxModSave;
+    private volatile boolean sfxWhoosh;
     /** Countdown seconds; >0 during 3-2-1 countdown. */
     private volatile float countdown;
     /** Engine rpm 0..1 (pitch). */
@@ -240,6 +248,18 @@ public final class AudioEngine {
         if ((eventBits & SFX_GO) != 0) sfxGo = true;
     }
 
+    /** Workshop mechanical part swap SFX (wrench click + crisp lock-in chime). */
+    public void playModEquip() { sfxModEquip = true; }
+
+    /** Workshop paint / wrap / light change SFX (short airbrush mist + shimmer). */
+    public void playModPaint() { sfxModPaint = true; }
+
+    /** Workshop save confirmation chord. */
+    public void playModSave() { sfxModSave = true; }
+
+    /** Smooth camera glide / race launch transition whoosh. */
+    public void playCameraWhoosh() { sfxWhoosh = true; }
+
     // ------------------------------------------------------------ track setup
     private boolean openTrack() {
         try {
@@ -352,7 +372,22 @@ public final class AudioEngine {
         double goPhase1 = 0.0;
         double goPhase2 = 0.0;
 
-        // procedural synthwave BGM state (zero heap allocation)
+        int modEquipLeft = 0;
+        double modEquipPhase = 0.0;
+        float modEquipLp = 0f;
+
+        int modPaintLeft = 0;
+        double modPaintPhase = 0.0;
+        float modPaintLp = 0f;
+
+        int modSaveLeft = 0;
+        double modSavePhase = 0.0;
+
+        int whooshLeft = 0;
+        float whooshLp = 0f;
+        double whooshPhase = 0.0;
+
+        // procedural scene-reactive synthwave BGM state (zero heap allocation)
         int bgmSample = 0;
         double bgmBassPhase = 0.0;
         double bgmArpPhase = 0.0;
@@ -360,7 +395,12 @@ public final class AudioEngine {
         double bgmPadPhase2 = 0.0;
         float bgmBassLp = 0f;
         float bgmAmpSm = 0f;
-        final float bgmLpCoef = onePole(520f);
+        float bgmFilterSm = onePole(420f);
+        float bgmEnergySm = 0f; // 0 = menu/workshop calm, 1 = race high-energy
+        float bgmGarageSm = 0f; // 1 = workshop underground tuning-bay groove
+        final float bgmLpMenu = onePole(380f);
+        final float bgmLpWorkshop = onePole(310f);
+        final float bgmLpRace = onePole(680f);
 
         final float engAmpStep = 0.04f;
         final float windAmpStep = 0.03f;
@@ -416,6 +456,29 @@ public final class AudioEngine {
                 goPhase1 = 0.0;
                 goPhase2 = 0.0;
             }
+            if (sfxModEquip) {
+                sfxModEquip = false;
+                modEquipLeft = MOD_EQUIP_SAMPLES;
+                modEquipPhase = 0.0;
+                modEquipLp = 0f;
+            }
+            if (sfxModPaint) {
+                sfxModPaint = false;
+                modPaintLeft = MOD_PAINT_SAMPLES;
+                modPaintPhase = 0.0;
+                modPaintLp = 0f;
+            }
+            if (sfxModSave) {
+                sfxModSave = false;
+                modSaveLeft = MOD_SAVE_SAMPLES;
+                modSavePhase = 0.0;
+            }
+            if (sfxWhoosh) {
+                sfxWhoosh = false;
+                whooshLeft = WHOOSH_SAMPLES;
+                whooshLp = 0f;
+                whooshPhase = 0.0;
+            }
 
             // ---- per-block parameters ----
             final boolean playing = state == 1;
@@ -447,8 +510,15 @@ public final class AudioEngine {
 
             final float sfxGain = enabled ? sfxVolume : 0f;
             final boolean isPausedState = (state == 2);
-            final float bgmTarget = (bgmEnabled && !isPausedState) ? bgmVolume * (playing ? 0.30f : 0.20f) : 0f;
+            final boolean isWorkshopState = (state == 4);
+            final float bgmTarget = (bgmEnabled && !isPausedState)
+                    ? bgmVolume * (playing ? 0.30f : (isWorkshopState ? 0.24f : 0.22f))
+                    : 0f;
             bgmAmpSm += (bgmTarget - bgmAmpSm) * 0.05f;
+            final float targetLp = playing ? bgmLpRace : (isWorkshopState ? bgmLpWorkshop : bgmLpMenu);
+            bgmFilterSm += (targetLp - bgmFilterSm) * 0.04f;
+            bgmEnergySm += ((playing ? 1f : 0f) - bgmEnergySm) * 0.04f;
+            bgmGarageSm += ((isWorkshopState ? 1f : 0f) - bgmGarageSm) * 0.04f;
 
             // ---- render one block ----
             for (int i = 0; i < BLOCK; i++) {
@@ -633,40 +703,102 @@ public final class AudioEngine {
                     s += chord * env * 0.34f;
                 }
 
+                // ---- workshop part swap: crisp mechanical click + hydraulic lock-in chime ----
+                if (modEquipLeft > 0) {
+                    modEquipLeft--;
+                    final float t = 1f - modEquipLeft / (float) MOD_EQUIP_SAMPLES;
+                    rng ^= rng << 13;
+                    rng ^= rng >>> 17;
+                    rng ^= rng << 5;
+                    final float n = (rng >> 8) * (1f / 8388608f);
+                    modEquipLp += (n - modEquipLp) * 0.35f;
+                    final float clickEnv = t < 0.18f ? (1f - t / 0.18f) : 0f;
+                    final float chimeFreq = t < 0.35f ? 523.25f : 783.99f;
+                    modEquipPhase += chimeFreq / SAMPLE_RATE;
+                    if (modEquipPhase >= 1.0) modEquipPhase -= 1.0;
+                    final float chimeEnv = (1f - t) * (1f - t);
+                    s += (modEquipLp * clickEnv * 0.42f + (float) Math.sin(modEquipPhase * TWO_PI) * chimeEnv * 0.24f);
+                }
+
+                // ---- workshop paint / wrap / light: soft airbrush mist + bright shimmer ----
+                if (modPaintLeft > 0) {
+                    modPaintLeft--;
+                    final float t = 1f - modPaintLeft / (float) MOD_PAINT_SAMPLES;
+                    rng ^= rng << 13;
+                    rng ^= rng >>> 17;
+                    rng ^= rng << 5;
+                    final float n = (rng >> 8) * (1f / 8388608f);
+                    modPaintLp += (n - modPaintLp) * (0.18f + 0.25f * t);
+                    final float mistEnv = (float) Math.sin(Math.PI * t) * 0.26f;
+                    modPaintPhase += (660.0 + 420.0 * t) / SAMPLE_RATE;
+                    if (modPaintPhase >= 1.0) modPaintPhase -= 1.0;
+                    s += (modPaintLp * mistEnv + (float) Math.sin(modPaintPhase * TWO_PI) * (1f - t) * 0.16f);
+                }
+
+                // ---- workshop save confirmation: clean 3-note neon triad ----
+                if (modSaveLeft > 0) {
+                    modSaveLeft--;
+                    final float t = 1f - modSaveLeft / (float) MOD_SAVE_SAMPLES;
+                    final float noteHz = t < 0.33f ? 587.33f : (t < 0.66f ? 880.00f : 1174.66f);
+                    modSavePhase += noteHz / SAMPLE_RATE;
+                    if (modSavePhase >= 1.0) modSavePhase -= 1.0;
+                    final float env = (1f - t) * Math.min(1f, t * 18f);
+                    s += (float) Math.sin(modSavePhase * TWO_PI) * env * 0.28f;
+                }
+
+                // ---- camera glide / launch transition whoosh ----
+                if (whooshLeft > 0) {
+                    whooshLeft--;
+                    final float t = 1f - whooshLeft / (float) WHOOSH_SAMPLES;
+                    rng ^= rng << 13;
+                    rng ^= rng >>> 17;
+                    rng ^= rng << 5;
+                    final float n = (rng >> 8) * (1f / 8388608f);
+                    whooshLp += (n - whooshLp) * (0.04f + 0.22f * (float) Math.sin(Math.PI * t));
+                    whooshPhase += (110.0 + 260.0 * t) / SAMPLE_RATE;
+                    if (whooshPhase >= 1.0) whooshPhase -= 1.0;
+                    final float env = (float) Math.sin(Math.PI * t);
+                    s += (whooshLp * 0.34f + (float) Math.sin(whooshPhase * TWO_PI) * 0.12f) * env;
+                }
+
                 // scale SFX & engine voices by independent sfxGain
                 s *= sfxGain;
 
-                // ---- procedural neon-synthwave BGM voice ----
+                // ---- procedural scene-reactive neon-synthwave BGM voice ----
                 if (bgmAmpSm > 0.0002f) {
                     final int step = bgmSample / BGM_STEP_SAMPLES;
                     final int stepLocal = bgmSample - step * BGM_STEP_SAMPLES;
                     bgmSample++;
                     if (bgmSample >= BGM_STEP_SAMPLES * 64) bgmSample = 0;
 
-                    final float bassHz = BGM_BASS_HZ[(step / 8) & 7];
+                    final float bassHz = BGM_BASS_HZ[(step / 8) & 7] * (1f - 0.12f * bgmGarageSm);
                     bgmBassPhase += bassHz / SAMPLE_RATE;
                     if (bgmBassPhase >= 1.0) bgmBassPhase -= 1.0;
                     final float bassRaw = (float) (bgmBassPhase * 2.0 - 1.0);
-                    bgmBassLp += (bassRaw - bgmBassLp) * bgmLpCoef;
+                    bgmBassLp += (bassRaw - bgmBassLp) * bgmFilterSm;
                     final float stepEnv = 1f - stepLocal / (float) BGM_STEP_SAMPLES;
-                    final float bassGate = ((step & 1) == 0 || playing) ? (0.35f + 0.65f * stepEnv) : 0.25f;
+                    final boolean bassHit = (step & 1) == 0 || (bgmEnergySm > 0.45f);
+                    final float bassGate = bassHit ? (0.30f + 0.70f * stepEnv) : (0.18f + 0.15f * bgmGarageSm);
 
-                    final float arpHz = BGM_ARP_HZ[step & 15];
+                    // Workshop plays half-time relaxed groove; race plays full driving 16th arp
+                    final int arpIdx = (bgmGarageSm > 0.5f) ? ((step / 2) & 15) : (step & 15);
+                    final float arpHz = BGM_ARP_HZ[arpIdx] * (1f - 0.25f * bgmGarageSm);
                     bgmArpPhase += arpHz / SAMPLE_RATE;
                     if (bgmArpPhase >= 1.0) bgmArpPhase -= 1.0;
                     final float arpPh = (float) bgmArpPhase;
                     final float arpTri = arpPh < 0.5f ? (arpPh * 4f - 1f) : (3f - arpPh * 4f);
                     final float arpEnv = stepEnv * stepEnv;
-                    final float arpMix = playing ? 0.28f : 0.16f;
+                    final float arpMix = 0.12f + 0.18f * bgmEnergySm + 0.05f * bgmGarageSm;
 
                     bgmPadPhase1 += (bassHz * 2.0) / SAMPLE_RATE;
                     if (bgmPadPhase1 >= 1.0) bgmPadPhase1 -= 1.0;
                     bgmPadPhase2 += (bassHz * 3.0) / SAMPLE_RATE;
                     if (bgmPadPhase2 >= 1.0) bgmPadPhase2 -= 1.0;
+                    final float padGain = 0.19f - 0.06f * bgmEnergySm;
                     final float pad = ((float) Math.sin(bgmPadPhase1 * TWO_PI)
-                            + (float) Math.sin(bgmPadPhase2 * TWO_PI) * 0.6f) * 0.14f;
+                            + (float) Math.sin(bgmPadPhase2 * TWO_PI) * 0.6f) * padGain;
 
-                    s += (bgmBassLp * bassGate * 0.45f + arpTri * arpEnv * arpMix + pad) * bgmAmpSm;
+                    s += (bgmBassLp * bassGate * (0.42f + 0.08f * bgmEnergySm) + arpTri * arpEnv * arpMix + pad) * bgmAmpSm;
                 }
 
                 // master gain + smooth soft clip + 16-bit conversion

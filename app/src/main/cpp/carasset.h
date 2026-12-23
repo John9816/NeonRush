@@ -1,5 +1,6 @@
 // Offline glTF vehicles, aftermarket workshop parts, interactive door/hood/trunk
-// animation, and static Kenney Racing Kit prop baking; GPU uploads occur only on GL thread.
+// animation, procedural high-res lamp/tire/rim/brake textures, anisotropic filtering,
+// and static Kenney Racing Kit prop baking; GPU uploads occur only on GL thread.
 #pragma once
 #include "glrender.h"
 #include "carcustom.h"
@@ -14,6 +15,8 @@ public:
     bool load(AAssetManager* assets);
     // Lazy-load high-poly Ferrari 458 showcase GLB on GL thread when entering workshop.
     bool ensureFerrariPreview(AAssetManager* assets);
+    // Update anisotropic filtering level on all mipmapped textures when quality tier changes.
+    void setAnisotropy(float maxAniso);
 
     bool ready() const {
         return program != 0 &&
@@ -28,7 +31,8 @@ public:
     void updatePlateTexture(const uint8_t* rgba, int w, int h);
 
     // Draw a vehicle with full workshop customization, wheel roll, interactive door/hood/trunk
-    // open animations, headlight switch, quality-scaled reflections, and optional showroom / mirror mode.
+    // open animations, headlight switch, quality-scaled reflections, optional showroom/mirror mode,
+    // and optional part pop-in scales for instant modification feedback.
     void draw(const Renderer& renderer, const Mat4& root, const CarCustom::Config& cfg,
               float wheelSpin, bool showPlate, bool glassPass,
               const CarCustom::InteractState* interact = nullptr,
@@ -36,14 +40,15 @@ public:
               float reflectQuality = 1.f,
               bool showroomMode = false,
               float mirrorFlip = 1.f,
-              float mirrorPlaneY = -100.f) const;
+              float mirrorPlaneY = -100.f,
+              float spoilerPopScale = 1.f,
+              float wheelPopScale = 1.f) const;
 
     // Convenience overload for default/AI vehicles (solid paint, stock rims, rolling wheels).
     void draw(const Renderer& renderer, const Mat4& root, int bodyModel, Color paint,
               bool glassPass, float wheelSpin = 0.f, float reflectQuality = 1.f) const;
 
     // Bake a static self-contained GLB (e.g., Kenney Racing Kit CC0 prop) directly into a MeshBatch.
-    // Returns number of triangles appended (0 on failure).
     static size_t bakeGlbIntoMeshBatch(AAssetManager* assets, const char* assetPath,
                                        const Mat4& xform, MeshBatch& out,
                                        float scaleX = 1.f, float scaleY = 1.f, float scaleZ = 1.f);
@@ -56,6 +61,19 @@ private:
         WheelFL, WheelFR, WheelRL, WheelRR,
         DoorFL, DoorFR, DoorRL, DoorRR,
         Hood, Trunk
+    };
+    // Shader detail role passed in uDetailFlags.x
+    enum class DetailRole : uint8_t {
+        General = 0,
+        BodyPaint = 1,
+        GrilleTrim = 2,
+        Rim = 3,
+        Tire = 4,
+        Lamp = 5,
+        Carbon = 6,
+        BrakeDisc = 7,
+        Caliper = 8,
+        ChromeTrim = 9
     };
 
     struct Part {
@@ -75,9 +93,14 @@ private:
         bool isTire = false;
         bool isHeadlight = false;
         bool isTaillight = false;
+        bool isBrakeDisc = false;
+        bool isCaliper = false;
+        bool isGrille = false;
+        bool useProcLampUV = false;
         AlphaStyle alphaStyle = AlphaStyle::Opaque;
         PaintMode paintMode = PaintMode::None;
         PartGroup group = PartGroup::Body;
+        DetailRole detailRole = DetailRole::General;
     };
 
     struct MeshBundle {
@@ -93,6 +116,7 @@ private:
         GLint base = -1, emissive = -1, material = -1;
         GLint uv = -1, normalScale = -1, tint = -1, alphaMode = -1;
         GLint reflectQuality = -1, showroomMode = -1, mirror = -1;
+        GLint bodyStyle = -1, detailFlags = -1;
         GLint samplers[5] = { -1, -1, -1, -1, -1 };
     };
 
@@ -104,6 +128,10 @@ private:
         const char* tireMaterials[4];
         const char* headlightMaterials[4];
         const char* taillightMaterials[4];
+        const char* brakeDiscMaterials[2];
+        const char* caliperMaterials[2];
+        const char* grilleMaterials[4];
+        const char* chromeMaterials[3];
         const char* excludeNode;
         ModelKind kind;
         PaintMode paintMode;
@@ -119,6 +147,22 @@ private:
     GLuint plateFrameVbo = 0;
     Uniforms u{};
 
+    // Procedural high-resolution detail textures (generated once on GL init via proctex.h)
+    GLuint headBaseTex[CarCustom::BODY_COUNT]{};
+    GLuint headEmisTex[CarCustom::BODY_COUNT]{};
+    GLuint headNormTex[CarCustom::BODY_COUNT]{};
+    GLuint tailBaseTex[CarCustom::BODY_COUNT]{};
+    GLuint tailEmisTex[CarCustom::BODY_COUNT]{};
+    GLuint tailNormTex[CarCustom::BODY_COUNT]{};
+    GLuint tireBaseTex = 0, tireNormTex = 0;
+    GLuint rimBaseTex = 0, rimNormTex = 0;
+    GLuint brakeBaseTex = 0, brakeNormTex = 0;
+
+    bool anisoSupported = false;
+    float hwMaxAniso = 1.f;
+    float currentAniso = 4.f;
+    std::vector<GLuint> mipmappedTextures;
+
     MeshBundle vehicles[CarCustom::BODY_COUNT]; // 0 = XiaomiSU7, 1 = LynkCo08, 2 = Ferrari458-race
     MeshBundle ferrariPreview;                  // High-poly Ferrari458-preview for workshop showcase
     bool ferrariPreviewAttempted = false;
@@ -128,6 +172,8 @@ private:
     std::vector<GLuint> ownedTextures;
 
     GLuint createSolidTexture(unsigned char r, unsigned char g, unsigned char b);
+    GLuint uploadRgbaTexture(const uint8_t* rgba, int w, int h, bool repeatS, bool repeatT);
+    void initProceduralTextures();
     bool loadVehicleProfile(AAssetManager* assets, const LoadProfile& profile, MeshBundle& out);
     void loadSpoilers(AAssetManager* assets);
     void loadWheelAsset(AAssetManager* assets, const char* assetPath, const char* label,
@@ -135,6 +181,7 @@ private:
     void buildPlateGeometry();
     const MeshBundle* resolveBundle(int bodyModel, bool usePreviewModel) const;
     static PartGroup parsePartGroup(const char* nodeName);
+    static int bodyIndexFromKind(ModelKind kind);
     static Mat4 groupMatrix(PartGroup grp, const Mat4& root,
                             const CarCustom::VehicleMounts& mounts,
                             const CarCustom::VehicleInteract& inter,

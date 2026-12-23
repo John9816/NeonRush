@@ -14,9 +14,9 @@ public final class GameSettings {
 
     public static final String[] QUALITY_LABELS = {"流畅", "均衡", "高清"};
     public static final String[] QUALITY_DESCS = {
-            "关闭地面阴影 · 精简反射与粒子 · 适合入门机型",
-            "开启阴影与中等反射 · 帧率与画质均衡",
-            "完整霓虹环境反射 · 双层清漆 · 全量粒子特效"
+            "关闭抗锯齿与阴影 · 静态主菜单 · 适合入门机型",
+            "开启边缘抗锯齿、实景主菜单与地面倒影 · 帧率画质均衡",
+            "高清抗锯齿与微锐化 · 完整霓虹反射、全量改装店与双层清漆"
     };
 
     public static final int CTRL_SIZE_NORMAL = 0;

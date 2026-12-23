@@ -31,6 +31,7 @@ final class WorkshopOverlay extends LinearLayout {
 
     interface Listener {
         void onPreviewChanged(WorkshopConfig draft, boolean plateChanged);
+        void onPartModified(int tabCategory);
         void onOrbitDrag(float dxRad, float dyRad);
         void onZoom(float deltaDist);
         void onInteractChanged(boolean doorsOpen, boolean hoodOpen, boolean trunkOpen, boolean lightsOn);
@@ -117,7 +118,7 @@ final class WorkshopOverlay extends LinearLayout {
         titleWrap.setGravity(Gravity.CENTER);
         titleWrap.setPadding(dpi(8), 0, dpi(8), 0);
 
-        final TextView titleView = makeText("汽车工坊", compact ? 15f : 17f, COLOR_WHITE);
+        final TextView titleView = makeText("极夜改装店", compact ? 15f : 17f, COLOR_WHITE);
         titleView.setSingleLine(true);
         titleWrap.addView(titleView);
 
@@ -465,6 +466,7 @@ final class WorkshopOverlay extends LinearLayout {
         refreshInteractButtons();
         rebuildOptions();
         listener.onPreviewChanged(draft, plateChanged);
+        listener.onPartModified(activeTab);
     }
 
     private void rebuildOptions() {
