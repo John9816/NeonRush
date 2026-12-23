@@ -225,8 +225,14 @@ public:
     size_t staticVertCount = 0;
     GLint mPos = -1, mNor = -1, mCol = -1, mMVP = -1, mModel = -1, mCam = -1, mFog = -1, mSun = -1;
     // 3D additive FX (nitro exhaust cones, brake light flares, sparks, boost pads)
-    GLuint fxProg = 0, fxVbo = 0, alphaFxVbo = 0;
+    GLuint fxProg = 0, fxVbo = 0, alphaFxVbo = 0, mirrorFxVbo = 0;
     GLint fxPos = -1, fxCol = -1, fxMVP = -1;
+    // 3D luxury workshop showroom pass (per-pixel lit walls/pillars/turntable/polished floor)
+    GLuint showroomProg = 0;
+    GLuint showroomOpaqueVbo = 0, showroomFloorVbo = 0, showroomMirrorVbo = 0;
+    size_t showroomOpaqueCount = 0, showroomFloorCount = 0, showroomMirrorCount = 0;
+    GLint srPos = -1, srNor = -1, srCol = -1;
+    GLint srMVP = -1, srModel = -1, srCam = -1, srFloorParams = -1, srMirror = -1, srQuality = -1;
     // 2D
     GLuint flatProg = 0, flatVbo = 0;
     GLint fPos = -1, fCol = -1, fRes = -1;
@@ -238,6 +244,7 @@ public:
     MeshBatch mesh;
     MeshBatch fxMesh;
     MeshBatch alphaFxMesh;
+    MeshBatch mirrorFxMesh;
     Batch ui;
 
     Mat4 viewProj;
@@ -331,8 +338,144 @@ public:
         fxMVP = glGetUniformLocation(fxProg, "uMVP");
         glGenBuffers(1, &fxVbo);
         glGenBuffers(1, &alphaFxVbo);
+        glGenBuffers(1, &mirrorFxVbo);
         fxMesh.reserve(6000);
         alphaFxMesh.reserve(6000);
+        mirrorFxMesh.reserve(1024);
+
+        // ---- 3D luxury workshop showroom pass (per-pixel lit walls, brushed turntable, polished floor) ----
+        static const char* SRVS =
+            "attribute vec3 aPos; attribute vec3 aNor; attribute vec4 aCol;\n"
+            "uniform mat4 uMVP; uniform mat4 uModel;\n"
+            "varying mediump vec3 vWorld; varying mediump vec3 vNor; varying mediump vec4 vCol;\n"
+            "void main(){\n"
+            "  vec4 wp = uModel * vec4(aPos, 1.0);\n"
+            "  gl_Position = uMVP * wp;\n"
+            "  vWorld = wp.xyz;\n"
+            "  vNor = (uModel * vec4(aNor, 0.0)).xyz;\n"
+            "  vCol = aCol;\n"
+            "}\n";
+        static const char* SRFS =
+            "#ifdef GL_FRAGMENT_PRECISION_HIGH\n"
+            "precision highp float;\n"
+            "#else\n"
+            "precision mediump float;\n"
+            "#endif\n"
+            "varying mediump vec3 vWorld; varying mediump vec3 vNor; varying mediump vec4 vCol;\n"
+            "uniform vec3 uCam; uniform vec3 uFloorParams; uniform vec2 uMirror; uniform float uQuality;\n"
+            "float hash21(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }\n"
+            "float vnoise(vec2 p){\n"
+            "  vec2 i = floor(p), f = fract(p);\n"
+            "  f = f * f * (3.0 - 2.0 * f);\n"
+            "  float a = hash21(i), b = hash21(i + vec2(1.0, 0.0));\n"
+            "  float c = hash21(i + vec2(0.0, 1.0)), d = hash21(i + vec2(1.0, 1.0));\n"
+            "  return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);\n"
+            "}\n"
+            "vec3 acesTone(vec3 x){ return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0); }\n"
+            "vec3 toSrgb(vec3 x){ return pow(max(x, vec3(0.0001)), vec3(1.0 / 2.2)); }\n"
+            "void main(){\n"
+            "  if (uMirror.x < 0.0 && vWorld.y > uMirror.y + 0.005) discard;\n"
+            "  float mirFade = uMirror.x < 0.0 ? exp(-max(0.0, uMirror.y - vWorld.y) * 0.22) : 1.0;\n"
+            "  float matTag = vCol.a;\n"
+            "  if (matTag <= 0.15) {\n"
+            "    vec3 em = pow(max(vCol.rgb, vec3(0.001)), vec3(1.8)) * 2.15 * mirFade;\n"
+            "    gl_FragColor = vec4(toSrgb(acesTone(em)), 1.0);\n"
+            "    return;\n"
+            "  }\n"
+            "  vec3 baseLin = pow(max(vCol.rgb, vec3(0.001)), vec3(2.2));\n"
+            "  vec3 V = normalize(uCam - vWorld);\n"
+            "  float distR = length(vWorld.xz);\n"
+            "  if (matTag <= 0.45) {\n"
+            "    // Polished dark epoxy / concrete showroom floor\n"
+            "    vec3 N = vec3(0.0, 1.0, 0.0);\n"
+            "    float nv = clamp(dot(N, V), 0.001, 0.999);\n"
+            "    float fresnel = pow(max(1.0 - nv, 0.0001), 2.6);\n"
+            "    float n1 = vnoise(vWorld.xz * 0.55);\n"
+            "    float n2 = vnoise(vWorld.xz * 2.10 + vec2(4.7, 9.2));\n"
+            "    float mottle = 0.78 + 0.44 * (n1 * 0.65 + n2 * 0.35);\n"
+            "    float centerPool = exp(-distR * distR * 0.028);\n"
+            "    vec3 lit = baseLin * mottle * (0.38 + 1.15 * centerPool);\n"
+            "    // Cyan LED ring floor bounce immediately outside turntable edge\n"
+            "    float ringDist = abs(distR - 3.04);\n"
+            "    float ringGlow = exp(-ringDist * 2.35) * smoothstep(2.85, 3.02, distR);\n"
+            "    lit += vec3(0.06, 0.48, 0.64) * ringGlow * 0.85;\n"
+            "    // Cyan feature wall bounce on floor near -X / -Z walls\n"
+            "    float wallProx = smoothstep(5.5, 11.2, max(-vWorld.x, -vWorld.z));\n"
+            "    lit += vec3(0.015, 0.14, 0.21) * wallProx * (0.6 + 0.4 * n1);\n"
+            "    // Specular sheen from overhead ceiling linear light tubes\n"
+            "    vec3 R = reflect(-V, N);\n"
+            "    vec2 ceilHit = vWorld.xz + R.xz * ((5.15 - vWorld.y) / max(R.y, 0.08));\n"
+            "    float stripX = exp(-abs(mod(ceilHit.x + 1.2, 2.4) - 1.2) * 7.5) * step(abs(ceilHit.x), 3.6) * step(abs(ceilHit.y), 6.5);\n"
+            "    float spotH = pow(max(dot(N, normalize(V + normalize(vec3(0.15, 1.0, 0.15)))), 0.0001), 36.0);\n"
+            "    lit += vec3(0.32, 0.38, 0.46) * (stripX * 0.22 + spotH * 0.18) * (0.4 + 0.6 * fresnel) * mottle;\n"
+            "    // Reflection transparency: clearer reflection at grazing foreground angles, fading smoothly with distance\n"
+            "    float farFade = smoothstep(3.2, 11.2, distR);\n"
+            "    float reflFactor = clamp((0.30 + 0.70 * fresnel) * (1.0 - 0.62 * farFade), 0.0, 1.0);\n"
+            "    float alpha = mix(uFloorParams.y, uFloorParams.x, reflFactor);\n"
+            "    alpha = clamp(alpha + (mottle - 1.0) * 0.08, uFloorParams.x, 1.0);\n"
+            "    gl_FragColor = vec4(toSrgb(acesTone(lit)), alpha);\n"
+            "    return;\n"
+            "  }\n"
+            "  if (matTag <= 0.70) {\n"
+            "    // Circular dark brushed-slate turntable deck\n"
+            "    vec3 N = vec3(0.0, 1.0, 0.0);\n"
+            "    float nv = clamp(dot(N, V), 0.001, 0.999);\n"
+            "    float radialGrain = 0.91 + 0.09 * sin(distR * 68.0 + vnoise(vWorld.xz * 3.5) * 2.2);\n"
+            "    float seam = 1.0 - 0.50 * (1.0 - smoothstep(0.007, 0.026, abs(distR - 2.28)));\n"
+            "    float seamHi = (1.0 - smoothstep(0.012, 0.042, abs(distR - 2.31))) * 0.06;\n"
+            "    float spotPool = 0.42 + 1.38 * exp(-distR * distR * 0.14);\n"
+            "    vec3 lit = baseLin * radialGrain * seam * spotPool;\n"
+            "    // Overhead softbox specular sheen across brushed deck\n"
+            "    vec3 Ltop = normalize(vec3(0.22, 0.95, 0.24));\n"
+            "    float spec = pow(max(dot(N, normalize(V + Ltop)), 0.0001), 28.0);\n"
+            "    lit += vec3(0.45, 0.52, 0.60) * (spec * 0.24 + seamHi) * radialGrain;\n"
+            "    // Subtle cyan LED spill inward from turntable perimeter ring\n"
+            "    float rimSpill = smoothstep(2.38, 2.95, distR);\n"
+            "    lit += vec3(0.06, 0.48, 0.65) * rimSpill * rimSpill * 0.68;\n"
+            "    float deckA = mix(uFloorParams.z, min(1.0, uFloorParams.z + 0.08), nv);\n"
+            "    gl_FragColor = vec4(toSrgb(acesTone(lit)), deckA);\n"
+            "    return;\n"
+            "  }\n"
+            "  // Architectural dark walls, concrete pillars, ceiling soffit & turntable skirt\n"
+            "  vec3 N = normalize(vNor);\n"
+            "  if (!gl_FrontFacing) N = -N;\n"
+            "  float archNoise = 0.86 + 0.28 * vnoise(vec2(vWorld.x + vWorld.z, vWorld.y) * 0.85);\n"
+            "  // Subtle vertical architectural cladding joints + horizontal dado seam\n"
+            "  float vJoint = 1.0 - 0.22 * (1.0 - smoothstep(0.015, 0.045, abs(mod(vWorld.x + vWorld.z + 1.2, 2.4) - 1.2)));\n"
+            "  float hJoint = 1.0 - 0.18 * (1.0 - smoothstep(0.015, 0.045, abs(vWorld.y - 2.25)));\n"
+            "  float panelMul = mix(1.0, vJoint * hJoint, step(0.15, vWorld.y) * step(abs(N.y), 0.5));\n"
+            "  vec3 Lrig = normalize(vec3(0.0, 4.9, 0.0) - vWorld);\n"
+            "  float dRig = length(vec3(0.0, 4.9, 0.0) - vWorld);\n"
+            "  float atten = 1.0 / (1.0 + 0.012 * dRig * dRig);\n"
+            "  float nl = max(dot(N, Lrig), 0.0);\n"
+            "  vec3 H = normalize(V + Lrig);\n"
+            "  float spec = pow(max(dot(N, H), 0.0001), 22.0) * 0.22 * atten;\n"
+            "  // Grounded vertical ambient occlusion (darker floor & ceiling corners)\n"
+            "  float vertAO = (0.58 + 0.42 * smoothstep(-0.02, 1.45, vWorld.y)) * (1.0 - 0.26 * smoothstep(3.8, 5.2, vWorld.y));\n"
+            "  vec3 lit = baseLin * archNoise * panelMul * (0.28 + 1.45 * nl * atten) * vertAO + vec3(0.55, 0.65, 0.78) * spec;\n"
+            "  // Cyan neon bounce near the (-X, -Z) feature walls & pillars\n"
+            "  float cyanProx = smoothstep(4.0, 11.0, max(-vWorld.x, -vWorld.z)) * (1.0 - smoothstep(1.2, 4.2, abs(vWorld.y - 2.6)));\n"
+            "  lit += vec3(0.03, 0.28, 0.40) * cyanProx * 0.55;\n"
+            "  // Subtle warm accent glow inside the right recessed display alcove\n"
+            "  float warmProx = smoothstep(2.2, 5.5, vWorld.x) * smoothstep(-8.2, -11.2, vWorld.z);\n"
+            "  lit += vec3(0.32, 0.19, 0.09) * warmProx * 0.48;\n"
+            "  gl_FragColor = vec4(toSrgb(acesTone(lit * mirFade)), 1.0);\n"
+            "}\n";
+        const char* srAttribs[] = { "aPos", "aNor", "aCol" };
+        showroomProg = link(SRVS, SRFS, srAttribs, 3);
+        srPos = glGetAttribLocation(showroomProg, "aPos");
+        srNor = glGetAttribLocation(showroomProg, "aNor");
+        srCol = glGetAttribLocation(showroomProg, "aCol");
+        srMVP = glGetUniformLocation(showroomProg, "uMVP");
+        srModel = glGetUniformLocation(showroomProg, "uModel");
+        srCam = glGetUniformLocation(showroomProg, "uCam");
+        srFloorParams = glGetUniformLocation(showroomProg, "uFloorParams");
+        srMirror = glGetUniformLocation(showroomProg, "uMirror");
+        srQuality = glGetUniformLocation(showroomProg, "uQuality");
+        glGenBuffers(1, &showroomOpaqueVbo);
+        glGenBuffers(1, &showroomFloorVbo);
+        glGenBuffers(1, &showroomMirrorVbo);
+        showroomOpaqueCount = showroomFloorCount = showroomMirrorCount = 0;
 
         // ---- 2D flat pass ----
         static const char* FVS =
@@ -420,7 +563,7 @@ public:
         camTanY = tanY; camAspect = aspect;
     }
 
-    void begin() { mesh.clear(); fxMesh.clear(); alphaFxMesh.clear(); ui.clear(); }
+    void begin() { mesh.clear(); fxMesh.clear(); alphaFxMesh.clear(); mirrorFxMesh.clear(); ui.clear(); }
 
     // Upload the static world mesh once on track build or GL context recreation.
     void uploadStaticMesh(const std::vector<float>& data) {
@@ -428,6 +571,27 @@ public:
         if (!ready || data.empty()) return;
         glBindBuffer(GL_ARRAY_BUFFER, staticVbo);
         glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(data.size() * sizeof(float)), data.data(), GL_STATIC_DRAW);
+        glBindBuffer(GL_ARRAY_BUFFER, 0);
+    }
+
+    // Upload static luxury workshop showroom geometry (opaque enclosure, floor+deck, mirror props).
+    void uploadShowroomMeshes(const MeshBatch& opaque, const MeshBatch& floorDeck, const MeshBatch& mirrorProps) {
+        showroomOpaqueCount = opaque.v.size() / 10;
+        showroomFloorCount = floorDeck.v.size() / 10;
+        showroomMirrorCount = mirrorProps.v.size() / 10;
+        if (!ready) return;
+        if (!opaque.empty()) {
+            glBindBuffer(GL_ARRAY_BUFFER, showroomOpaqueVbo);
+            glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(opaque.v.size() * sizeof(float)), opaque.v.data(), GL_STATIC_DRAW);
+        }
+        if (!floorDeck.empty()) {
+            glBindBuffer(GL_ARRAY_BUFFER, showroomFloorVbo);
+            glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(floorDeck.v.size() * sizeof(float)), floorDeck.v.data(), GL_STATIC_DRAW);
+        }
+        if (!mirrorProps.empty()) {
+            glBindBuffer(GL_ARRAY_BUFFER, showroomMirrorVbo);
+            glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(mirrorProps.v.size() * sizeof(float)), mirrorProps.v.data(), GL_STATIC_DRAW);
+        }
         glBindBuffer(GL_ARRAY_BUFFER, 0);
     }
 
@@ -446,7 +610,105 @@ public:
             glBindBuffer(GL_ARRAY_BUFFER, alphaFxVbo);
             glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(alphaFxMesh.v.size() * sizeof(float)), alphaFxMesh.v.data(), GL_DYNAMIC_DRAW);
         }
+        if (!mirrorFxMesh.empty()) {
+            glBindBuffer(GL_ARRAY_BUFFER, mirrorFxVbo);
+            glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(mirrorFxMesh.v.size() * sizeof(float)), mirrorFxMesh.v.data(), GL_DYNAMIC_DRAW);
+        }
         glBindBuffer(GL_ARRAY_BUFFER, 0);
+    }
+
+    // Clear framebuffer for enclosed dark luxury workshop showroom (no outdoor sky dome).
+    void beginShowroomFrame() {
+        if (!ready || W <= 0 || H <= 0) return;
+        glViewport(0, 0, W, H);
+        glClearColor(0.016f, 0.022f, 0.034f, 1.f);
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    }
+
+    // Draw one of the 3 static showroom VBOs (mirror props / blended floor+deck / opaque enclosure).
+    void drawShowroomVbo(GLuint vbo, size_t vertCount, const Mat4& model,
+                         bool alphaBlend, float floorAlphaMin, float floorAlphaMax, float deckAlpha,
+                         float mirrorFlip, float mirrorPlaneY, float quality) {
+        if (!ready || !showroomProg || vbo == 0 || vertCount == 0 || W <= 0 || H <= 0) return;
+        glEnable(GL_DEPTH_TEST);
+        glDepthMask(GL_TRUE);
+        if (alphaBlend) {
+            glEnable(GL_BLEND);
+            glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        } else {
+            glDisable(GL_BLEND);
+        }
+        glUseProgram(showroomProg);
+        glUniformMatrix4fv(srMVP, 1, GL_FALSE, viewProj.m);
+        glUniformMatrix4fv(srModel, 1, GL_FALSE, model.m);
+        glUniform3f(srCam, camPos[0], camPos[1], camPos[2]);
+        glUniform3f(srFloorParams, floorAlphaMin, floorAlphaMax, deckAlpha);
+        glUniform2f(srMirror, mirrorFlip, mirrorPlaneY);
+        glUniform1f(srQuality, quality);
+        const int stride = 10 * sizeof(float);
+        glBindBuffer(GL_ARRAY_BUFFER, vbo);
+        glEnableVertexAttribArray(0);
+        glEnableVertexAttribArray(1);
+        glEnableVertexAttribArray(2);
+        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, stride, (const void*)0);
+        glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, stride, (const void*)(3 * sizeof(float)));
+        glVertexAttribPointer(2, 4, GL_FLOAT, GL_FALSE, stride, (const void*)(6 * sizeof(float)));
+        glDrawArrays(GL_TRIANGLES, 0, GLsizei(vertCount));
+        glDisableVertexAttribArray(0);
+        glDisableVertexAttribArray(1);
+        glDisableVertexAttribArray(2);
+        glBindBuffer(GL_ARRAY_BUFFER, 0);
+        if (alphaBlend) glDisable(GL_BLEND);
+    }
+
+    // Draw fallback dynamic procedural car mesh without clearing color/depth (if GLBs unavailable).
+    void drawDynamicMeshOnly(const Mat4& model) {
+        if (!ready || mesh.empty() || W <= 0 || H <= 0) return;
+        glEnable(GL_DEPTH_TEST);
+        glDepthMask(GL_TRUE);
+        glDisable(GL_BLEND);
+        glUseProgram(meshProg);
+        glUniformMatrix4fv(mMVP, 1, GL_FALSE, viewProj.m);
+        glUniformMatrix4fv(mModel, 1, GL_FALSE, model.m);
+        glUniform3f(mCam, camPos[0], camPos[1], camPos[2]);
+        glUniform2f(mFog, fogStart, fogEnd);
+        glUniform3f(mSun, fogColor.r, fogColor.g, fogColor.b);
+        const int stride = 10 * sizeof(float);
+        glBindBuffer(GL_ARRAY_BUFFER, meshVbo);
+        glEnableVertexAttribArray(0);
+        glEnableVertexAttribArray(1);
+        glEnableVertexAttribArray(2);
+        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, stride, (const void*)0);
+        glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, stride, (const void*)(3 * sizeof(float)));
+        glVertexAttribPointer(2, 4, GL_FLOAT, GL_FALSE, stride, (const void*)(6 * sizeof(float)));
+        glDrawArrays(GL_TRIANGLES, 0, GLsizei(mesh.v.size() / 10));
+        glDisableVertexAttribArray(0);
+        glDisableVertexAttribArray(1);
+        glDisableVertexAttribArray(2);
+        glBindBuffer(GL_ARRAY_BUFFER, 0);
+    }
+
+    // Additive depth-tested 3D FX for workshop Pass 1 mirror reflection (underglow, headlights, exhaust).
+    void drawMirrorFx() {
+        if (!ready || mirrorFxMesh.empty() || fxPos < 0 || fxCol < 0 || W <= 0 || H <= 0) return;
+        glEnable(GL_DEPTH_TEST);
+        glDepthMask(GL_FALSE);
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE);
+        glUseProgram(fxProg);
+        glUniformMatrix4fv(fxMVP, 1, GL_FALSE, viewProj.m);
+        glBindBuffer(GL_ARRAY_BUFFER, mirrorFxVbo);
+        const int stride = 10 * sizeof(float);
+        glEnableVertexAttribArray(fxPos);
+        glEnableVertexAttribArray(fxCol);
+        glVertexAttribPointer(fxPos, 3, GL_FLOAT, GL_FALSE, stride, (const void*)0);
+        glVertexAttribPointer(fxCol, 4, GL_FLOAT, GL_FALSE, stride, (const void*)(6 * sizeof(float)));
+        glDrawArrays(GL_TRIANGLES, 0, GLsizei(mirrorFxMesh.v.size() / 10));
+        glDisableVertexAttribArray(fxPos);
+        glDisableVertexAttribArray(fxCol);
+        glBindBuffer(GL_ARRAY_BUFFER, 0);
+        glDepthMask(GL_TRUE);
+        glDisable(GL_BLEND);
     }
 
     // Clear colour + depth, then draw the sky dome, the static world VBO, and any dynamic lit meshes.

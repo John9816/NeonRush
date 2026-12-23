@@ -18,20 +18,23 @@ static const char* CAR_VS = R"GLSL(
 attribute vec3 aPos; attribute vec3 aNor; attribute vec2 aUV; attribute vec4 aTan;
 uniform mat4 uVP; uniform mat4 uRoot; uniform vec3 uCam;
 varying mediump vec3 vPos; varying mediump vec3 vNor; varying mediump vec2 vUV; varying mediump vec4 vTan;
-varying mediump vec3 vLocal;
+varying mediump vec4 vLocal;
 void main(){
     vec4 p=uRoot*vec4(aPos,1.0); gl_Position=uVP*p;
     vPos=p.xyz-uCam; vNor=mat3(uRoot)*aNor; vUV=aUV;
     vTan=vec4(mat3(uRoot)*aTan.xyz,aTan.w);
-    vLocal=aPos;
+    vLocal=vec4(aPos,p.y);
 })GLSL";
 
 // Upgraded GLES 2.0 car PBR shader:
-//   - Analytic neon-city + sky environment reflection with sharp roughness-scaled horizon
-//     terminator (adapted from kart-royale's MIT injectEnvGround / injectEnvResponse ideas).
-//   - Dual-layer clearcoat with crisp key + rim specular lobes and chroma-preserving lacquer
-//     so metallic car paints hold true hue while gleaming under neon city & showroom lights.
-//   - ACES filmic tone curve for vibrant, high-saturation neon-arcade visual consistency.
+//   - Race mode (uShowroomMode < 0.5): analytic neon-city + sky environment reflection with
+//     sharp roughness-scaled horizon terminator (adapted from kart-royale's MIT ideas),
+//     dual-layer clearcoat, and ACES filmic tone curve.
+//   - Workshop showroom mode (uShowroomMode > 0.5): enclosed luxury studio environment with
+//     overhead linear ceiling light tubes (long crisp highlight ribbons on roof/hood/waistline),
+//     double cyan neon wall strip reflections, multi-spotlight key/rim/fill lighting, strengthened
+//     clearcoat lacquer, realistic smoked glass / alloy rim / satin rubber tire response, and
+//     physically accurate planar mirror pass support (uMirror.x < 0.0).
 static const char* CAR_FS = R"GLSL(
 #ifdef GL_FRAGMENT_PRECISION_HIGH
 precision highp float;
@@ -39,7 +42,7 @@ precision highp float;
 precision mediump float;
 #endif
 varying mediump vec3 vPos; varying mediump vec3 vNor; varying mediump vec2 vUV; varying mediump vec4 vTan;
-varying mediump vec3 vLocal;
+varying mediump vec4 vLocal;
 uniform sampler2D uBaseTex; uniform sampler2D uORM; uniform sampler2D uNormal;
 uniform sampler2D uEmissiveTex; uniform sampler2D uCoatTex;
 uniform vec4 uBase; uniform vec3 uPaint; uniform vec3 uPaint2; uniform float uWrapStyle;
@@ -49,22 +52,22 @@ uniform float uTint; uniform vec2 uAlphaMode;
 uniform vec3 uSun; uniform vec3 uSky; uniform vec3 uHorizon;
 uniform vec3 uFogColor; uniform vec2 uFog;
 uniform float uReflectQuality;
+uniform float uShowroomMode;
+uniform vec2 uMirror;
 const float PI=3.14159265;
 vec3 srgbToLin(vec3 c){return pow(max(c,vec3(0.0001)),vec3(2.2));}
 float fresnel5(float x){float a=clamp(x,0.0,1.0);float a2=a*a;return a2*a2*a;}
 
-// Analytic procedural neon-city + sky environment probe with sharp horizon terminator.
+// Analytic procedural neon-city + sky environment probe (race mode).
 vec3 evalNeonEnv(vec3 R, float rough, float quality){
     vec3 skyLin=srgbToLin(uSky);
     vec3 horLin=srgbToLin(uHorizon);
     float ry=R.y;
     vec3 upper=mix(horLin*1.15, skyLin*1.25, smoothstep(0.0, 0.72, max(ry, 0.0)));
-    // Soft sun / showroom key light hotspot in reflection
     float rSun=max(dot(R, normalize(uSun)), 0.0);
     float sunPow=mix(42.0, 6.0, rough);
     upper+=vec3(1.15, 0.92, 0.80)*pow(rSun, sunPow)*mix(1.35, 0.25, rough);
     if(quality>0.35){
-        // Overhead neon light bars & skyline cyan/magenta accent strips (softened by roughness)
         float sharp=1.0-smoothstep(0.08, 0.75, rough);
         float bandSky=exp(-abs(ry-0.22)*9.0);
         float bandHigh=exp(-abs(ry-0.68)*7.5);
@@ -75,14 +78,59 @@ vec3 evalNeonEnv(vec3 R, float rough, float quality){
         vec3 studioBar=vec3(0.85, 0.94, 1.15)*smoothstep(0.55, 0.92, az1*0.6+az2*0.4)*bandHigh;
         upper+=(neonCyan*0.62+neonMag*0.48+studioBar*0.75)*sharp*quality;
     }
-    // Lower hemisphere: dark glossy road with subtle cyan/magenta neon bounce
     vec3 groundHor=mix(vec3(0.055, 0.068, 0.115), horLin*0.22, 0.35);
     vec3 groundDeep=vec3(0.022, 0.028, 0.052);
     vec3 lower=mix(groundHor, groundDeep, smoothstep(0.0, 0.45, max(-ry, 0.0)));
-    // Sharp horizon terminator widens naturally with roughness (kart-royale injectEnvGround)
     float soft=0.028+rough*0.48;
     float below=smoothstep(-soft, soft, -ry);
     return mix(upper, lower, below);
+}
+
+// Analytic enclosed dark luxury showroom environment probe (matches workshop walls/ceiling/LED ring).
+vec3 evalShowroomEnv(vec3 R, float rough, float quality){
+    float ry=R.y;
+    vec3 upper=mix(vec3(0.016, 0.022, 0.034), vec3(0.010, 0.014, 0.022), smoothstep(0.0, 0.75, max(ry, 0.0)));
+    float roughAtten=mix(1.0, 0.24, rough);
+    // Overhead parallel linear LED ceiling tubes (long sleek highlight ribbons across roof/hood/waistline)
+    if(ry>0.06){
+        vec2 cp=R.xz/(ry+0.16);
+        float blur=0.050+rough*0.46;
+        float barCenter=1.0-smoothstep(0.026, 0.026+blur, abs(cp.x));
+        float barSide=1.0-smoothstep(0.026, 0.026+blur, abs(abs(cp.x)-0.80));
+        float barLen=1.0-smoothstep(1.35, 2.20, abs(cp.y));
+        float ceilMask=smoothstep(0.10, 0.32, ry);
+        vec3 tubeCol=vec3(1.55, 1.62, 1.74);
+        upper+=tubeCol*(barCenter+barSide*0.85)*barLen*ceilMask*roughAtten;
+        // Perimeter soffit transverse LED tubes
+        float periZ=1.0-smoothstep(0.032, 0.032+blur, abs(cp.y+1.35));
+        float periX=1.0-smoothstep(0.032, 0.032+blur, abs(cp.x+1.35));
+        upper+=vec3(1.12, 1.20, 1.32)*(periZ+periX*0.75)*smoothstep(0.08, 0.26, ry)*roughAtten*0.65;
+    }
+    // Two crisp overhead track spotlights catching shoulder & hood peaks
+    float spotPow=mix(88.0, 10.0, rough);
+    float sp1=pow(max(dot(R, normalize(vec3(0.46, 0.80, 0.44))), 0.0001), spotPow);
+    float sp2=pow(max(dot(R, normalize(vec3(-0.36, 0.84, -0.46))), 0.0001), spotPow);
+    upper+=vec3(1.42, 1.48, 1.58)*(sp1+sp2*0.82)*mix(1.15, 0.26, rough);
+    // Showroom cyan neon feature wall strips (double horizontal bars + left vertical columns)
+    if(quality>0.30){
+        float wallSide=smoothstep(-0.45, 0.35, -R.x*0.72-R.z*0.68);
+        float sBlur=0.016+rough*0.18;
+        float strip1=1.0-smoothstep(0.008, 0.008+sBlur, abs(ry-0.155));
+        float strip2=1.0-smoothstep(0.008, 0.008+sBlur, abs(ry-0.082));
+        float vCols=pow(max(0.5+0.5*sin(R.z*10.5-R.x*4.2), 0.0001), 6.0)
+                   *smoothstep(-0.02, 0.07, ry)*(1.0-smoothstep(0.22, 0.36, ry))
+                   *smoothstep(0.10, 0.72, -R.x);
+        upper+=vec3(0.14, 1.32, 1.72)*((strip1+strip2*0.85)*wallSide+vCols*0.60)*mix(0.95, 0.20, rough)*quality;
+        // Subtle warm architectural display alcove reflection on opposite +X/-Z side
+        float warmSide=smoothstep(0.12, 0.72, R.x*0.68-R.z*0.72)*exp(-abs(ry-0.08)*7.5);
+        upper+=vec3(0.44, 0.27, 0.14)*warmSide*0.52*quality;
+    }
+    // Lower hemisphere: dark glossy showroom floor + cyan turntable LED ring glow along lower body
+    vec3 lower=mix(vec3(0.016, 0.022, 0.032), vec3(0.008, 0.010, 0.016), smoothstep(0.0, 0.45, max(-ry, 0.0)));
+    float ringBand=exp(-abs(ry+0.11)*mix(15.0, 4.5, rough));
+    lower+=vec3(0.06, 0.58, 0.78)*ringBand*mix(0.72, 0.20, rough)*quality;
+    float soft=0.020+rough*0.42;
+    return mix(upper, lower, smoothstep(-soft, soft, -ry));
 }
 
 vec3 acesFilmic(vec3 x){
@@ -90,6 +138,7 @@ vec3 acesFilmic(vec3 x){
 }
 
 void main(){
+    if(uMirror.x<0.0 && vLocal.w>uMirror.y+0.004) discard;
     vec2 uv=vUV*uUV.xy+uUV.zw;
     vec4 tex4=texture2D(uBaseTex,uv);
     float mode=uAlphaMode.x;
@@ -155,12 +204,16 @@ void main(){
     vec3 T=vTan.xyz-N*dot(N,vTan.xyz);
     float tLen=length(T);
     T=tLen>0.001?T/tLen:normalize(abs(N.y)<0.9?cross(N,vec3(0.0,1.0,0.0)):cross(N,vec3(1.0,0.0,0.0)));
-    vec3 B=cross(N,T)*vTan.w;
+    vec3 B=cross(N,T)*(vTan.w*uMirror.x);
     vec3 mapped=texture2D(uNormal,uv).xyz*2.0-1.0;
     mapped.xy*=uNormalScale;
     N=normalize(mat3(T,B,N)*mapped);
-    vec3 V=normalize(-vPos), L=normalize(uSun), H=normalize(V+L);
-    float nv=max(dot(N,V),0.001), nl=max(dot(N,L),0.0), nh=max(dot(N,H),0.0);
+    vec3 V=normalize(-vPos);
+    if(uMirror.x<0.0){
+        N.y=-N.y;
+        V.y=-V.y;
+    }
+    float nv=max(dot(N,V),0.001);
     if(isNeonWrap){
         float belt=1.0-smoothstep(0.014,0.048,abs(vLocal.y-0.66));
         float sill=1.0-smoothstep(0.014,0.045,abs(vLocal.y-0.28));
@@ -170,76 +223,148 @@ void main(){
         emission+=p2Lin*neonMask*1.55;
     }
     vec3 F0=mix(vec3(0.04),base,metal);
-    vec3 F=F0+(1.0-F0)*fresnel5(1.0-max(dot(V,H),0.0));
-    float a=rough*rough, a2=a*a, d=nh*nh*(a2-1.0)+1.0;
-    float D=a2/(PI*d*d+0.0001), k=(rough+1.0)*(rough+1.0)/8.0;
-    float G=(nv/(nv*(1.0-k)+k))*(nl/(nl*(1.0-k)+k));
-    vec3 direct=((1.0-F)*(1.0-metal)*base/PI+F*D*G/max(4.0*nv*nl,0.001))*nl*vec3(3.35,3.15,2.95);
-    // Cool anti-solar neon fill light for sculptural side contrast
-    vec3 Lfill=normalize(vec3(-0.42,0.62,-0.66));
-    float fillNl=max(dot(N,Lfill),0.0);
-    vec3 fill=(1.0-metal)*base/PI*fillNl*vec3(0.95,1.08,1.42);
-
-    vec3 R=reflect(-V,N);
-    vec3 reflected=evalNeonEnv(R, rough, uReflectQuality);
     float fGraze=fresnel5(1.0-nv);
     vec3 fresnel=F0+(1.0-F0)*fGraze;
-    vec3 skyLin=max(srgbToLin(uSky),vec3(0.20,0.23,0.36));
-    vec3 ambient=base*(1.0-metal)*mix(vec3(0.24,0.26,0.38),skyLin,0.48+0.28*N.y);
+    vec3 R=reflect(-V,N);
     float ao=mix(1.0,orm.r,uMaterial.w);
-    // Base IBL specular reflection (chrome/alloy/paint)
-    float envScale=mix(0.45, 1.05, uReflectQuality);
-    vec3 c=(direct+fill+ambient+reflected*fresnel*(1.0-0.62*rough)*envScale)*ao+emission;
+    vec3 c=vec3(0.0);
 
-    // Enhanced dual-layer car paint clearcoat:
-    //   1) Chroma-controlled crisp environment lacquer reflection (preserves pigment hue)
-    //   2) Tight clearcoat GGX specular highlight on both key & rim lights
-    if(coatVal>0.01){
-        vec3 coatEnv=evalNeonEnv(R, 0.08, uReflectQuality);
-        float envLuma=dot(coatEnv, vec3(0.2126, 0.7152, 0.0722));
-        vec3 coatRefl=mix(vec3(envLuma), coatEnv, mix(0.46, 0.88, fGraze));
-        float fCoat=0.04+0.96*fGraze;
-        c+=coatRefl*fCoat*coatVal*mix(0.45, 0.88, uReflectQuality);
-        float cRough=0.095;
-        float ca2=cRough*cRough*cRough*cRough;
-        float cd=nh*nh*(ca2-1.0)+1.0;
-        float cD=ca2/(PI*cd*cd+0.0001);
-        c+=vec3(1.15,1.08,1.02)*cD*fCoat*nl*coatVal*0.32;
-        if(uReflectQuality>0.4){
-            vec3 Hfill=normalize(V+Lfill);
-            float nh2=max(dot(N,Hfill),0.0);
+    if(uShowroomMode>0.5){
+        // ---- Luxury Dark Showroom Multi-Spotlight & Studio Clearcoat Lighting ----
+        float a=rough*rough, a2=a*a, k=(rough+1.0)*(rough+1.0)/8.0;
+        // 1) Front-left overhead hero key spotlight
+        vec3 L1=normalize(vec3(0.46, 0.80, 0.44));
+        vec3 H1=normalize(V+L1);
+        float nl1=max(dot(N,L1),0.0), nh1=max(dot(N,H1),0.0);
+        vec3 F1=F0+(1.0-F0)*fresnel5(1.0-max(dot(V,H1),0.0));
+        float d1=nh1*nh1*(a2-1.0)+1.0;
+        float D1=a2/(PI*d1*d1+0.0001);
+        float G1=(nv/(nv*(1.0-k)+k))*(nl1/(nl1*(1.0-k)+k));
+        vec3 spot1=((1.0-F1)*(1.0-metal)*base/PI+F1*D1*G1/max(4.0*nv*nl1,0.001))*nl1*vec3(2.35, 2.42, 2.58);
+
+        // 2) Top-rear overhead roofline/waistline rim spotlight
+        vec3 L2=normalize(vec3(-0.36, 0.84, -0.46));
+        vec3 H2=normalize(V+L2);
+        float nl2=max(dot(N,L2),0.0), nh2=max(dot(N,H2),0.0);
+        vec3 F2=F0+(1.0-F0)*fresnel5(1.0-max(dot(V,H2),0.0));
+        float d2=nh2*nh2*(a2-1.0)+1.0;
+        float D2=a2/(PI*d2*d2+0.0001);
+        float G2=(nv/(nv*(1.0-k)+k))*(nl2/(nl2*(1.0-k)+k));
+        vec3 spot2=((1.0-F2)*(1.0-metal)*base/PI+F2*D2*G2/max(4.0*nv*nl2,0.001))*nl2*vec3(1.55, 1.66, 1.88);
+
+        // 3) Cyan neon wall bounce + subtle warm alcove fill
+        vec3 Lcyan=normalize(vec3(-0.78, 0.22, -0.48));
+        vec3 Lwarm=normalize(vec3(0.76, 0.28, -0.42));
+        float nlC=max(dot(N,Lcyan),0.0), nlW=max(dot(N,Lwarm),0.0);
+        vec3 wallFill=(1.0-metal)*base/PI*(nlC*vec3(0.14, 0.72, 0.98)+nlW*vec3(0.42, 0.34, 0.26));
+
+        // Grounded dark studio ambient
+        vec3 ambient=base*(1.0-metal)*mix(vec3(0.08, 0.10, 0.14), vec3(0.24, 0.28, 0.35), 0.5+0.5*N.y);
+        vec3 reflected=evalShowroomEnv(R, rough, uReflectQuality);
+        float envScale=mix(0.65, 1.15, uReflectQuality);
+        c=(spot1+spot2+wallFill+ambient+reflected*fresnel*(1.0-0.66*rough)*envScale)*ao+emission;
+
+        // Subtle satin-rubber sidewall sheen for vulcanized tires
+        if(rough>0.65 && metal<0.08 && coatVal<0.05){
+            float tireSheen=pow(max(1.0-nv, 0.0001), 2.4)*(0.38+0.62*max(N.y, 0.0));
+            c+=vec3(0.065, 0.082, 0.105)*tireSheen*ao;
+        }
+
+        // Strengthened showroom dual-layer clearcoat lacquer with crisp overhead spotlight ribbons
+        if(coatVal>0.01){
+            float srCoat=clamp(coatVal*1.12, 0.0, 1.0);
+            vec3 coatEnv=evalShowroomEnv(R, 0.055, uReflectQuality);
+            float envLuma=dot(coatEnv, vec3(0.2126, 0.7152, 0.0722));
+            vec3 coatRefl=mix(vec3(envLuma), coatEnv, mix(0.52, 0.92, fGraze));
+            float fCoat=0.045+0.955*fGraze;
+            c+=coatRefl*fCoat*srCoat*mix(0.60, 1.05, uReflectQuality);
+            float cRough=0.068;
+            float ca2=cRough*cRough*cRough*cRough;
+            float cd1=nh1*nh1*(ca2-1.0)+1.0;
+            float cD1=ca2/(PI*cd1*cd1+0.0001);
             float cd2=nh2*nh2*(ca2-1.0)+1.0;
             float cD2=ca2/(PI*cd2*cd2+0.0001);
-            c+=vec3(0.55,0.88,1.25)*cD2*fCoat*fillNl*coatVal*0.18*uReflectQuality;
+            c+=vec3(1.18, 1.22, 1.28)*cD1*fCoat*nl1*srCoat*0.26;
+            c+=vec3(0.95, 1.08, 1.26)*cD2*fCoat*nl2*srCoat*0.22;
+        }
+    }else{
+        // ---- Existing Race Mode Lighting (unchanged) ----
+        vec3 L=normalize(uSun), H=normalize(V+L);
+        float nl=max(dot(N,L),0.0), nh=max(dot(N,H),0.0);
+        vec3 F=F0+(1.0-F0)*fresnel5(1.0-max(dot(V,H),0.0));
+        float a=rough*rough, a2=a*a, d=nh*nh*(a2-1.0)+1.0;
+        float D=a2/(PI*d*d+0.0001), k=(rough+1.0)*(rough+1.0)/8.0;
+        float G=(nv/(nv*(1.0-k)+k))*(nl/(nl*(1.0-k)+k));
+        vec3 direct=((1.0-F)*(1.0-metal)*base/PI+F*D*G/max(4.0*nv*nl,0.001))*nl*vec3(3.35,3.15,2.95);
+        vec3 Lfill=normalize(vec3(-0.42,0.62,-0.66));
+        float fillNl=max(dot(N,Lfill),0.0);
+        vec3 fill=(1.0-metal)*base/PI*fillNl*vec3(0.95,1.08,1.42);
+        vec3 reflected=evalNeonEnv(R, rough, uReflectQuality);
+        vec3 skyLin=max(srgbToLin(uSky),vec3(0.20,0.23,0.36));
+        vec3 ambient=base*(1.0-metal)*mix(vec3(0.24,0.26,0.38),skyLin,0.48+0.28*N.y);
+        float envScale=mix(0.45, 1.05, uReflectQuality);
+        c=(direct+fill+ambient+reflected*fresnel*(1.0-0.62*rough)*envScale)*ao+emission;
+        if(coatVal>0.01){
+            vec3 coatEnv=evalNeonEnv(R, 0.08, uReflectQuality);
+            float envLuma=dot(coatEnv, vec3(0.2126, 0.7152, 0.0722));
+            vec3 coatRefl=mix(vec3(envLuma), coatEnv, mix(0.46, 0.88, fGraze));
+            float fCoat=0.04+0.96*fGraze;
+            c+=coatRefl*fCoat*coatVal*mix(0.45, 0.88, uReflectQuality);
+            float cRough=0.095;
+            float ca2=cRough*cRough*cRough*cRough;
+            float cd=nh*nh*(ca2-1.0)+1.0;
+            float cD=ca2/(PI*cd*cd+0.0001);
+            c+=vec3(1.15,1.08,1.02)*cD*fCoat*nl*coatVal*0.32;
+            if(uReflectQuality>0.4){
+                vec3 Hfill=normalize(V+Lfill);
+                float nh2=max(dot(N,Hfill),0.0);
+                float cd2=nh2*nh2*(ca2-1.0)+1.0;
+                float cD2=ca2/(PI*cd2*cd2+0.0001);
+                c+=vec3(0.55,0.88,1.25)*cD2*fCoat*fillNl*coatVal*0.18*uReflectQuality;
+            }
         }
     }
 
     float alpha=1.0;
     if(mode>1.5 && mode<2.5){
-        float f=0.04+0.96*fGraze;
-        vec3 gEnv=evalNeonEnv(R, 0.06, uReflectQuality);
-        c=mix(vec3(0.018,0.028,0.045),gEnv*1.25,f*0.85+0.15);
-        alpha=0.34+0.62*f;
+        float f=0.055+0.945*fGraze;
+        vec3 gEnv=uShowroomMode>0.5 ? evalShowroomEnv(R, 0.035, uReflectQuality) : evalNeonEnv(R, 0.06, uReflectQuality);
+        vec3 gDark=uShowroomMode>0.5 ? vec3(0.008,0.014,0.022) : vec3(0.018,0.028,0.045);
+        c=mix(gDark, gEnv*(uShowroomMode>0.5 ? 1.15 : 1.25), f*0.86+0.14);
+        alpha=0.38+0.58*f;
     }else if(mode>2.5 && mode<3.5){
-        float f=0.04+0.96*fGraze;
-        vec3 gEnv=evalNeonEnv(R, 0.06, uReflectQuality);
+        float f=0.055+0.945*fGraze;
+        vec3 gEnv=uShowroomMode>0.5 ? evalShowroomEnv(R, 0.035, uReflectQuality) : evalNeonEnv(R, 0.06, uReflectQuality);
         if(uBase.a<0.05){
-            c=gEnv*1.30+emission;
+            c=gEnv*(uShowroomMode>0.5 ? 1.15 : 1.30)+emission;
             alpha=clamp(f*0.58+length(emission)*0.25,0.04,0.68);
         }else{
-            vec3 glassTint=vec3(0.018,0.030,0.046)*max(uBase.rgb,vec3(0.24));
-            c=mix(glassTint,gEnv*1.25,f*0.80+0.18)+emission;
-            alpha=clamp(uBase.a+(1.0-uBase.a)*f*0.74,0.40,0.94);
+            vec3 glassTint=uShowroomMode>0.5
+                ? vec3(0.010,0.016,0.026)*mix(vec3(0.35), max(uBase.rgb, vec3(0.18)), 0.35)
+                : vec3(0.018,0.030,0.046)*max(uBase.rgb,vec3(0.24));
+            c=mix(glassTint, gEnv*(uShowroomMode>0.5 ? 1.18 : 1.25), f*0.82+0.16)+emission;
+            alpha=clamp(uBase.a+(1.0-uBase.a)*f*0.76,0.42,0.95);
         }
     }else if(mode>3.5){
         alpha=clamp(tex4.a*uBase.a,0.0,1.0);
     }
-    c=acesFilmic(c*1.08);
+
+    if(uMirror.x<0.0){
+        float reflH=max(0.0, uMirror.y-vLocal.w);
+        c*=exp(-reflH*0.38);
+    }
+
+    float exposure=uShowroomMode>0.5 ? 0.96 : 1.08;
+    float satBoost=uShowroomMode>0.5 ? 1.07 : 1.16;
+    c=acesFilmic(c*exposure);
     c=pow(max(c,vec3(0.0001)),vec3(1.0/2.2));
     float luma=dot(c,vec3(0.299,0.587,0.114));
-    c=clamp(mix(vec3(luma),c,1.16),0.0,1.0);
-    float fog=clamp((length(vPos)-uFog.x)/max(uFog.y-uFog.x,1.0),0.0,1.0);
-    gl_FragColor=vec4(mix(c,uFogColor,fog*fog),alpha);
+    c=clamp(mix(vec3(luma),c,satBoost),0.0,1.0);
+    if(uShowroomMode<0.5){
+        float fog=clamp((length(vPos)-uFog.x)/max(uFog.y-uFog.x,1.0),0.0,1.0);
+        c=mix(c,uFogColor,fog*fog);
+    }
+    gl_FragColor=vec4(c,alpha);
 })GLSL";
 
 static bool readAssetBytes(AAssetManager* assets, const char* path, std::vector<unsigned char>& out) {
@@ -442,6 +567,8 @@ void CarAsset::cacheUniforms() {
     u.tint = loc("uTint");
     u.alphaMode = loc("uAlphaMode");
     u.reflectQuality = loc("uReflectQuality");
+    u.showroomMode = loc("uShowroomMode");
+    u.mirror = loc("uMirror");
     const char* samplerNames[] = { "uBaseTex", "uORM", "uNormal", "uEmissiveTex", "uCoatTex" };
     for (int i = 0; i < 5; i++) u.samplers[i] = loc(samplerNames[i]);
 }
@@ -471,6 +598,7 @@ bool CarAsset::load(AAssetManager* assets) {
         "models/XiaomiSU7.glb", "XiaomiSU7",
         { "Paint1Mtl", nullptr },
         { "Mesh3Mtl", nullptr, nullptr, nullptr },
+        { "Mesh1Mtl", nullptr, nullptr, nullptr },
         { "Mesh62Mtl", "Mesh61Mtl", nullptr, nullptr },
         { "Mesh19Mtl", nullptr, nullptr, nullptr },
         nullptr,
@@ -480,6 +608,7 @@ bool CarAsset::load(AAssetManager* assets) {
         "models/LynkCo08.glb", "LynkCo08",
         { "Paint1Mtl", nullptr },
         { "RimMtl", nullptr, nullptr, nullptr },
+        { "TireMtl", nullptr, nullptr, nullptr },
         { "HeadlightMtl", nullptr, nullptr, nullptr },
         { "TaillightMtl", nullptr, nullptr, nullptr },
         nullptr,
@@ -489,6 +618,7 @@ bool CarAsset::load(AAssetManager* assets) {
         "models/Ferrari458-race.glb", "Ferrari458-race",
         { "Rosso__natural_clearcoat", "Intake__shaded_return" },
         { "Paris__anthracite", "Paris__diamond_cut", "Giallo__wheel_enamel", "Decal__rim_black" },
+        { "Tires", "P_Zero__vulcanised_rubber", "Rubber__Pirelli", "Rubber__P_Zero" },
         { "LED_bianco", "Bi-Xenon__glass", "Projector_Glass", "Turn_Signal_LED" },
         { "Rosso_LED", "LED_core", nullptr, nullptr },
         nullptr,
@@ -497,6 +627,7 @@ bool CarAsset::load(AAssetManager* assets) {
     static const LoadProfile TOY_PROFILE = {
         "models/ToyCar.glb", "ToyCar",
         { "ToyCar", nullptr },
+        { nullptr, nullptr, nullptr, nullptr },
         { nullptr, nullptr, nullptr, nullptr },
         { nullptr, nullptr, nullptr, nullptr },
         { nullptr, nullptr, nullptr, nullptr },
@@ -534,6 +665,7 @@ bool CarAsset::ensureFerrariPreview(AAssetManager* assets) {
         "models/Ferrari458-preview.glb", "Ferrari458-preview",
         { "Rosso__natural_clearcoat", "Intake__shaded_return" },
         { "Paris__anthracite", "Paris__diamond_cut", "Giallo__wheel_enamel", "Decal__rim_black" },
+        { "Tires", "P_Zero__vulcanised_rubber", "Rubber__Pirelli", "Rubber__P_Zero" },
         { "LED_bianco", "Bi-Xenon__glass", "Projector_Glass", "Turn_Signal_LED" },
         { "Rosso_LED", "LED_core", nullptr, nullptr },
         nullptr,
@@ -709,13 +841,25 @@ bool CarAsset::loadVehicleProfile(AAssetManager* assets, const LoadProfile& prof
         if (matchesAny(material->name, profile.paintMaterials, 2)) {
             part.paintMode = profile.paintMode;
             if (profile.paintMode == PaintMode::ReplaceBase) {
-                part.metallic = std::max(part.metallic, 0.22f);
-                part.roughness = std::clamp(part.roughness, 0.16f, 0.26f);
-                part.clearcoat = std::max(part.clearcoat, 0.85f);
+                part.metallic = std::max(part.metallic, 0.26f);
+                part.roughness = std::clamp(part.roughness, 0.14f, 0.24f);
+                part.clearcoat = std::max(part.clearcoat, 0.90f);
             }
         }
         if (matchesAny(material->name, profile.rimMaterials, 4)) {
             part.isRim = true;
+            // Ensure stock alloy rims (e.g. SU7 Mesh3Mtl with raw 0/0 PBR factors) read as machined metal
+            if (part.metallic < 0.30f) part.metallic = 0.86f;
+            if (part.roughness < 0.08f) part.roughness = 0.20f;
+            else part.roughness = std::clamp(part.roughness, 0.14f, 0.32f);
+            part.clearcoat = std::max(part.clearcoat, 0.35f);
+        }
+        if (matchesAny(material->name, profile.tireMaterials, 4)) {
+            part.isTire = true;
+            // Calibrate rubber tires to satin-matte vulcanized finish (never glossy plastic)
+            part.metallic = 0.f;
+            part.roughness = std::clamp(part.roughness < 0.65f ? 0.78f : part.roughness, 0.72f, 0.88f);
+            part.clearcoat = 0.f;
         }
         if (matchesAny(material->name, profile.headlightMaterials, 4)) {
             part.isHeadlight = true;
@@ -1365,7 +1509,10 @@ void CarAsset::draw(const Renderer& r, const Mat4& root, const CarCustom::Config
                     float wheelSpin, bool showPlate, bool glassPass,
                     const CarCustom::InteractState* interact,
                     bool usePreviewModel,
-                    float reflectQuality) const {
+                    float reflectQuality,
+                    bool showroomMode,
+                    float mirrorFlip,
+                    float mirrorPlaneY) const {
     if (!ready()) return;
     const CarCustom::Config cfg = CarCustom::sanitize(rawCfg);
     const MeshBundle* bundle = resolveBundle(cfg.bodyModel, usePreviewModel);
@@ -1408,6 +1555,8 @@ void CarAsset::draw(const Renderer& r, const Mat4& root, const CarCustom::Config
     glUniform3f(u.paint2, paint2.r, paint2.g, paint2.b);
     glUniform3f(u.wheelTint, wheelCol.r, wheelCol.g, wheelCol.b);
     if (u.reflectQuality >= 0) glUniform1f(u.reflectQuality, clampf(reflectQuality, 0.f, 1.f));
+    if (u.showroomMode >= 0) glUniform1f(u.showroomMode, showroomMode ? 1.f : 0.f);
+    if (u.mirror >= 0) glUniform2f(u.mirror, mirrorFlip < 0.f ? -1.f : 1.f, mirrorPlaneY);
     for (int i = 0; i < 5; i++) glUniform1i(u.samplers[i], i);
 
     if (!glassPass) {

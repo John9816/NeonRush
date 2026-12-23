@@ -28,12 +28,15 @@ public:
     void updatePlateTexture(const uint8_t* rgba, int w, int h);
 
     // Draw a vehicle with full workshop customization, wheel roll, interactive door/hood/trunk
-    // open animations, headlight switch, and quality-scaled procedural neon environment reflections.
+    // open animations, headlight switch, quality-scaled reflections, and optional showroom / mirror mode.
     void draw(const Renderer& renderer, const Mat4& root, const CarCustom::Config& cfg,
               float wheelSpin, bool showPlate, bool glassPass,
               const CarCustom::InteractState* interact = nullptr,
               bool usePreviewModel = false,
-              float reflectQuality = 1.f) const;
+              float reflectQuality = 1.f,
+              bool showroomMode = false,
+              float mirrorFlip = 1.f,
+              float mirrorPlaneY = -100.f) const;
 
     // Convenience overload for default/AI vehicles (solid paint, stock rims, rolling wheels).
     void draw(const Renderer& renderer, const Mat4& root, int bodyModel, Color paint,
@@ -69,6 +72,7 @@ private:
         bool hasAO = false;
         bool transparent = false;
         bool isRim = false;
+        bool isTire = false;
         bool isHeadlight = false;
         bool isTaillight = false;
         AlphaStyle alphaStyle = AlphaStyle::Opaque;
@@ -88,7 +92,7 @@ private:
         GLint paint = -1, paint2 = -1, wrapStyle = -1, wheelTint = -1;
         GLint base = -1, emissive = -1, material = -1;
         GLint uv = -1, normalScale = -1, tint = -1, alphaMode = -1;
-        GLint reflectQuality = -1;
+        GLint reflectQuality = -1, showroomMode = -1, mirror = -1;
         GLint samplers[5] = { -1, -1, -1, -1, -1 };
     };
 
@@ -97,6 +101,7 @@ private:
         const char* label;
         const char* paintMaterials[2];
         const char* rimMaterials[4];
+        const char* tireMaterials[4];
         const char* headlightMaterials[4];
         const char* taillightMaterials[4];
         const char* excludeNode;

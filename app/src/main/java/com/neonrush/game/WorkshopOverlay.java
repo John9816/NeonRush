@@ -40,13 +40,13 @@ final class WorkshopOverlay extends LinearLayout {
         void onImmersiveRestoreRequested();
     }
 
-    private static final int COLOR_PANEL_TOP = 0xD80D162C;
-    private static final int COLOR_PANEL_DOCK = 0xEC0B1428;
-    private static final int COLOR_CARD = 0xE014223D;
-    private static final int COLOR_CARD_SELECTED = 0xFF1A3A63;
-    private static final int COLOR_BORDER = 0xFF3A5C88;
-    private static final int COLOR_ACCENT = 0xFF1A8CFF;
-    private static final int COLOR_CYAN = 0xFF00EAFF;
+    private static final int COLOR_PANEL_TOP = 0xB8080D16;
+    private static final int COLOR_PANEL_DOCK = 0xCC070C14;
+    private static final int COLOR_CARD = 0xD8111A29;
+    private static final int COLOR_CARD_SELECTED = 0xFF153452;
+    private static final int COLOR_BORDER = 0xFF2D4866;
+    private static final int COLOR_ACCENT = 0xFF1478D4;
+    private static final int COLOR_CYAN = 0xFF4AF0FF;
     private static final int COLOR_MAGENTA = 0xFFFF38C4;
     private static final int COLOR_AMBER = 0xFFFFC82E;
     private static final int COLOR_WHITE = 0xFFF5F8FF;

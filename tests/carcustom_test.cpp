@@ -1,8 +1,65 @@
-// Native unit tests for workshop customization sanitization, palettes, and mount geometry.
+// Native unit tests for workshop customization sanitization, palettes, mount geometry,
+// quality budgets, and procedural luxury showroom geometry & planar mirror invariants.
 #include "../app/src/main/cpp/carcustom.h"
 #include <cassert>
 #include <cmath>
 #include <cstdio>
+#include <vector>
+
+// Minimal host-only geometry types matching glrender.h so workshop.h can be tested without GLES2.
+static constexpr float PI_F = 3.14159265358979f;
+struct Color { float r, g, b, a; };
+struct Mat4 {
+    float m[16];
+    static Mat4 identity() { Mat4 r{}; r.m[0] = r.m[5] = r.m[10] = r.m[15] = 1.f; return r; }
+    static Mat4 translate(float x, float y, float z) { Mat4 r = identity(); r.m[12] = x; r.m[13] = y; r.m[14] = z; return r; }
+    static Mat4 scale(float x, float y, float z) { Mat4 r = identity(); r.m[0] = x; r.m[5] = y; r.m[10] = z; return r; }
+    static Mat4 mul(const Mat4& a, const Mat4& b) {
+        Mat4 r{};
+        for (int c = 0; c < 4; c++)
+            for (int row = 0; row < 4; row++) {
+                float s = 0.f;
+                for (int k = 0; k < 4; k++) s += a.m[k * 4 + row] * b.m[c * 4 + k];
+                r.m[c * 4 + row] = s;
+            }
+        return r;
+    }
+};
+struct MeshBatch {
+    std::vector<float> v;
+    void clear() { v.clear(); }
+    bool empty() const { return v.empty(); }
+    void vert(float x, float y, float z, float nx, float ny, float nz, Color c) {
+        v.push_back(x); v.push_back(y); v.push_back(z);
+        v.push_back(nx); v.push_back(ny); v.push_back(nz);
+        v.push_back(c.r); v.push_back(c.g); v.push_back(c.b); v.push_back(c.a);
+    }
+    void tri(float ax, float ay, float az, float bx, float by, float bz,
+             float cx, float cy, float cz, float nx, float ny, float nz, Color c) {
+        vert(ax, ay, az, nx, ny, nz, c);
+        vert(bx, by, bz, nx, ny, nz, c);
+        vert(cx, cy, cz, nx, ny, nz, c);
+    }
+    void quad3(const float* a, const float* b, const float* c, const float* d, Color cc) {
+        float ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2];
+        float vx = d[0] - a[0], vy = d[1] - a[1], vz = d[2] - a[2];
+        float nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+        float l = sqrtf(nx * nx + ny * ny + nz * nz); if (l < 1e-7f) l = 1.f;
+        nx /= l; ny /= l; nz /= l;
+        tri(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2], nx, ny, nz, cc);
+        tri(a[0], a[1], a[2], c[0], c[1], c[2], d[0], d[1], d[2], nx, ny, nz, cc);
+    }
+    void quadN(const float* a, const float* na, const float* b, const float* nb,
+               const float* c, const float* nc, const float* d, const float* nd, Color cc) {
+        vert(a[0], a[1], a[2], na[0], na[1], na[2], cc);
+        vert(b[0], b[1], b[2], nb[0], nb[1], nb[2], cc);
+        vert(c[0], c[1], c[2], nc[0], nc[1], nc[2], cc);
+        vert(a[0], a[1], a[2], na[0], na[1], na[2], cc);
+        vert(c[0], c[1], c[2], nc[0], nc[1], nc[2], cc);
+        vert(d[0], d[1], d[2], nd[0], nd[1], nd[2], cc);
+    }
+};
+#include "../app/src/main/cpp/workshop.h"
 
 static void testSanitizeBounds() {
     CarCustom::Config dirty;
@@ -137,12 +194,93 @@ static void testQualityBudgets() {
     assert(CarCustom::qualityBudget(99).maxParticles == hi.maxParticles);
 }
 
+static void testWorkshopQualityAndShowroom() {
+    const auto wLo = CarCustom::workshopQuality(CarCustom::QUALITY_LOW);
+    const auto wMed = CarCustom::workshopQuality(CarCustom::QUALITY_MEDIUM);
+    const auto wHi = CarCustom::workshopQuality(CarCustom::QUALITY_HIGH);
+    assert(!wLo.enablePlanarReflection && wMed.enablePlanarReflection && wHi.enablePlanarReflection);
+    assert(!wLo.detailedShowroom && wMed.detailedShowroom && wHi.detailedShowroom);
+    assert(!wMed.mirrorUseHighPoly && wHi.mirrorUseHighPoly);
+    assert(wLo.reflectQuality < wMed.reflectQuality && wMed.reflectQuality < wHi.reflectQuality);
+    assert(wLo.floorAlphaMin >= 0.99f && wHi.floorAlphaMin < wMed.floorAlphaMin);
+    assert(CarCustom::workshopQuality(-3).enablePlanarReflection == wLo.enablePlanarReflection);
+    assert(CarCustom::workshopQuality(42).mirrorUseHighPoly == wHi.mirrorUseHighPoly);
+
+    // Mirror matrix across FLOOR_Y must reflect points accurately and be its own inverse.
+    const Mat4 M = Workshop::mirrorMatrix(Workshop::FLOOR_Y);
+    const Mat4 M2 = Mat4::mul(M, M);
+    for (int i = 0; i < 16; i++) {
+        float expected = (i % 5 == 0) ? 1.f : 0.f;
+        assert(fabsf(M2.m[i] - expected) < 1e-5f);
+    }
+    float pOut[3];
+    Workshop::xformPt(M, 1.25f, 0.75f, -2.10f, pOut);
+    assert(fabsf(pOut[0] - 1.25f) < 1e-5f);
+    assert(fabsf(pOut[1] - (2.f * Workshop::FLOOR_Y - 0.75f)) < 1e-5f);
+    assert(fabsf(pOut[2] - (-2.10f)) < 1e-5f);
+
+    // Camera max orbit must stay strictly inside walls and below central ceiling & soffit.
+    const float maxCamHoriz = cosf(Workshop::MAX_PITCH) * Workshop::MAX_DIST;
+    const float maxCamY = Workshop::TARGET_Y + sinf(Workshop::MAX_PITCH) * Workshop::MAX_DIST + Workshop::CAM_Y_BIAS;
+    assert(Workshop::MAX_DIST < Workshop::ROOM_HALF - 2.0f);
+    assert(maxCamHoriz < Workshop::SOFFIT_INNER - 1.0f);
+    assert(maxCamY < Workshop::CEIL_MAIN_Y - 0.35f);
+
+    // Build showroom meshes for low and high detail; verify low-poly budget & mirrored bounds.
+    MeshBatch opLo, flLo, mrLo, opHi, flHi, mrHi;
+    Workshop::buildShowroomOpaque(opLo, false);
+    Workshop::buildShowroomFloorAndDeck(flLo, false);
+    Workshop::buildShowroomMirrorProps(mrLo, false);
+    Workshop::buildShowroomOpaque(opHi, true);
+    Workshop::buildShowroomFloorAndDeck(flHi, true);
+    Workshop::buildShowroomMirrorProps(mrHi, true);
+
+    const size_t trisOpLo = opLo.v.size() / 30;
+    const size_t trisOpHi = opHi.v.size() / 30;
+    const size_t trisFlHi = flHi.v.size() / 30;
+    const size_t trisMrHi = mrHi.v.size() / 30;
+    assert(trisOpLo > 100 && trisOpLo < trisOpHi);
+    assert(trisOpHi + trisFlHi + trisMrHi < 3000); // stays very lightweight on mid-range mobile GPUs
+
+    auto verifyBatch = [](const MeshBatch& mb) {
+        assert(mb.v.size() % 30 == 0);
+        for (size_t i = 0; i < mb.v.size(); i += 10) {
+            for (int k = 0; k < 10; k++) assert(std::isfinite(mb.v[i + k]));
+            float nl = sqrtf(mb.v[i + 3] * mb.v[i + 3] + mb.v[i + 4] * mb.v[i + 4] + mb.v[i + 5] * mb.v[i + 5]);
+            assert(nl > 0.9f && nl < 1.1f);
+        }
+    };
+    verifyBatch(opLo); verifyBatch(flLo); verifyBatch(mrLo);
+    verifyBatch(opHi); verifyBatch(flHi); verifyBatch(mrHi);
+
+    // Every mirrored showroom prop vertex must lie at or below FLOOR_Y + 2mm (zero leak above floor).
+    for (size_t i = 0; i < mrHi.v.size(); i += 10) {
+        assert(mrHi.v[i + 1] <= Workshop::FLOOR_Y + 0.002f);
+    }
+
+    // Contact shadows for all 3 vehicles: valid triangles, safe 16-bit depth lift above turntable, feathered edges.
+    for (int body = 0; body < CarCustom::BODY_COUNT; body++) {
+        MeshBatch sh;
+        Workshop::buildWorkshopContactShadow(sh, Mat4::identity(), body);
+        assert(sh.v.size() > 0 && sh.v.size() % 30 == 0);
+        bool sawOpaqueCenter = false, sawZeroEdge = false;
+        for (size_t i = 0; i < sh.v.size(); i += 10) {
+            assert(sh.v[i + 1] > Workshop::TURNTABLE_TOP_Y + 0.005f);
+            assert(sh.v[i + 1] < 0.02f);
+            if (sh.v[i + 9] > 0.7f) sawOpaqueCenter = true;
+            if (sh.v[i + 9] < 0.001f) sawZeroEdge = true;
+        }
+        assert(sawOpaqueCenter && sawZeroEdge);
+    }
+}
+
 int main() {
     testSanitizeBounds();
     testPalettesDistinct();
     testVehicleMountsSanity();
     testVehicleInteractAndAnimation();
     testQualityBudgets();
+    testWorkshopQualityAndShowroom();
     std::printf("carcustom_test: ALL PASSED\n");
     return 0;
 }

@@ -25,6 +25,7 @@
 #include "racemechanics.h"
 #include "font.h"
 #include "citylayout.h"
+#include "workshop.h"
 
 #define LOG_TAG "ApexCircuit"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
@@ -413,14 +414,15 @@ struct Game {
     std::vector<uint8_t> plateRgba;
     int plateW = 0, plateH = 0;
     bool plateTexDirty = false;
-    float wsYaw = 0.62f;         // showcase orbit azimuth (0 = front, PI = rear)
-    float wsPitch = 0.22f;       // showcase elevation angle
-    float wsDist = 5.55f;        // showcase zoom distance [3.35, 8.20]
-    float wsTargetYaw = 0.62f;
+    float wsYaw = Workshop::DEFAULT_YAW;         // showcase orbit azimuth (0 = front, PI = rear)
+    float wsPitch = Workshop::DEFAULT_PITCH;     // showcase elevation angle
+    float wsDist = Workshop::DEFAULT_DIST;       // showcase zoom distance [3.35, 8.20]
+    float wsTargetYaw = Workshop::DEFAULT_YAW;
     bool wsUseTargetYaw = false;
     float wsAutoDelay = 0.f;
     bool wsShowExhaust = false;
     int qualityTier = CarCustom::QUALITY_HIGH;
+    int showroomBuiltQuality = -1;
     float fpsSmooth = 60.f;
 
     void clearPools() {
@@ -493,6 +495,7 @@ struct Game {
 
     void init() {
         r.init();
+        showroomBuiltQuality = -1;
         initTrackDefs();
         popups.reserve(16);
         buildTrack(0);
@@ -543,12 +546,12 @@ struct Game {
     void enterWorkshop() {
         controls.store(0);
         state = ST_WORKSHOP;
-        wsYaw = 0.62f;
-        wsPitch = 0.22f;
-        wsDist = 5.55f;
-        wsTargetYaw = 0.62f;
+        wsYaw = Workshop::DEFAULT_YAW;
+        wsPitch = Workshop::DEFAULT_PITCH;
+        wsDist = Workshop::DEFAULT_DIST;
+        wsTargetYaw = Workshop::DEFAULT_YAW;
         wsUseTargetYaw = false;
-        wsAutoDelay = 0.f;
+        wsAutoDelay = 3.5f;
         wsShowExhaust = false;
         wsInteract = {};
     }
@@ -563,13 +566,13 @@ struct Game {
     void workshopDrag(float dxRad, float dyRad) {
         if (!std::isfinite(dxRad) || !std::isfinite(dyRad)) return;
         wsYaw += dxRad;
-        wsPitch = clampf(wsPitch + dyRad, 0.06f, 0.56f);
+        wsPitch = clampf(wsPitch + dyRad, Workshop::MIN_PITCH, Workshop::MAX_PITCH);
         wsUseTargetYaw = false;
         wsAutoDelay = 4.0f;
     }
     void workshopZoom(float delta) {
         if (!std::isfinite(delta)) return;
-        wsDist = clampf(wsDist + delta, 3.35f, 8.20f);
+        wsDist = clampf(wsDist + delta, Workshop::MIN_DIST, Workshop::MAX_DIST);
         wsAutoDelay = std::max(wsAutoDelay, 2.0f);
     }
     void workshopInteract(bool doors, bool hood, bool trunk, bool lights) {
@@ -584,14 +587,14 @@ struct Game {
     }
     void workshopFocus(int tabIndex) {
         // Nudge showcase camera toward the most informative angle for each tab (user drag overrides).
-        float target = 0.62f; // front 3/4 for body / paint / wrap
+        float target = Workshop::DEFAULT_YAW;   // front 3/4 for body / paint / wrap
         if (tabIndex == 3) target = 2.48f;      // spoiler -> rear 3/4
         else if (tabIndex == 4) target = 1.38f; // wheels -> side 3/4
         else if (tabIndex == 5) target = 2.30f; // lights & exhaust -> low rear 3/4
         else if (tabIndex == 6) target = 3.05f; // plate -> rear close view
         wsTargetYaw = target;
         wsUseTargetYaw = true;
-        wsAutoDelay = 2.8f;
+        wsAutoDelay = 3.2f;
     }
     void setPlayerCustom(const CarCustom::Config& cfg) {
         playerCustom = CarCustom::sanitize(cfg);
@@ -703,7 +706,7 @@ struct Game {
         } else if (wsAutoDelay > 0.f) {
             wsAutoDelay = std::max(0.f, wsAutoDelay - dt);
         } else {
-            wsYaw += dt * 0.28f;
+            wsYaw += dt * Workshop::AUTO_ORBIT_SPEED;
         }
         if (wsYaw > 2.f * PI) wsYaw -= 2.f * PI;
         if (wsYaw < -2.f * PI) wsYaw += 2.f * PI;
@@ -1441,25 +1444,37 @@ struct Game {
         if (playerCustom.bodyModel == CarCustom::BODY_FERRARI458 && assetMgr) {
             carAsset.ensureFerrariPreview(assetMgr);
         }
+
+        const CarCustom::WorkshopQuality wsQual = CarCustom::workshopQuality(qualityTier);
+        if (showroomBuiltQuality != qualityTier) {
+            MeshBatch srOpaque, srFloor, srMirror;
+            Workshop::buildShowroomOpaque(srOpaque, wsQual.detailedShowroom);
+            Workshop::buildShowroomFloorAndDeck(srFloor, wsQual.detailedShowroom);
+            Workshop::buildShowroomMirrorProps(srMirror, wsQual.detailedShowroom);
+            r.uploadShowroomMeshes(srOpaque, srFloor, srMirror);
+            showroomBuiltQuality = qualityTier;
+        }
+
         const float aspect = float(r.W) / float(r.H);
-        const float fov = 44.f;
+        const float fov = 42.f;
         const float dist = wsDist;
-        const float tgtX = 0.f, tgtY = 0.44f, tgtZ = 0.f;
+        const float tgtX = 0.f, tgtY = Workshop::TARGET_Y, tgtZ = 0.f;
         const float cp = cosf(wsPitch), sp = sinf(wsPitch);
         const float ex = sinf(wsYaw) * cp * dist;
-        const float ey = tgtY + sp * dist + 0.18f;
+        const float ey = tgtY + sp * dist + Workshop::CAM_Y_BIAS;
         const float ez = cosf(wsYaw) * cp * dist;
 
-        r.sunDir[0] = 0.45f; r.sunDir[1] = 0.72f; r.sunDir[2] = 0.52f;
-        r.skyZenith = col(0x0B122E);
-        r.skyMid = col(0x1E2A56);
-        r.skyHorizon = col(0x3E5288);
-        r.fogColor = col(0x121933);
-        r.fogStart = 28.f;
-        r.fogEnd = 85.f;
+        r.sunDir[0] = 0.46f; r.sunDir[1] = 0.80f; r.sunDir[2] = 0.44f;
+        r.skyZenith = col(0x0A0E16);
+        r.skyMid = col(0x121924);
+        r.skyHorizon = col(0x1C2838);
+        r.fogColor = col(0x0B1018);
+        r.fogStart = 35.f;
+        r.fogEnd = 90.f;
         r.skyTime = time;
 
-        Mat4 proj = Mat4::perspective(fov, aspect, 0.2f, 120.f);
+        // Tight near/far planes maximize 16-bit depth precision inside the enclosed 24m showroom.
+        Mat4 proj = Mat4::perspective(fov, aspect, 0.30f, 42.f);
         Mat4 view = Mat4::lookAt(ex, ey, ez, tgtX, tgtY, tgtZ, 0.f, 1.f, 0.f);
         Mat4 vp = Mat4::mul(proj, view);
 
@@ -1475,61 +1490,18 @@ struct Game {
         r.setCamera(vp, camArr, rightArr, upArr, fwdArr, tanf(fov * 0.5f * PI / 180.f), aspect);
 
         r.begin();
-        // ---- dark neon showroom floor + turntable plinth ----
-        const Color floorCol = col(0x111624);
-        const Color deckTop = col(0x1C2334);
-        const Color deckEdge = col(0x131826);
-        const Color ringCyan = colEmissive(0x20D8FF, 0.96f);
-        const Color ringMag = colEmissive(0xEC3EA4, 0.92f);
-        const Color gridLine = colEmissive(0x1A3452, 0.55f);
-        {
-            const float fS = 24.f;
-            float A[3] = { -fS, -0.10f, -fS }, B[3] = { fS, -0.10f, -fS }, C[3] = { fS, -0.10f, fS }, D[3] = { -fS, -0.10f, fS };
-            r.mesh.quad3(A, D, C, B, floorCol);
-            // Subtle floor grid strips
-            for (int g = -5; g <= 5; g++) {
-                float p = float(g) * 2.8f;
-                r.mesh.box(Mat4::identity(), p - 0.025f, -0.095f, -15.f, p + 0.025f, -0.090f, 15.f, gridLine);
-                r.mesh.box(Mat4::identity(), -15.f, -0.095f, p - 0.025f, 15.f, -0.090f, p + 0.025f, gridLine);
-            }
-            // Circular turntable platform (top at Y = -0.002 so tires touch Y = 0 cleanly)
-            const int segs = 36;
-            const float rad = 3.15f;
-            const float rimOut = 3.24f;
-            const float topY = -0.002f, botY = -0.10f;
-            for (int s = 0; s < segs; s++) {
-                float a0 = 2.f * PI * float(s) / float(segs);
-                float a1 = 2.f * PI * float(s + 1) / float(segs);
-                float x0 = cosf(a0), z0 = sinf(a0);
-                float x1 = cosf(a1), z1 = sinf(a1);
-                r.mesh.tri(0.f, topY, 0.f, x1 * rad, topY, z1 * rad, x0 * rad, topY, z0 * rad, 0.f, 1.f, 0.f, deckTop);
-                // Glowing bevel ring around turntable edge
-                float R0[3] = { x0 * rad, topY, z0 * rad };
-                float R1[3] = { x1 * rad, topY, z1 * rad };
-                float R2[3] = { x1 * rimOut, topY - 0.015f, z1 * rimOut };
-                float R3[3] = { x0 * rimOut, topY - 0.015f, z0 * rimOut };
-                r.mesh.quad3(R0, R1, R2, R3, (s % 2 == 0) ? ringCyan : colMix(ringCyan, ringMag, 0.35f));
-                // Side apron
-                float S0[3] = { x0 * rimOut, botY, z0 * rimOut };
-                float S1[3] = { x1 * rimOut, botY, z1 * rimOut };
-                r.mesh.quad3(R3, R2, S1, S0, deckEdge);
-            }
-            // Backdrop cyber garage light columns
-            const float pDist = 9.5f;
-            for (int k = 0; k < 6; k++) {
-                float ang = float(k) * (2.f * PI / 6.f) + 0.52f;
-                float px = cosf(ang) * pDist, pz = sinf(ang) * pDist;
-                Mat4 pm = Mat4::mul(Mat4::translate(px, -0.1f, pz), Mat4::rotY(-ang));
-                r.mesh.box(pm, -0.28f, 0.f, -0.28f, 0.28f, 5.5f, 0.28f, col(0x141926));
-                r.mesh.box(pm, -0.32f, 0.4f, -0.06f, -0.26f, 5.1f, 0.06f, (k % 2 == 0) ? ringCyan : ringMag);
-            }
+        const Mat4 carRoot = Mat4::identity();
+        const Mat4 mirrorRoot = Workshop::mirrorMatrix(Workshop::FLOOR_Y);
+        const CarAsset::ModelKind kind = carAsset.resolvedKind(playerCustom.bodyModel);
+
+        if (!carAsset.ready()) {
+            buildCarMesh(r.mesh, carRoot, col(playerCustom.paintRgb), col(0xE8ECEF), 0, wsInteract.lightsOn);
         }
 
-        const Mat4 carRoot = Mat4::identity();
-        if (!carAsset.ready()) {
-            buildCarMesh(r.mesh, carRoot, col(playerCustom.paintRgb), col(0xE8ECEF), 0, true);
-        }
-        buildCarShadow(r.alphaFxMesh, carRoot);
+        // Grounded soft chassis AO + 4 per-tire contact shadows tailored to current vehicle mounts
+        Workshop::buildWorkshopContactShadow(r.alphaFxMesh, carRoot, playerCustom.bodyModel);
+
+        // Real car additive FX (underglow, showroom headlight flares/beams, exhaust flames)
         if (playerCustom.underglowColor > 0) {
             buildUnderglow(r.fxMesh, carRoot, CarCustom::underglowRgb(playerCustom.underglowColor), time);
         }
@@ -1537,68 +1509,149 @@ struct Game {
             buildWorkshopHeadlights(r.fxMesh, carRoot, playerCustom.bodyModel);
         }
         if (wsShowExhaust) {
-            const CarAsset::ModelKind kind = carAsset.resolvedKind(playerCustom.bodyModel);
             buildNitroFlame(r.fxMesh, carRoot, 48.f, time, 0, kind, CarCustom::exhaustPalette(playerCustom.exhaustColor), 1.25f);
         }
 
-        const float wsReflect = std::max(0.65f, CarCustom::qualityBudget(qualityTier).reflectionQuality);
-        r.uploadMesh();
-        r.drawDynamicWorld(Mat4::identity());
-        if (carAsset.ready()) {
-            carAsset.draw(r, carRoot, playerCustom, 0.f, true, false, &wsInteract, true, wsReflect);
-            r.drawAlphaFx();
-            carAsset.draw(r, carRoot, playerCustom, 0.f, true, true, &wsInteract, true, wsReflect);
-        } else {
-            r.drawAlphaFx();
+        // Mirrored car additive FX for Pass 1 planar floor reflection (attenuated for natural floor absorption)
+        if (wsQual.enablePlanarReflection) {
+            if (playerCustom.underglowColor > 0) {
+                buildUnderglow(r.mirrorFxMesh, mirrorRoot, CarCustom::underglowRgb(playerCustom.underglowColor), time);
+            }
+            if (wsInteract.lightsOn) {
+                buildWorkshopHeadlights(r.mirrorFxMesh, mirrorRoot, playerCustom.bodyModel);
+            }
+            if (wsShowExhaust) {
+                buildNitroFlame(r.mirrorFxMesh, mirrorRoot, 48.f, time, 0, kind, CarCustom::exhaustPalette(playerCustom.exhaustColor), 1.25f);
+            }
+            for (size_t i = 9; i < r.mirrorFxMesh.v.size(); i += 10) {
+                r.mirrorFxMesh.v[i] *= 0.55f;
+            }
         }
+
+        r.uploadMesh();
+
+        // ---- Pass 0: Clear enclosed dark showroom framebuffer ----
+        r.beginShowroomFrame();
+
+        // ---- Pass 1: Planar Mirror Reflection (Medium & High tiers; skipped on Low for FPS) ----
+        if (wsQual.enablePlanarReflection) {
+            glFrontFace(GL_CW);
+            // 1a. Mirrored showroom cyan neon wall strips, ceiling tubes, pillars & turntable LED ring
+            r.drawShowroomVbo(r.showroomMirrorVbo, r.showroomMirrorCount, Mat4::identity(),
+                              false, wsQual.floorAlphaMin, wsQual.floorAlphaMax, wsQual.deckAlpha,
+                              -1.f, Workshop::FLOOR_Y, wsQual.reflectQuality);
+            // 1b. Mirrored vehicle (keeps open doors/hood/trunk, spoiler, custom rims & 3D plate identical!)
+            if (carAsset.ready()) {
+                const bool panelsAnimating = (wsInteract.doorAnim > 1e-4f ||
+                                              wsInteract.hoodAnim > 1e-4f ||
+                                              wsInteract.trunkAnim > 1e-4f);
+                const bool mirrorHighPoly = wsQual.mirrorUseHighPoly || panelsAnimating;
+                carAsset.draw(r, mirrorRoot, playerCustom, 0.f, true, false, &wsInteract,
+                              mirrorHighPoly, wsQual.reflectQuality, true, -1.f, Workshop::FLOOR_Y);
+                carAsset.draw(r, mirrorRoot, playerCustom, 0.f, true, true, &wsInteract,
+                              mirrorHighPoly, wsQual.reflectQuality, true, -1.f, Workshop::FLOOR_Y);
+            } else {
+                r.drawDynamicMeshOnly(mirrorRoot);
+            }
+            // 1c. Mirrored additive FX (underglow, headlights, exhaust)
+            r.drawMirrorFx();
+            glFrontFace(GL_CCW);
+            // Clear ONLY depth so Pass 2 floor blends cleanly over the reflected color buffer
+            glClear(GL_DEPTH_BUFFER_BIT);
+        }
+
+        // ---- Pass 2: Semi-transparent polished dark showroom floor + brushed circular turntable deck ----
+        r.drawShowroomVbo(r.showroomFloorVbo, r.showroomFloorCount, Mat4::identity(),
+                          wsQual.enablePlanarReflection,
+                          wsQual.floorAlphaMin, wsQual.floorAlphaMax, wsQual.deckAlpha,
+                          1.f, Workshop::FLOOR_Y, wsQual.reflectQuality);
+
+        // ---- Pass 3: Opaque showroom enclosure (dark walls, cyan neon strips, pillars, alcove, ceiling, turntable rim) ----
+        r.drawShowroomVbo(r.showroomOpaqueVbo, r.showroomOpaqueCount, Mat4::identity(),
+                          false, wsQual.floorAlphaMin, wsQual.floorAlphaMax, wsQual.deckAlpha,
+                          1.f, Workshop::FLOOR_Y, wsQual.reflectQuality);
+
+        // ---- Pass 4: Grounded soft chassis AO & 4 per-tire contact shadows on turntable deck ----
+        r.drawAlphaFx();
+
+        // ---- Pass 5 & 6: Real vehicle opaque + glass passes with luxury showroom multi-spotlight PBR ----
+        if (carAsset.ready()) {
+            carAsset.draw(r, carRoot, playerCustom, 0.f, true, false, &wsInteract,
+                          true, wsQual.reflectQuality, true, 1.f, Workshop::FLOOR_Y);
+            carAsset.draw(r, carRoot, playerCustom, 0.f, true, true, &wsInteract,
+                          true, wsQual.reflectQuality, true, 1.f, Workshop::FLOOR_Y);
+        } else {
+            r.drawDynamicMeshOnly(carRoot);
+        }
+
+        // ---- Pass 7: Real additive showroom FX (underglow, headlight flares/pools, exhaust) ----
         r.drawFx();
+
         // Restore race fog defaults for when user exits workshop
         r.fogStart = 125.f;
         r.fogEnd = 460.f;
     }
 
-    // Additive showroom headlight beams & ground light pools when workshop lights are ON.
+    // Additive showroom headlight flares, soft volumetric beams & ground pools when workshop lights are ON.
     static void buildWorkshopHeadlights(MeshBatch& fx, const Mat4& root, int bodyModel) {
         const CarCustom::VehicleInteract inter = CarCustom::vehicleInteract(bodyModel);
-        const Color coreLens = col(0xF4FAFF, 0.78f);
-        const Color beamCol = col(0xB8E6FF, 0.16f);
-        const Color poolCol = col(0xD8F2FF, 0.24f);
-        const Color poolOuter = col(0x70C8FF, 0.10f);
+        const Color coreLens = col(0xF6FBFF, 0.72f);
+        const Color beamCol = col(0xC6ECFF, 0.10f);
+        const Color poolCol = col(0xDCEFFF, 0.16f);
+        const Color poolOuter = col(0x70D4FF, 0.07f);
         for (int s = 0; s < 2; s++) {
             const float lx = inter.headlightPos[s][0];
             const float ly = inter.headlightPos[s][1];
             const float lz = inter.headlightPos[s][2];
-            // Bright headlamp flare halo
+            // Crisp headlamp flare halo
             float H0[3], H1[3], H2[3], H3[3];
-            transformPoint(root, lx - 0.16f, ly - 0.08f, lz + 0.06f, H0);
-            transformPoint(root, lx + 0.16f, ly - 0.08f, lz + 0.06f, H1);
-            transformPoint(root, lx + 0.16f, ly + 0.08f, lz + 0.06f, H2);
-            transformPoint(root, lx - 0.16f, ly + 0.08f, lz + 0.06f, H3);
+            transformPoint(root, lx - 0.14f, ly - 0.065f, lz + 0.055f, H0);
+            transformPoint(root, lx + 0.14f, ly - 0.065f, lz + 0.055f, H1);
+            transformPoint(root, lx + 0.14f, ly + 0.065f, lz + 0.055f, H2);
+            transformPoint(root, lx - 0.14f, ly + 0.065f, lz + 0.055f, H3);
             fx.quad3(H0, H1, H2, H3, coreLens);
 
-            // Soft volumetric light cone projecting forward & downward onto turntable/floor
-            const float zFar = lz + 4.4f;
-            const float xSpread = 0.85f;
+            // Soft feathered volumetric light cone projecting forward & downward (fades to 0 at far edge)
+            const float zFar = lz + 4.0f;
+            const float xSpread = 0.76f;
             float B0[3], B1[3], B2[3], B3[3];
-            transformPoint(root, lx - 0.10f, ly, lz + 0.05f, B0);
-            transformPoint(root, lx + 0.10f, ly, lz + 0.05f, B1);
-            transformPoint(root, lx + xSpread, 0.04f, zFar, B2);
-            transformPoint(root, lx - xSpread, 0.04f, zFar, B3);
-            fx.quad3(B0, B1, B2, B3, beamCol);
+            transformPoint(root, lx - 0.08f, ly, lz + 0.05f, B0);
+            transformPoint(root, lx + 0.08f, ly, lz + 0.05f, B1);
+            transformPoint(root, lx + xSpread, 0.03f, zFar, B2);
+            transformPoint(root, lx - xSpread, 0.03f, zFar, B3);
+            const Color beamZero = { beamCol.r, beamCol.g, beamCol.b, 0.f };
+            fx.vert(B0[0], B0[1], B0[2], 0.f, 1.f, 0.f, beamCol);
+            fx.vert(B1[0], B1[1], B1[2], 0.f, 1.f, 0.f, beamCol);
+            fx.vert(B2[0], B2[1], B2[2], 0.f, 1.f, 0.f, beamZero);
+            fx.vert(B0[0], B0[1], B0[2], 0.f, 1.f, 0.f, beamCol);
+            fx.vert(B2[0], B2[1], B2[2], 0.f, 1.f, 0.f, beamZero);
+            fx.vert(B3[0], B3[1], B3[2], 0.f, 1.f, 0.f, beamZero);
 
-            // Ground light pool on turntable & showroom floor (inner + outer glow)
+            // Feathered ground light pool on turntable & showroom floor (near fades smoothly to far)
             float G0[3], G1[3], G2[3], G3[3];
-            transformPoint(root, lx - 0.28f, 0.014f, lz + 0.35f, G0);
-            transformPoint(root, lx + 0.28f, 0.014f, lz + 0.35f, G1);
-            transformPoint(root, lx + 0.95f, 0.014f, zFar + 0.4f, G2);
-            transformPoint(root, lx - 0.95f, 0.014f, zFar + 0.4f, G3);
-            fx.quad3(G0, G1, G2, G3, poolCol);
+            transformPoint(root, lx - 0.24f, 0.012f, lz + 0.30f, G0);
+            transformPoint(root, lx + 0.24f, 0.012f, lz + 0.30f, G1);
+            transformPoint(root, lx + 0.88f, 0.012f, zFar + 0.35f, G2);
+            transformPoint(root, lx - 0.88f, 0.012f, zFar + 0.35f, G3);
+            const Color poolZero = { poolCol.r, poolCol.g, poolCol.b, 0.f };
+            fx.vert(G0[0], G0[1], G0[2], 0.f, 1.f, 0.f, poolCol);
+            fx.vert(G1[0], G1[1], G1[2], 0.f, 1.f, 0.f, poolCol);
+            fx.vert(G2[0], G2[1], G2[2], 0.f, 1.f, 0.f, poolZero);
+            fx.vert(G0[0], G0[1], G0[2], 0.f, 1.f, 0.f, poolCol);
+            fx.vert(G2[0], G2[1], G2[2], 0.f, 1.f, 0.f, poolZero);
+            fx.vert(G3[0], G3[1], G3[2], 0.f, 1.f, 0.f, poolZero);
 
-            transformPoint(root, lx - 0.48f, 0.012f, lz + 0.20f, G0);
-            transformPoint(root, lx + 0.48f, 0.012f, lz + 0.20f, G1);
-            transformPoint(root, lx + 1.45f, 0.012f, zFar + 1.2f, G2);
-            transformPoint(root, lx - 1.45f, 0.012f, zFar + 1.2f, G3);
-            fx.quad3(G0, G1, G2, G3, poolOuter);
+            transformPoint(root, lx - 0.42f, 0.010f, lz + 0.18f, G0);
+            transformPoint(root, lx + 0.42f, 0.010f, lz + 0.18f, G1);
+            transformPoint(root, lx + 1.32f, 0.010f, zFar + 0.95f, G2);
+            transformPoint(root, lx - 1.32f, 0.010f, zFar + 0.95f, G3);
+            const Color outerZero = { poolOuter.r, poolOuter.g, poolOuter.b, 0.f };
+            fx.vert(G0[0], G0[1], G0[2], 0.f, 1.f, 0.f, poolOuter);
+            fx.vert(G1[0], G1[1], G1[2], 0.f, 1.f, 0.f, poolOuter);
+            fx.vert(G2[0], G2[1], G2[2], 0.f, 1.f, 0.f, outerZero);
+            fx.vert(G0[0], G0[1], G0[2], 0.f, 1.f, 0.f, poolOuter);
+            fx.vert(G2[0], G2[1], G2[2], 0.f, 1.f, 0.f, outerZero);
+            fx.vert(G3[0], G3[1], G3[2], 0.f, 1.f, 0.f, outerZero);
         }
     }
 
@@ -2753,7 +2806,7 @@ JNIEXPORT void JNICALL Java_com_neonrush_game_MainActivity_nativeInit(JNIEnv* en
         g.assetMgr = AAssetManager_fromJava(env, gAssetsGlobalRef);
     }
     if (!done) { g.init(); done = true; }
-    else { g.r.init(); g.staticMeshDirty = true; } // recreate GPU resources after EGL context loss
+    else { g.r.init(); g.staticMeshDirty = true; g.showroomBuiltQuality = -1; } // recreate GPU resources after EGL context loss
     g.carAsset.load(g.assetMgr);
     if (!g.plateRgba.empty()) g.plateTexDirty = true;
     LOGI("nativeInit done, detailed=%d su7=%d lynk08=%d ferrari=%d",

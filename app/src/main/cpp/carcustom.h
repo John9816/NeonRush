@@ -104,6 +104,17 @@ struct QualityBudget {
     float detailedCarDist;    // max distance (m) for detailed GLB AI cars
 };
 
+// Workshop showroom rendering budget derived from QualityTier.
+struct WorkshopQuality {
+    bool enablePlanarReflection; // Mirror pass of car + turntable + showroom lights
+    bool mirrorUseHighPoly;      // True = mirror uses high-poly preview GLB even when panels closed
+    bool detailedShowroom;       // True = full architectural walls/pillars/alcove/ceiling tracks
+    float reflectQuality;        // Shader studio reflection quality [0..1]
+    float floorAlphaMin;         // Polished floor minimum opacity at grazing angles (lower = stronger reflection)
+    float floorAlphaMax;         // Polished floor opacity at steep/far angles
+    float deckAlpha;             // Turntable dark brushed deck opacity (1.0 when planar reflection is off)
+};
+
 static inline int clampInt(int v, int lo, int hi) {
     return v < lo ? lo : (v > hi ? hi : v);
 }
@@ -128,6 +139,17 @@ static inline QualityBudget qualityBudget(int tier) {
             return { 128, 64, true, 0.60f, 58.f };
         default:
             return { 192, 96, true, 1.00f, 72.f };
+    }
+}
+
+static inline WorkshopQuality workshopQuality(int tier) {
+    switch (clampInt(tier, 0, QUALITY_COUNT - 1)) {
+        case QUALITY_LOW:
+            return { false, false, false, 0.45f, 1.00f, 1.00f, 1.00f };
+        case QUALITY_MEDIUM:
+            return { true,  false, true,  0.78f, 0.56f, 0.88f, 0.88f };
+        default:
+            return { true,  true,  true,  1.00f, 0.46f, 0.84f, 0.84f };
     }
 }
 
