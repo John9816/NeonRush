@@ -161,23 +161,15 @@ static inline WorkshopQuality workshopQuality(int tier) {
 }
 
 static inline uint32_t wheelColorRgb(int idx) {
-    switch (clampInt(idx, 0, WHEEL_COL_COUNT - 1)) {
-        case WHEEL_COL_BLACK:  return 0x20242C;
-        case WHEEL_COL_GOLD:   return 0xD8AA46;
-        case WHEEL_COL_BRONZE: return 0x9C6B42;
-        default:               return 0xC8D1DD; // silver
-    }
+    static constexpr uint32_t palette[] = { 0xC8D1DD, 0x20242C, 0xD8AA46, 0x9C6B42 };
+    static_assert(sizeof(palette) / sizeof(palette[0]) == WHEEL_COL_COUNT);
+    return palette[clampInt(idx, 0, WHEEL_COL_COUNT - 1)];
 }
 
 static inline uint32_t underglowRgb(int idx) {
-    switch (clampInt(idx, 0, UNDERGLOW_COUNT - 1)) {
-        case UNDERGLOW_CYAN:    return 0x00E8FF;
-        case UNDERGLOW_MAGENTA: return 0xFF28A8;
-        case UNDERGLOW_PURPLE:  return 0x9B3CFF;
-        case UNDERGLOW_GREEN:   return 0x22FF66;
-        case UNDERGLOW_ORANGE:  return 0xFF7A18;
-        default:                return 0x000000;
-    }
+    static constexpr uint32_t palette[] = { 0x000000, 0x00E8FF, 0xFF28A8, 0x9B3CFF, 0x22FF66, 0xFF7A18 };
+    static_assert(sizeof(palette) / sizeof(palette[0]) == UNDERGLOW_COUNT);
+    return palette[clampInt(idx, 0, UNDERGLOW_COUNT - 1)];
 }
 
 struct ExhaustPalette {
@@ -187,12 +179,14 @@ struct ExhaustPalette {
 };
 
 static inline ExhaustPalette exhaustPalette(int idx) {
-    switch (clampInt(idx, 0, EXHAUST_COUNT - 1)) {
-        case EXHAUST_PURPLE: return { 0x9C2EFF, 0xEBD4FF, 0xC25EFF };
-        case EXHAUST_GREEN:  return { 0x18E868, 0xCEFFE0, 0x42FF8A };
-        case EXHAUST_ORANGE: return { 0xFF5A10, 0xFFE6B4, 0xFF8C24 };
-        default:             return { 0x00B8FF, 0xC8FAFF, 0x1CE0FF }; // blue
-    }
+    static constexpr ExhaustPalette palette[] = {
+        { 0x00B8FF, 0xC8FAFF, 0x1CE0FF },
+        { 0x9C2EFF, 0xEBD4FF, 0xC25EFF },
+        { 0x18E868, 0xCEFFE0, 0x42FF8A },
+        { 0xFF5A10, 0xFFE6B4, 0xFF8C24 },
+     };
+    static_assert(sizeof(palette) / sizeof(palette[0]) == EXHAUST_COUNT);
+    return palette[clampInt(idx, 0, EXHAUST_COUNT - 1)];
 }
 
 // Secondary wrap color derived from primary paint & wrap style.
