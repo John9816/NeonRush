@@ -21,6 +21,7 @@
 #include "track.h"
 #include "vehiclecatalog.h"
 #include "fixedstep.h"
+#include "challenge.h"
 
 #define LOG_TAG "ApexCircuit"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
@@ -43,6 +44,7 @@ enum Events {
     EV_LAUNCH_GOOD = 512,
     EV_LAUNCH_PERFECT = 1024,
     EV_HARD_HIT = 2048,
+    EV_CHECKPOINT = 4096,
 };
 
 inline constexpr float PI = 3.14159265358979f;
@@ -155,6 +157,9 @@ struct Game {
     State state = ST_MENU;
     int mode = MODE_GP;
     int trackIdx = 0;
+    int difficulty = 1;
+    int weather = 1;
+    std::array<int, 6> finalRanks{};
     Track track;
 
     Car cars[8];                 // fixed array: UI thread may read before GL init
@@ -162,6 +167,7 @@ struct Game {
     int playerIdx = 0;
 
     // race control
+    Challenge::Run challenge;
     int totalLaps = 3;
     float raceTime = 0;
     float countdown = 3.2f;
@@ -272,7 +278,7 @@ struct Game {
     void buildTrack(int idx);
 
     // ---------------------------------------------------------------- JNI API
-    void start(int m, int t);
+    void start(int m, int t, int difficultyLevel = 1, int weatherChoice = -1);
     void pause();
     void resume();
     void toMenu();

@@ -45,6 +45,14 @@ final class WorkshopController {
         }
     }
 
+    void equipBody(int body) {
+        if (!host.progression.owns(0, body)) return;
+        savedWorkshop.bodyModel = body;
+        savedWorkshop.save(host.prefs);
+        pushWorkshopToNative(savedWorkshop, false);
+        host.menu.refreshMenuVehicleBadge();
+    }
+
     void openWorkshop() {
         if (host.update.forceUpdateRequired && host.update.latestAvailableManifest != null) {
             host.update.showUpdateAvailableDialog(host.update.latestAvailableManifest);

@@ -15,7 +15,7 @@ float rpm(const Game& g) {
 }
 
 int position(const Game& g) {
-    return g.cars[g.playerIdx].position;
+    return g.finalRanks[0] > 0 ? g.finalRanks[0] : g.cars[g.playerIdx].position;
 }
 
 int totalCars(const Game& g) {
@@ -119,5 +119,5 @@ RaceSnapshot captureRaceSnapshot(const Game& g) {
             float(boostState(g)),
             float(playerSteer(g)),
             float(lapDeltaMs(g)),
-            float(fps(g))};
+            float(fps(g)), g.challenge.remaining, float(int(g.challenge.score)), float(g.challenge.gates)};
 }

@@ -3,7 +3,7 @@ package com.neonrush.game;
 /** Reusable buffer populated from a single simulation tick under the native state lock. */
 final class RaceSnapshot {
     private static final ThreadLocal<RaceSnapshot> QUERY = ThreadLocal.withInitial(RaceSnapshot::new);
-    private final float[] data = new float[20];
+    private final float[] data = new float[23];
 
     private static native void read(float[] out);
 
@@ -34,5 +34,8 @@ final class RaceSnapshot {
     int boostState() { return (int) data[16]; }
     float playerSteer() { return data[17]; }
     int lapDeltaMs() { return (int) data[18]; }
+    float remaining() { return data[20]; }
+    int driftScore() { return (int) data[21]; }
+    int gates() { return (int) data[22]; }
     float fps() { return data[19]; }
 }

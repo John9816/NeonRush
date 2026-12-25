@@ -20,19 +20,19 @@ void Game::setupGrid() {
         c.style = sp.style;
         c.ai = (i != 0);
         // Rivals are normalised to the player's pace so any car gives a fair race.
-        c.pace = (i == 0) ? 1.f : 0.93f + 0.025f * i;
-        c.skill = (i == 0) ? 1.f : 0.86f + 0.03f * i;
+        c.pace = (i == 0) ? 1.f : 0.93f + 0.025f * i + 0.065f * (difficulty - 1);
+        c.skill = (i == 0) ? 1.f : 0.86f + 0.03f * i + 0.09f * (difficulty - 1);
         c.lineOffset = (i == 0) ? 0.f : ((i % 2) ? 1.6f : -1.6f);
         c.lap = 0; c.bestLap = 0; c.lastLap = 0; c.finished = false; c.out = false;
         c.boostCharge = 0.5f;
     }
-    if (mode == MODE_TIME) { for (int i = 1; i < n; i++) cars[i].out = true; playerIdx = 0; }
+    if (Challenge::solo(mode)) { for (int i = 1; i < n; i++) cars[i].out = true; playerIdx = 0; }
     else { playerIdx = 0; }
     // place on grid: staggered rows behind the start line (s = length - offset)
     float rowGap = 9.5f;
     for (int i = 0; i < n; i++) {
         if (cars[i].out) continue;
-        int slot = mode == MODE_TIME ? 0 : (i == playerIdx ? n - 1 : i - 1);
+        int slot = Challenge::solo(mode) ? 0 : (i == playerIdx ? n - 1 : i - 1);
         int row = slot / 2, col = slot % 2; // player last, no overlapping start slots
         float back = 14.f + row * rowGap + col * 2.5f;
         float s = track.wrap(track.length - back);
@@ -49,7 +49,7 @@ void Game::setupGrid() {
     // the player is the first car (index 0)
     playerIdx = 0;
     cars[playerIdx].ai = false;
-    if (mode == MODE_TIME) {
+    if (Challenge::solo(mode)) {
         // time trial: player alone, starting on the line
         Car& c = cars[0];
         float s = track.wrap(track.length - 14.f);
@@ -127,6 +127,7 @@ void Game::stepRacePhysics(float dt) {
         if (elimTimer <= 0.f) {
             elimTimer = 15.f;
             eliminateLast();
+            if (state == ST_RESULT) return;
         }
     }
     // player input (sampled fresh each physics step for instant press response)
@@ -255,9 +256,23 @@ void Game::stepRacePhysics(float dt) {
             }
         }
 
+        if (i == playerIdx && mode >= Challenge::DRIFT && !c.finished) {
+            const int prior = challenge.gates;
+            challenge.step(mode, dt, c.prevS, track.sDelta(c.prevS, c.s), track.length,
+                    fabsf(c.lat) < track.def->halfWidth, c.drift.drifting, c.speed, c.drift.intensity);
+            if (challenge.gates > prior && challenge.gates < Challenge::GATES) events |= EV_CHECKPOINT;
+            if (challenge.done) {
+                c.finished = true;
+                c.finishTime = raceTime;
+                playerFinished = true;
+                finishTimer = 0.55f;
+                events |= EV_FINISH;
+            }
+        }
+
         // lap detection: ordered sector checkpoints (Q1 -> Q2 -> Q3) + start/finish crossing.
         float prevWrapped = c.prevS, curWrapped = c.s;
-        if (RaceMech::stepCheckpoints(c.checkpoints, prevWrapped, curWrapped, track.length, c.lapDist)) {
+        if (!c.finished && RaceMech::stepCheckpoints(c.checkpoints, prevWrapped, curWrapped, track.length, c.lapDist)) {
             c.lap++;
             float lapT = raceTime - c.lapStart;
             c.lastLap = lapT;
@@ -294,35 +309,44 @@ void Game::stepRacePhysics(float dt) {
         // accumulate distance travelled along the centreline (for lap scoring)
         c.lapDist += fabsf(track.sDelta(prevWrapped, curWrapped));
         c.prevS = c.s;
-        c.progress = c.lap * track.length + c.s;
+        c.progress += track.sDelta(prevWrapped, curWrapped);
     }
     updatePositions();
+    if (playerFinished && finalRanks[0] == 0) {
+        for (int i = 0; i < NUM_CARS; i++) finalRanks[i] = cars[i].position;
+    }
     // rubber-band AI a touch toward the player
     if (!playerFinished) {
         Car& p = cars[playerIdx];
         for (int i = 1; i < NUM_CARS; i++) {
             if (cars[i].out || cars[i].finished) continue;
             float gap = p.progress - cars[i].progress;
-            float base = 0.93f + 0.025f * i;
+            float base = 0.93f + 0.025f * i + 0.065f * (difficulty - 1);
             cars[i].pace = base + clampf(gap * 0.00018f, -0.04f, 0.05f);
         }
     }
 }
 
 void Game::eliminateLast() {
-    int worst = -1; float worstProg = 1e30f;
+    updatePositions();
+    int worst = -1, active = 0;
     for (int i = 0; i < NUM_CARS; i++) {
         if (cars[i].out || cars[i].finished) continue;
-        if (cars[i].progress < worstProg) { worstProg = cars[i].progress; worst = i; }
+        active++;
+        if (worst < 0 || cars[i].position > cars[worst].position) worst = i;
     }
-    if (worst >= 0) {
-        cars[worst].out = true;
-        LOGI("eliminated car %d", worst);
-        if (worst == playerIdx) {
-            events |= EV_FINISH;
-            state = ST_RESULT;
-            playerFinished = true;
-        }
+    if (active <= 1) return;
+    cars[worst].position = active;
+    cars[worst].out = true;
+    updatePositions();
+    if (worst == playerIdx || active == 2) {
+        Car& p = cars[playerIdx];
+        p.finished = true;
+        p.finishTime = raceTime;
+        playerFinished = true;
+        for (int i = 0; i < NUM_CARS; i++) finalRanks[i] = cars[i].position;
+        events |= EV_FINISH;
+        state = ST_RESULT;
     }
 }
 
@@ -346,7 +370,7 @@ void Game::integrate(Car& c, float dt, bool attract, const RaceMech::DriftStepOu
         if (!c.ai && off) events |= EV_OFFTRACK;
     }
     // Smooth curb/shoulder grip transition (no sudden snap when riding road edges)
-    const float surfaceGrip = RaceMech::computeSurfaceGrip(track.def->gripMul, fabsf(c.lat), halfW, handling);
+    const float surfaceGrip = RaceMech::computeSurfaceGrip(track.def->gripMul * (weather == 2 ? 0.94f : 1.f), fabsf(c.lat), halfW, handling);
 
     // --- steering rack & yaw rate (instant press, asymmetric cross-over, speed-decayed yaw) ---
     const float sens = c.ai ? 1.0f : steerSensitivity.load();

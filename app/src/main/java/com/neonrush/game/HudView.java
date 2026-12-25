@@ -71,7 +71,13 @@ public class HudView extends View {
     private final Path vignettePath = new Path();
 
     // ------------------------------------------------------------ values pushed from MainActivity
-    private int mode;
+    private int mode, challengeScore, challengeGates;
+    private float challengeSeconds;
+    void updateChallenge(RaceSnapshot snapshot) {
+        challengeSeconds = snapshot.remaining();
+        challengeScore = snapshot.driftScore();
+        challengeGates = snapshot.gates();
+    }
     private int position = 1;
     private int totalCars = 1;
     private int lap = 1;
@@ -421,7 +427,11 @@ public class HudView extends View {
         final float topLabelY = t + h * 0.052f;
         final float bigNumY = t + h * 0.142f;
 
-        if (mode == 0) {
+        if (mode >= 3) {
+            text(c, labelPaint, mode == 3 ? "漂移积分" : "检查点", x, topLabelY, h * 0.030f, CYAN);
+            text(c, numPaint, mode == 3 ? Integer.toString(challengeScore) : challengeGates + "/8", x, bigNumY, h * 0.088f, WHITE);
+            text(c, labelPaint, "剩余 " + (int) Math.ceil(challengeSeconds) + " 秒", x, b - h * 0.022f, h * 0.030f, challengeSeconds < 8f ? AMBER : GREY);
+        } else if (mode == 0) {
             text(c, labelPaint, "圈数", x, topLabelY, h * 0.030f, CYAN);
             text(c, numPaint, lap + "/" + totalLaps, x, bigNumY, h * 0.088f, WHITE);
             text(c, labelPaint, "单人计时挑战", x, b - h * 0.022f, h * 0.030f, GREY);
@@ -1013,7 +1023,7 @@ public class HudView extends View {
             c.drawRect(stripL + i * stripW, stripT, stripL + (i + 1) * stripW, stripT + stripH, shapePaint);
         }
 
-        final String headline = (mode == 0)
+        final String headline = mode >= 3 ? "挑战结束！" : (mode == 0)
                 ? "冲线完成！"
                 : (position == 1 ? "冲线夺冠！第 1 名" : ("冲线完成！第 " + position + " 名"));
         textCenter(c, centerPaint, headline, cx, cy + bh * 0.04f, h * 0.062f, GOLD);

@@ -78,7 +78,12 @@ final class RecordsController {
                 LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
                 lp.topMargin = host.dpi(6);
                 body.addView(row, lp);
-                String rank = e.mode == 0 ? "计时完成" : "第 " + e.position + " 名";
+                String rank = switch (e.mode) {
+                    case 0 -> "计时完成";
+                    case 3 -> e.metric + " 分";
+                    case 4 -> e.metric + "/8 检查点";
+                    default -> "第 " + e.position + " 名";
+                };
                 line(row, TRACK_TITLES[e.track] + " · " + MODE_TITLES[e.mode] + "   " + rank + "   " + "★★★".substring(0, e.stars), 14, COLOR_WHITE);
                 line(row, date.format(new java.util.Date(e.date)) + "   总用时 " + HudView.formatTime(e.time)
                         + (e.lap > 0 ? "   最佳圈 " + HudView.formatTime(e.lap) : "   未完成整圈"), 12, COLOR_GREY);

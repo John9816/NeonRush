@@ -11,9 +11,13 @@ final class RaceHistory {
 
     static final class Entry {
         final long date;
-        final int mode, track, position, time, lap, stars;
+        final int mode, track, position, time, lap, stars, metric;
 
         Entry(long date, int mode, int track, int position, int time, int lap, int stars) {
+            this(date, mode, track, position, time, lap, stars, 0);
+        }
+
+        Entry(long date, int mode, int track, int position, int time, int lap, int stars, int metric) {
             this.date = date;
             this.mode = mode;
             this.track = track;
@@ -21,17 +25,18 @@ final class RaceHistory {
             this.time = time;
             this.lap = lap;
             this.stars = stars;
+            this.metric = metric;
         }
 
         boolean valid() {
-            return date > 0 && mode >= 0 && mode < 3 && track >= 0 && track < 3
+            return date > 0 && mode >= 0 && mode < 5 && track >= 0 && track < 3
                     && position > 0 && position <= 16 && time > 0 && lap >= 0 && lap <= time
-                    && stars >= 1 && stars <= 3;
+                    && metric >= 0 && (mode != 4 || metric <= 8) && stars >= 1 && stars <= 3;
         }
     }
 
     static String lapMessage(int mode, int lap, int laps, boolean finish, int last, int session, int personal) {
-        String phase = finish ? "" : mode == 2 ? "完成一圈" : lap == laps ? "最后一圈" : "第 " + lap + " 圈";
+        String phase = finish ? "" : mode >= 2 ? "完成一圈" : lap == laps ? "最后一圈" : "第 " + lap + " 圈";
         if (last <= 0 || (session > 0 && last >= session)) return phase;
         String record = personal > 0 && last < personal ? "突破个人纪录" : "本场最佳圈";
         return phase.isEmpty() ? record : phase + " · " + record;
@@ -41,7 +46,7 @@ final class RaceHistory {
         if (!e.valid()) return;
         races++;
         if (e.mode == 0) trials++;
-        else {
+        else if (e.mode < 3) {
             if (e.position == 1) wins++;
             if (e.position <= 3) podiums++;
         }
@@ -56,6 +61,7 @@ final class RaceHistory {
             out.append('\n').append(e.date).append(',').append(e.mode).append(',').append(e.track)
                     .append(',').append(e.position).append(',').append(e.time).append(',').append(e.lap)
                     .append(',').append(e.stars);
+            if (e.mode >= 3) out.append(',').append(e.metric);
         }
         return out.toString();
     }
@@ -66,10 +72,11 @@ final class RaceHistory {
         String[] lines = raw.split("\n");
         for (int i = lines.length - 1; i > 0; i--) {
             String[] p = lines[i].split(",");
-            if (p.length != 7) continue;
+            if (p.length != 7 && p.length != 8) continue;
             try {
+if ((Integer.parseInt(p[1]) >= 3) != (p.length == 8)) continue;
                 h.add(new Entry(Long.parseLong(p[0]), Integer.parseInt(p[1]), Integer.parseInt(p[2]),
-                        Integer.parseInt(p[3]), Integer.parseInt(p[4]), Integer.parseInt(p[5]), Integer.parseInt(p[6])));
+                        Integer.parseInt(p[3]), Integer.parseInt(p[4]), Integer.parseInt(p[5]), Integer.parseInt(p[6]), p.length == 8 ? Integer.parseInt(p[7]) : 0));
             } catch (NumberFormatException ignored) { /* Keep other valid rows. */ }
         }
         if (lines.length == 0) return h;

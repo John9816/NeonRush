@@ -446,7 +446,7 @@ final class WorkshopOverlay extends LinearLayout {
     }
 
     private void refreshSummary() {
-        summaryView.setText("· " + draft.summaryLine());
+        summaryView.setText(((MainActivity) getContext()).progression.coins + " 金币 · " + draft.summaryLine());
     }
 
     private void refreshTabStyles() {
@@ -490,10 +490,11 @@ final class WorkshopOverlay extends LinearLayout {
             final int idx = i;
             addOptionChip(
                     WorkshopConfig.BODY_NAMES[i],
-                    WorkshopConfig.BODY_SUBS[i],
+                    lockLabel(0, i) == null ? WorkshopConfig.BODY_SUBS[i] : lockLabel(0, i),
                     draft.bodyModel == i,
                     -1,
                     v -> {
+                        if (!allowOption(0, idx, WorkshopConfig.BODY_NAMES[idx])) return;
                         if (draft.bodyModel != idx) {
                             draft.bodyModel = idx;
                             doorsOpen = false;
@@ -535,15 +536,25 @@ final class WorkshopOverlay extends LinearLayout {
         }
     }
 
+    private String lockLabel(int group, int index) {
+        MainActivity host = (MainActivity) getContext();
+        return host.progression.owns(group, index) ? null : Progression.price(group, index) + " 金币解锁";
+    }
+
+    private boolean allowOption(int group, int index, String name) {
+        return ((MainActivity) getContext()).requestPurchase(group, index, name, () -> { refreshSummary(); rebuildOptions(); });
+    }
+
     private void buildSpoilerOptions() {
         for (int i = 0; i < WorkshopConfig.SPOILER_NAMES.length; i++) {
             final int idx = i;
             addOptionChip(
                     WorkshopConfig.SPOILER_NAMES[i],
-                    null,
+                    lockLabel(3, i),
                     draft.spoilerStyle == i,
                     -1,
                     v -> {
+                        if (!allowOption(3, idx, WorkshopConfig.SPOILER_NAMES[idx])) return;
                         draft.spoilerStyle = idx;
                         notifyDraftChanged(false);
                     });
@@ -556,10 +567,11 @@ final class WorkshopOverlay extends LinearLayout {
             final int idx = i;
             addOptionChip(
                     WorkshopConfig.WHEEL_NAMES[i],
-                    null,
+                    lockLabel(4, i),
                     draft.wheelStyle == i,
                     -1,
                     v -> {
+                        if (!allowOption(4, idx, WorkshopConfig.WHEEL_NAMES[idx])) return;
                         draft.wheelStyle = idx;
                         notifyDraftChanged(false);
                     });

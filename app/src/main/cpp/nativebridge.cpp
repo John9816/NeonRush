@@ -51,6 +51,19 @@ JNIEXPORT void JNICALL Java_com_neonrush_game_MainActivity_nativeGameCommand(JNI
     }
 }
 
+JNIEXPORT void JNICALL Java_com_neonrush_game_MainActivity_nativeStartConfigured(JNIEnv*, jclass, jint mode, jint track, jint difficulty, jint weather) {
+    std::lock_guard<std::mutex> lock(runtime().mutex);
+    runtime().game.start(mode, track, difficulty, weather);
+}
+
+JNIEXPORT jintArray JNICALL Java_com_neonrush_game_MainActivity_nativeFinalRanks(JNIEnv* env, jclass) {
+    std::lock_guard<std::mutex> lock(runtime().mutex);
+    const auto& ranks = runtime().game.finalRanks;
+    jintArray out = env->NewIntArray(ranks.size());
+    if (out) env->SetIntArrayRegion(out, 0, ranks.size(), ranks.data());
+    return out;
+}
+
 JNIEXPORT void JNICALL Java_com_neonrush_game_RaceSnapshot_read(JNIEnv* env, jclass, jfloatArray out) {
     auto& g = runtime().game;
     RaceSnapshot snapshot;

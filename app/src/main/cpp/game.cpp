@@ -30,15 +30,19 @@ void Game::buildTrack(int idx) {
     buildStaticWorld();
 }
 
-void Game::start(int m, int t) { raceStep.reset();
+void Game::start(int m, int t, int difficultyLevel, int weatherChoice) { raceStep.reset();
     events.store(0);
-    mode = m;
+    mode = std::clamp(m, 0, Challenge::SPRINT);
+    difficulty = std::clamp(difficultyLevel, 0, 2);
+    finalRanks.fill(0);
     t = CarCustom::clampInt(t, 0, TRACK_COUNT - 1);
     if (t != trackIdx || staticMesh.empty()) buildTrack(t);
     controls.store(0);
     menuLaunching = false;
     menuLaunchT = 0.f;
-    totalLaps = (mode == MODE_ELIM) ? 99 : 3;
+    weather = weatherChoice < 0 ? 1 : std::clamp(weatherChoice, 0, 2);
+    challenge = Challenge::Run(mode, trackIdx);
+    totalLaps = mode >= Challenge::DRIFT || mode == MODE_ELIM ? 99 : 3;
     raceTime = 0; countdown = 3.0f; lastCountdownInt = 4; elimTimer = 15.f;
     finishTimer = 0; playerFinished = false; raceBestLap = 0;
     playerSplits.resetAll();

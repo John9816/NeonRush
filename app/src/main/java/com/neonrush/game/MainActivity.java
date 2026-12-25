@@ -79,6 +79,8 @@ public class MainActivity extends Activity {
     public static native void nativeFrame(float dt);
     /** mode: 0 TIME TRIAL, 1 GRAND PRIX, 2 ELIMINATION. track: 0 SUNSET VALLEY, 1 MOUNTAIN PASS, 2 NEON ARENA. */
     public static void nativeStart(int mode, int track) { nativeGameCommand(CMD_START, mode, track); }
+    private static native void nativeStartConfigured(int mode, int track, int difficulty, int weather);
+    private static native int[] nativeFinalRanks();
     public static void nativePause() { nativeGameCommand(CMD_PAUSE, 0, 0); }
     public static void nativeResume() { nativeGameCommand(CMD_RESUME, 0, 0); }
     public static void nativeToMenu() { nativeGameCommand(CMD_TO_MENU, 0, 0); }
@@ -202,11 +204,15 @@ public class MainActivity extends Activity {
 
     static final String KEY_AUTO_THROTTLE = "autoThrottle";
 
-    static final String[] MODE_TITLES = {"计时挑战", "街头竞速", "淘汰挑战"};
+    static final int MODE_DRIFT = 3, MODE_CHECKPOINT = 4;
+    static final String[] MODE_TITLES = {"计时挑战", "街头竞速", "淘汰挑战", "漂移挑战", "检查点冲刺"};
+    static final String[] MODE_SHORT = {"计时", "竞速", "淘汰", "漂移", "冲刺"};
     static final String[] MODE_SUBS = {
             "独自计时 · 3 圈 · 挑战最快圈速",
             "6 辆车 · 3 圈 · 争夺冠军",
-            "每 15 秒淘汰最后一名"
+            "每 15 秒淘汰最后一名",
+            "60 秒 · 持续漂移可提高倍率",
+            "8 个检查点 · 每次过点加 5 秒"
     };
     static final String[] TRACK_TITLES = {"落日山谷", "盘山公路", "霓虹竞技场"};
     static final String ASSET_MENU_BG = "images/menu-bg.jpg";
@@ -283,6 +289,66 @@ public class MainActivity extends Activity {
     // ------------------------------------------------------------ update state
 
     // ------------------------------------------------------------ state
+    final FeaturePages featurePages = new FeaturePages(this);
+    static final String[] WEATHER = {"黄昏", "夜晚", "雨夜"};
+    int weather;
+    Career career;
+    Progression progression;
+
+    void saveProgression(SharedPreferences.Editor editor) {
+        editor.putInt("feature_coins", progression.coins).putInt("feature_awards", progression.awards)
+                .putInt("feature_bodies", progression.bodies).putInt("feature_wings", progression.wings)
+                .putInt("feature_wheels", progression.wheels).apply();
+    }
+
+    void notifyAwards(java.util.List<String> awards) {
+        if (!awards.isEmpty()) Toast.makeText(this, "成就解锁 · " + String.join("、", awards), Toast.LENGTH_LONG).show();
+    }
+
+    boolean requestPurchase(int group, int index, String name, Runnable refresh) {
+        if (progression.owns(group, index)) return true;
+        int price = Progression.price(group, index);
+        new android.app.AlertDialog.Builder(this, android.app.AlertDialog.THEME_DEVICE_DEFAULT_DARK)
+                .setTitle("解锁 " + name).setMessage("价格 " + price + " 金币 · 余额 " + progression.coins + " 金币")
+                .setNegativeButton("取消", null).setPositiveButton("购买", (dialog, which) -> {
+                    if (!progression.buy(group, index)) {
+                        Toast.makeText(this, "金币不足或物品已拥有", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    var awards = progression.evaluate(false, false, 0, 0, false, 0);
+                    saveProgression(prefs.edit());
+                    refresh.run();
+                    notifyAwards(awards);
+                }).show();
+        return false;
+    }
+    private static final String CAREER_KEY = "feature_career";
+    private record RacePlan(int mode, int track, int difficulty, int weather, int station, DailyChallenge daily) {}
+    private static volatile RacePlan activePlan;
+    private static String resultProgress = "";
+    FrameLayout featureRoot() { return rootLayout; }
+
+    void resetCareer() {
+        career = new Career();
+        prefs.edit().putString(CAREER_KEY, career.encode()).apply();
+    }
+
+    void startCareer() {
+        if (gameState != STATE_MENU || career.complete()) return;
+        Career.Stage stage = Career.STAGES[career.next];
+        launchRace(new RacePlan(stage.mode(), stage.track(), stage.difficulty(), stage.weather(), career.next, null));
+    }
+
+    DailyChallenge.Streak dailyStreak() {
+        return new DailyChallenge.Streak(prefs.getLong("feature_daily_day", Long.MIN_VALUE),
+                prefs.getInt("feature_daily_streak", 0), prefs.getInt("feature_daily_best", 0));
+    }
+
+    void startDaily(DailyChallenge goal) {
+        if (gameState != STATE_MENU || dailyStreak().claimed(goal.day())) return;
+        launchRace(new RacePlan(goal.mode(), goal.track(), 1, weather, -1, goal));
+    }
+
     SharedPreferences prefs;
     GameSettings gameSettings;
     int bestLap;              // stored best lap in ms (0 = none yet)
@@ -333,6 +399,8 @@ public class MainActivity extends Activity {
         }
 
         prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        weather = clamp(prefs.getInt("feature_weather", 1), 0, WEATHER.length - 1);
+        career = Career.read(prefs.getString(CAREER_KEY, ""));
         gameSettings = GameSettings.load(prefs);
         bestLap = prefs.getInt(KEY_BEST, 0);
         soundEnabled = gameSettings.sfxEnabled;
@@ -341,6 +409,11 @@ public class MainActivity extends Activity {
         selectedCar = clamp(prefs.getInt(KEY_CAR, 0), 0, CAR_MODEL_COUNT - 1);
         workshop.savedWorkshop = WorkshopConfig.load(prefs);
         workshop.activePreviewWorkshop = workshop.savedWorkshop.copy();
+        progression = new Progression(prefs.getInt("feature_coins", 0), prefs.getInt("feature_awards", 0),
+                prefs.getInt("feature_bodies", 1), prefs.getInt("feature_wings", 1), prefs.getInt("feature_wheels", 1));
+        WorkshopConfig equipped = workshop.savedWorkshop;
+        progression.preserveEquipped(equipped.bodyModel, equipped.spoilerStyle, equipped.wheelStyle);
+        saveProgression(prefs.edit());
 
         UpdateApkProvider.cleanupFiles(this);
         update.updateManager = new UpdateManager(this, update.updateListener);
@@ -622,6 +695,15 @@ public class MainActivity extends Activity {
     }
 
     private void launchRaceWithLoading(int mode, int track) {
+        launchRace(new RacePlan(mode, track, 1, weather, -1, null));
+    }
+
+    private void launchRace(RacePlan plan) {
+        if (update.forceUpdateRequired && update.latestAvailableManifest != null) {
+            update.showUpdateAvailableDialog(update.latestAvailableManifest);
+            return;
+        }
+        int mode = plan.mode(), track = plan.track();
         if (raceTransitionPending) return;
         raceTransitionPending = true;
         final boolean liveFromMenu = (gameState == STATE_MENU);
@@ -645,14 +727,17 @@ public class MainActivity extends Activity {
                 update.showUpdateAvailableDialog(update.latestAvailableManifest);
                 return;
             }
-            showLoadingOverlay("正在前往赛道 · " + TRACK_TITLES[track], 65);
+            showLoadingOverlay("正在前往赛道 · " + TRACK_TITLES[track] + " · " + WEATHER[plan.weather()], 65);
             glView.queueEvent(() -> {
                 if (destroyed) return;
                 boolean started = false;
                 try {
-                    nativeStart(mode, track);
+                    nativeStartConfigured(mode, track, plan.difficulty(), plan.weather());
                     started = nativeState() == STATE_PLAYING;
-                    if (started && (!activityResumed || !windowFocused)) nativePause();
+                    if (started) {
+                        activePlan = plan;
+                        if (!activityResumed || !windowFocused) nativePause();
+                    }
                 } catch (RuntimeException | LinkageError error) {
                     android.util.Log.e("NeonRush", "Race start failed", error);
                 }
@@ -694,7 +779,8 @@ public class MainActivity extends Activity {
             update.showUpdateAvailableDialog(update.latestAvailableManifest);
             return;
         }
-        launchRaceWithLoading(nativeMode(), selectedTrack);
+        if (activePlan != null) launchRace(activePlan);
+        else launchRaceWithLoading(nativeMode(), selectedTrack);
     }
 
     private void captureResult() {
@@ -710,13 +796,12 @@ public class MainActivity extends Activity {
         final boolean newBest = best > 0 && (previousBest <= 0 || best < previousBest);
         if (newBest && !resultRecorded) {
             bestLap = best;
-            prefs.edit().putInt(KEY_BEST, bestLap).apply();
         }
         nativeSetBest(bestLap);
 
-        final boolean raceMode = mode != MODE_TIME_TRIAL;
+        final boolean raceMode = mode == MODE_GRAND_PRIX || mode == MODE_ELIMINATION;
         resultTitle.setText(newBest ? (previousBest > 0 ? "刷新个人纪录！" : "首个圈速纪录！")
-                : (raceMode ? "比赛完成" : "计时挑战完成"));
+                : (raceMode ? "比赛完成" : MODE_TITLES[mode] + "结束"));
         if (newBest) {
             resultNewBest.setText(previousBest > 0 ? "比原纪录快 " + HudView.formatTime(previousBest - best)
                     : "个人最佳圈速已记录");
@@ -730,10 +815,47 @@ public class MainActivity extends Activity {
         resultPos.setText("第 " + position + " 名");
 
         // Star rating + staggered rank/star pop-in animation
-        final int stars = GameSettings.computeResultStars(mode, position, newBest, best);
+        final int metric = mode == MODE_DRIFT ? snapshot.driftScore() : mode == MODE_CHECKPOINT ? snapshot.gates() : 0;
+        final int stars = mode == MODE_DRIFT ? (metric >= 2400 ? 3 : metric >= 1000 ? 2 : 1)
+                : mode == MODE_CHECKPOINT ? (metric == 8 ? 3 : metric >= 5 ? 2 : 1)
+                : GameSettings.computeResultStars(mode, position, newBest, best);
         if (!resultRecorded) {
-            records.record(new RaceHistory.Entry(System.currentTimeMillis(), mode, selectedTrack,
-                    position, total, best, stars));
+            RacePlan plan = activePlan;
+            resultProgress = "";
+            SharedPreferences.Editor rewards = prefs.edit();
+            int beforeCoins = progression.coins;
+            if (newBest) rewards.putInt(KEY_BEST, bestLap);
+            progression.credit(Progression.raceReward(mode, position, stars));
+            boolean champion = false;
+            int streak = 0;
+            if (plan != null && career.finish(plan.station(), nativeFinalRanks())) {
+                rewards.putString(CAREER_KEY, career.encode());
+                champion = career.complete() && career.standings()[0] == 0;
+                resultProgress = "锦标赛 · 累计 " + career.score(0) + " 分 · " + (career.complete()
+                        ? "总冠军 " + FeaturePages.driver(career.standings()[0]) : "已解锁下一站");
+            }
+            if (plan != null && plan.daily() != null) {
+                DailyChallenge goal = plan.daily();
+                DailyChallenge.Streak previous = dailyStreak();
+                if (previous.claimed(goal.day())) resultProgress = "每日挑战 · 本日奖励已领取";
+                else if (goal.meets(plan.track(), mode, position, metric)) {
+                    DailyChallenge.Streak next = previous.claim(goal.day());
+                    rewards.putLong("feature_daily_day", next.lastDay())
+                            .putInt("feature_daily_streak", next.count()).putInt("feature_daily_best", next.best());
+                    progression.credit(goal.reward());
+                    streak = next.count();
+                    resultProgress = "每日挑战已完成 · 连续 " + next.count() + " 天";
+                } else resultProgress = "每日目标未达成 · " + goal.description();
+            }
+            var awards = progression.evaluate(raceMode && position == 1, newBest && previousBest > 0,
+                    snapshot.driftScore(), snapshot.gates(), champion, streak);
+            saveProgression(rewards);
+            if (!resultProgress.isEmpty()) resultProgress += "\n";
+            resultProgress += "+" + (progression.coins - beforeCoins) + " 金币 · 余额 " + progression.coins;
+            if (!awards.isEmpty()) resultProgress += "\n成就解锁 · " + String.join("、", awards);
+            notifyAwards(awards);
+            records.record(new RaceHistory.Entry(System.currentTimeMillis(), mode, plan == null ? selectedTrack : plan.track(),
+                    position, total, best, stars, metric));
             resultRecorded = true;
         }
         resultScroll.scrollTo(0, 0);
@@ -753,7 +875,8 @@ public class MainActivity extends Activity {
             resultPos.animate().scaleX(1f).scaleY(1f).setDuration(280L).start();
         }
 
-        resultTotal.setText("总用时  " + HudView.formatTime(total));
+        resultTotal.setText((mode == MODE_DRIFT ? "漂移积分 " + metric + " · "
+                : mode == MODE_CHECKPOINT ? "检查点 " + metric + "/8 · " : "") + "总用时  " + HudView.formatTime(total) + (resultProgress.isEmpty() ? "" : "\n" + resultProgress));
         resultBest.setText(best > 0 ? "最佳圈速  " + HudView.formatTime(best) : "未完成整圈 · 再来一局挑战圈速");
         resultLast.setVisibility(last > 0 ? View.VISIBLE : View.GONE);
         resultLast.setText("上一圈  " + HudView.formatTime(last));
@@ -1011,13 +1134,13 @@ public class MainActivity extends Activity {
         if (pauseInfoView != null) {
             try {
                 final int m = clamp(snapshot.mode(), 0, MODE_TITLES.length - 1);
-                final int t = clamp(selectedTrack, 0, TRACK_TITLES.length - 1);
+                final int t = clamp(activePlan == null ? selectedTrack : activePlan.track(), 0, TRACK_TITLES.length - 1);
                 final int lap = snapshot.lap();
                 final int totalLaps = snapshot.totalLaps();
                 final int pos = snapshot.position();
                 final int totalCars = snapshot.totalCars();
                 final int timeMs = snapshot.raceTimeMs();
-                final String posPart = m == MODE_ELIMINATION ? "第 " + pos + " 名 · 剩余 " + totalCars + " 辆"
+                final String posPart = m >= MODE_DRIFT ? "剩余 " + (int) Math.ceil(snapshot.remaining()) + " 秒" : m == MODE_ELIMINATION ? "第 " + pos + " 名 · 剩余 " + totalCars + " 辆"
                         : (m == MODE_TIME_TRIAL)
                         ? ("第 " + lap + "/" + totalLaps + " 圈")
                         : ("第 " + pos + "/" + totalCars + " 名 · 第 " + lap + "/" + totalLaps + " 圈");
@@ -1826,7 +1949,7 @@ public class MainActivity extends Activity {
             }
             return;
         }
-        if (raceTransitionPending || records.close()) return;
+        if (raceTransitionPending || featurePages.close() || records.close()) return;
         if (tutorialOverlay.getVisibility() == View.VISIBLE) {
             tutorialPendingStart = false;
             setOverlayVisibleAnimated(tutorialOverlay, false);

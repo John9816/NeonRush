@@ -49,7 +49,7 @@ final class MenuController {
     TextView carDetailView;
     private Button carPrevButton;
     private Button carNextButton;
-    private final RowView[] modeRows = new RowView[3];
+    private final RowView[] modeRows = new RowView[MODE_TITLES.length];
     private TextView modeSubView;
     private TextView menuVehicleBadge;
     private final TrackCardView[] trackCards = new TrackCardView[TRACK_TITLES.length];
@@ -282,7 +282,8 @@ final class MenuController {
         modeStrip.setOrientation(LinearLayout.HORIZONTAL);
         for (int i = 0; i < MODE_TITLES.length; i++) {
             final int index = i;
-            final RowView row = new RowView(host, MODE_TITLES[i], null);
+            final RowView row = new RowView(host, MODE_SHORT[i], null);
+            row.setContentDescription(MODE_TITLES[i]);
             host.bindAction(row, v -> selectMode(index));
             modeRows[i] = row;
             final LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, host.dpi(48), 1f);
@@ -295,7 +296,7 @@ final class MenuController {
         rightMenu.addView(modeStrip, msLp);
 
         modeSubView = host.makeText(MODE_SUBS[0], 10f, COLOR_GREY, Typeface.DEFAULT_BOLD);
-        modeSubView.setSingleLine(true);
+        modeSubView.setMaxLines(2);
         modeSubView.setEllipsize(TextUtils.TruncateAt.END);
         rightMenu.addView(modeSubView, host.wrapLp(2));
 
@@ -396,6 +397,12 @@ final class MenuController {
         final LinearLayout.LayoutParams startLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, startBtnH);
         startLp.topMargin = host.dpi(compact ? 7 : 10);
+        Button weather = host.makeButton("天气 · " + WEATHER[host.weather] + "  ›", false, v -> {
+            host.weather = (host.weather + 1) % WEATHER.length;
+            host.prefs.edit().putInt("feature_weather", host.weather).apply();
+            ((Button) v).setText("天气 · " + WEATHER[host.weather] + "  ›");
+        });
+        rightMenu.addView(weather, new LinearLayout.LayoutParams(-1, host.dpi(48)));
         rightMenu.addView(start, startLp);
 
         final int wsBtnH = host.dpi(48);
@@ -409,6 +416,12 @@ final class MenuController {
                 ViewGroup.LayoutParams.MATCH_PARENT, wsBtnH);
         wsLp.topMargin = host.dpi(compact ? 5 : 7);
         rightMenu.addView(workshopBtn, wsLp);
+        rightMenu.addView(host.makeButton("生涯锦标赛", false, v -> host.featurePages.career()), host.wrapLp(5));
+
+        rightMenu.addView(host.makeButton("每日挑战", false, v -> host.featurePages.daily()), host.wrapLp(5));
+
+        rightMenu.addView(host.makeButton("成就", false, v -> host.featurePages.achievements()), host.wrapLp(5));
+        rightMenu.addView(host.makeButton("车库收藏", false, v -> host.featurePages.garage()), host.wrapLp(5));
 
         final TextView hint = host.makeText(
                 "漂移+转向集气 · 松漂小喷 · 满槽超级大喷",
@@ -574,7 +587,7 @@ final class MenuController {
             modeRows[i].setRowSelected(i == host.selectedMode);
         }
         if (modeSubView != null) {
-            modeSubView.setText(MODE_SUBS[host.selectedMode]);
+            modeSubView.setText(MODE_TITLES[host.selectedMode] + " · " + MODE_SUBS[host.selectedMode]);
         }
     }
 

@@ -22,7 +22,9 @@ sources=app/src/main/java/com/neonrush/game
 "$javac_path" --release 17 -encoding UTF-8 -d "$out" \
     "$sources/GyroSteeringMath.java" "$sources/TouchControlState.java" "$sources/UpdateManifest.java" \
     "$sources/RaceHistory.java" tests/RaceHistoryTest.java \
-    tests/GyroSteeringMathTest.java tests/TouchControlStateTest.java tests/UpdateManifestTest.java
-for test in com.neonrush.game.RaceHistoryTest GyroSteeringMathTest TouchControlStateTest UpdateManifestTest; do
+    "$sources/Career.java" "$sources/DailyChallenge.java" "$sources/Progression.java" \
+    tests/GyroSteeringMathTest.java tests/TouchControlStateTest.java tests/UpdateManifestTest.java \
+    tests/FeatureProgressionTest.java
+for test in com.neonrush.game.RaceHistoryTest GyroSteeringMathTest TouchControlStateTest UpdateManifestTest com.neonrush.game.FeatureProgressionTest; do
     "$java_path" -cp "$out" "$test"
 done

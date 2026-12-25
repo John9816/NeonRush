@@ -182,6 +182,16 @@ void Game::render() {
     r.sunDir[0] = lerpf(0.44f, 0.32f, dusk);
     r.sunDir[1] = lerpf(0.36f, 0.32f, dusk);
     r.sunDir[2] = lerpf(0.52f, 0.54f, dusk);
+    if (weather == 0) {
+        skyTop = col(0x292648); skyMidC = col(0x885478); skyHor = col(0xFFAA6B);
+        fogC = col(0x905965);
+        r.sunDir[1] = 0.12f;
+    } else if (weather == 2) {
+        skyTop = col(0x09111F); skyMidC = col(0x172737); skyHor = col(0x35495E);
+        fogC = col(0x263951);
+    }
+    r.fogStart = track.def->fogStart * (weather == 2 ? 0.45f : 1.f);
+    r.fogEnd = track.def->fogEnd * (weather == 2 ? 0.68f : 1.f);
     r.fogColor = fogC;
     r.skyTime = time;
     r.skyZenith = skyTop; r.skyMid = skyMidC; r.skyHorizon = skyHor;
@@ -206,6 +216,43 @@ void Game::render() {
     r.begin();
     // ---- animated boost-pad chevrons & pooled skids / particles ----
     buildBoostPadFx(r.fxMesh);
+    if (weather == 2) {
+        // Broken reflections of roadside strips, fading toward the camera.
+        for (int i = 0; i < track.count(); ++i) {
+            const auto& p = track.pts[i];
+            float dx = p.x - camX, dz = p.z - camZ;
+            float distance = sqrtf(dx * dx + dz * dz);
+            if (distance > 95.f || distance < 2.f) continue;
+            float fade = std::min(1.f, distance / 14.f) * (1.f - distance / 95.f);
+            for (int side : {-1, 1}) {
+                float offset = side * track.def->halfWidth * (0.62f + 0.14f * sinf(i * 0.83f));
+                float x = p.x + p.nx * offset, z = p.z + p.nz * offset;
+                float width = 0.35f + 0.24f * sinf(i * 1.1f + side);
+                float extent = track.ds() * (0.7f + 0.25f * cosf(i * 0.41f));
+                float a[] = {x - p.nx * width, 0.017f, z - p.nz * width};
+                float b[] = {x + p.nx * width, 0.017f, z + p.nz * width};
+                float c[] = {b[0] + p.tx * extent, 0.017f, b[2] + p.tz * extent};
+                float d[] = {a[0] + p.tx * extent, 0.017f, a[2] + p.tz * extent};
+                r.fxMesh.quad3(a, b, c, d, col(side > 0 ? 0x70DAD8 : 0xFFB176, fade * 0.21f));
+            }
+        }
+    }
+    if (mode == Challenge::SPRINT && !challenge.done) {
+        const auto gate = track.sample(challenge.nextGate(track.length));
+        const float width = track.def->halfWidth;
+        const Color neon = col(0x72F5EC, 0.92f);
+        const float x = gate.x, z = gate.z, nx = gate.nx * width, nz = gate.nz * width;
+        float a[3] = {x - nx, 0.04f, z - nz}, b[3] = {x + nx, 0.04f, z + nz};
+        float c[3] = {b[0] + gate.tx, 0.04f, b[2] + gate.tz};
+        float d[3] = {a[0] + gate.tx, 0.04f, a[2] + gate.tz};
+        r.fxMesh.quad3(a, b, c, d, neon);
+        for (int side : {-1, 1}) {
+            float lx = x + side * nx, lz = z + side * nz;
+            float p0[3] = {lx, 0.f, lz}, p1[3] = {lx + 0.3f * gate.nx, 0.f, lz + 0.3f * gate.nz};
+            float p2[3] = {p1[0], 3.f, p1[2]}, p3[3] = {lx, 3.f, lz};
+            r.fxMesh.quad3(p0, p1, p2, p3, neon);
+        }
+    }
     buildSkidMarks(r.alphaFxMesh);
     buildParticles(r.alphaFxMesh, r.fxMesh, rx, ry, rz, ux, uy, uz);
 
@@ -321,6 +368,18 @@ void Game::render() {
     // ---- peripheral radial speed streaks at high speed / nitro / pad / mini-boost ----
     if (state == ST_PLAYING) {
         drawSpeedLines(cars[playerIdx]);
+        if (weather == 2) {
+            const float speed = fabsf(cars[playerIdx].speed);
+            const int count = qualityTier == 0 ? 65 : 145;
+            for (int i = 0; i < count; ++i) {
+                const float depth = 0.5f + float(i % 17) / 17.f;
+                float y = fmodf(raceTime * depth * 1.4f + i * 0.618f, 1.f);
+                float x = fmodf(i * 0.371f + 1.f - y * 0.09f, 1.f);
+                float h = r.H * depth * (0.019f + speed * 0.00024f);
+                r.ui.line(x * r.W, y * r.H, x * r.W - h * 0.18f, y * r.H + h,
+                          std::max(1.f, r.H * 0.001f), {0.68f, 0.84f, 1.f, 0.16f * depth});
+            }
+        }
     }
     // ---- HUD overlay drawn by the native side (countdown popups etc.) ----
     if (state == ST_PAUSED || state == ST_RESULT) {

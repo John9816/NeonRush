@@ -84,6 +84,7 @@ final class HudController {
             final int lapDeltaMs = snapshot.lapDeltaMs();
 
             hudView.setFps(fps);
+            hudView.updateChallenge(snapshot);
             hudView.setRaceData(snapshot.mode(), snapshot.position(), snapshot.totalCars(),
                     snapshot.lap(), snapshot.totalLaps(), snapshot.lapTimeMs(), snapshot.bestLapMs(),
                     snapshot.lastLapMs(), snapshot.raceTimeMs(), host.bestLap, kmh, gear, rpm, boost,
@@ -138,6 +139,7 @@ final class HudController {
             }
 
             final int events = nativeConsumeEvents();
+            if ((events & 4096) != 0) hudView.showBoostCallout("检查点 · +5 秒", DesignTheme.CYAN);
             if (events != 0) {
                 if ((events & EVENT_CRASH) != 0) {
                     hudView.flashCrash();
