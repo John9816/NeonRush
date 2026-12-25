@@ -56,9 +56,10 @@ final class SettingsController {
         settingsOverlay = host.createOverlay(COLOR_SCRIM);
         final DisplayMetrics dm = host.getResources().getDisplayMetrics();
         final int panelW = Math.min(host.dpi(520), Math.max(host.dpi(340), dm.widthPixels - host.dpi(40)));
-        final int maxPanelH = Math.max(host.dpi(260), dm.heightPixels - host.dpi(32));
+        final int maxPanelH = Math.max(1, dm.heightPixels - host.dpi(16));
 
         final LinearLayout panel = host.createPanel();
+        panel.setMinimumWidth(0);
         panel.setPadding(host.dpi(22), host.dpi(16), host.dpi(22), host.dpi(16));
 
         final LinearLayout header = new LinearLayout(host);
@@ -80,7 +81,7 @@ final class SettingsController {
         body.setPadding(0, host.dpi(10), 0, host.dpi(6));
 
         // 1. 画质分级
-        body.addView(host.menu.makeSectionLabel("画质分级（影响反射、阴影与粒子上限）"), host.wrapLp(0));
+        body.addView(host.menu.makeSectionLabel("画质"), host.wrapLp(0));
         final LinearLayout qRow = new LinearLayout(host);
         qRow.setOrientation(LinearLayout.HORIZONTAL);
         for (int i = 0; i < GameSettings.QUALITY_LABELS.length; i++) {
@@ -109,7 +110,7 @@ final class SettingsController {
         final LinearLayout sfxRow = new LinearLayout(host);
         sfxRow.setOrientation(LinearLayout.HORIZONTAL);
         sfxRow.setGravity(Gravity.CENTER_VERTICAL);
-        settingsSfxToggle = host.makeButton("音效 开", false, v -> {
+        settingsSfxToggle = host.makeButton("音效：开启", false, v -> {
             host.gameSettings.sfxEnabled = !host.gameSettings.sfxEnabled;
             host.applySettingsEverywhere(true);
             if (host.gameSettings.sfxEnabled) host.audio.playUiTap();
@@ -153,7 +154,7 @@ final class SettingsController {
         final LinearLayout bgmRow = new LinearLayout(host);
         bgmRow.setOrientation(LinearLayout.HORIZONTAL);
         bgmRow.setGravity(Gravity.CENTER_VERTICAL);
-        settingsBgmToggle = host.makeButton("音乐 开", false, v -> {
+        settingsBgmToggle = host.makeButton("音乐：开启", false, v -> {
             host.gameSettings.bgmEnabled = !host.gameSettings.bgmEnabled;
             host.applySettingsEverywhere(true);
         });
@@ -310,7 +311,7 @@ final class SettingsController {
         // 校准按钮行
         final LinearLayout gCalRow = new LinearLayout(host);
         gCalRow.setOrientation(LinearLayout.HORIZONTAL);
-        settingsGyroCalibrateBtn = host.makeButton("校准当前握持姿势为中立", true, v -> host.calibrateGyroNeutral(true));
+        settingsGyroCalibrateBtn = host.makeButton("校准陀螺仪", true, v -> host.calibrateGyroNeutral(true));
         settingsGyroCalibrateBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         settingsGyroCalibrateBtn.setPadding(host.dpi(8), host.dpi(4), host.dpi(8), host.dpi(4));
         gCalRow.addView(settingsGyroCalibrateBtn, new LinearLayout.LayoutParams(0, host.dpi(48), 1.6f));
@@ -435,7 +436,7 @@ final class SettingsController {
         extraRowLp.topMargin = host.dpi(8);
         body.addView(extraRow, extraRowLp);
 
-        settingsHapticsToggle = host.makeButton("震动反馈：开", false, v -> {
+        settingsHapticsToggle = host.makeButton("振动反馈：开启", false, v -> {
             host.gameSettings.hapticsEnabled = !host.gameSettings.hapticsEnabled;
             host.applySettingsEverywhere(true);
             if (host.gameSettings.hapticsEnabled && host.haptics != null) {
@@ -459,12 +460,21 @@ final class SettingsController {
         scroll.addView(body, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT));
         final LinearLayout.LayoutParams scrollLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, Math.min(maxPanelH - host.dpi(96), host.dpi(320)));
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
         scrollLp.topMargin = host.dpi(4);
         panel.addView(scroll, scrollLp);
 
-        settingsOverlay.addView(panel, new FrameLayout.LayoutParams(
-                panelW, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
+        final FrameLayout.LayoutParams panelLp = new FrameLayout.LayoutParams(
+                panelW, Math.min(maxPanelH, host.dpi(420)), Gravity.CENTER);
+        settingsOverlay.addView(panel, panelLp);
+        settingsOverlay.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+            int w = Math.min(host.dpi(520), Math.max(1, r - l - host.dpi(16)));
+            int h = Math.min(host.dpi(420), Math.max(1, b - t - host.dpi(12)));
+            if (panelLp.width == w && panelLp.height == h) return;
+            panelLp.width = w;
+            panelLp.height = h;
+            panel.setLayoutParams(panelLp);
+        });
         refreshSettingsOverlayUi();
         return settingsOverlay;
     }
@@ -528,7 +538,7 @@ final class SettingsController {
             qualityDescView.setText(GameSettings.QUALITY_DESCS[host.gameSettings.qualityTier]);
         }
         if (settingsSfxToggle != null) {
-            settingsSfxToggle.setText(host.gameSettings.sfxEnabled ? "音效 开" : "音效 关");
+            settingsSfxToggle.setText(host.gameSettings.sfxEnabled ? "音效：开启" : "音效：关闭");
             settingsSfxToggle.setBackground(host.buttonBackground(host.gameSettings.sfxEnabled));
         }
         if (settingsSfxSeek != null) {
@@ -537,7 +547,7 @@ final class SettingsController {
             if (settingsSfxVal != null) settingsSfxVal.setText(p + "%");
         }
         if (settingsBgmToggle != null) {
-            settingsBgmToggle.setText(host.gameSettings.bgmEnabled ? "音乐 开" : "音乐 关");
+            settingsBgmToggle.setText(host.gameSettings.bgmEnabled ? "音乐：开启" : "音乐：关闭");
             settingsBgmToggle.setBackground(host.buttonBackground(host.gameSettings.bgmEnabled));
         }
         if (settingsBgmSeek != null) {
@@ -596,7 +606,7 @@ final class SettingsController {
             settingsFpsToggle.setBackground(host.buttonBackground(host.gameSettings.showFps));
         }
         if (settingsHapticsToggle != null) {
-            settingsHapticsToggle.setText(host.gameSettings.hapticsEnabled ? "震动反馈：开（漂移/撞墙/小喷/加速带分级震动）" : "震动反馈：关");
+            settingsHapticsToggle.setText(host.gameSettings.hapticsEnabled ? "振动反馈：开启" : "振动反馈：关闭");
             settingsHapticsToggle.setBackground(host.buttonBackground(host.gameSettings.hapticsEnabled));
         }
     }

@@ -29,6 +29,10 @@ final class HudController {
 
     void resetRace() {
         hudView.resetTransient();
+        wasDriftingHaptic = false;
+        hudView.setMinimap(minimapBuf, 0);
+        hudView.setCars(carBuf, 0);
+        hudView.setGhostPos(-1f, -1f);
         mapReady = false;
         lastRacePosition = -1;
         sessionBest = 0;
@@ -57,6 +61,7 @@ final class HudController {
 
             snapshot.refresh();
             final int state = snapshot.state();
+            final int personalBestBeforeStateChange = host.bestLap;
             if (state != host.gameState) host.setGameState(state);
 
             if (!host.nativeCarApplied && nativeReady()) {
@@ -87,7 +92,7 @@ final class HudController {
             hudView.updateChallenge(snapshot);
             hudView.setRaceData(snapshot.mode(), snapshot.position(), snapshot.totalCars(),
                     snapshot.lap(), snapshot.totalLaps(), snapshot.lapTimeMs(), snapshot.bestLapMs(),
-                    snapshot.lastLapMs(), snapshot.raceTimeMs(), host.bestLap, kmh, gear, rpm, boost,
+                    snapshot.lastLapMs(), snapshot.raceTimeMs(), kmh, gear, rpm, boost,
                     countdown, driftIntensity, boostState);
             hudView.setLapDeltaMs(lapDeltaMs);
             hudView.setSteeringTelemetry(
@@ -99,7 +104,7 @@ final class HudController {
             if (host.gameState == STATE_PLAYING) {
                 final int position = countdown > 0 || (boostState & HudView.BOOST_FINISHING) != 0 ? -1 : snapshot.position();
                 if (lastRacePosition > 0 && position > 0 && position != lastRacePosition
-                        && snapshot.mode() != 0) {
+                        && RaceHistory.hasRaceRanking(snapshot.mode())) {
                     hudView.showBoostCallout(position < lastRacePosition ? "完成超车！" : "被对手超越",
                             position < lastRacePosition ? DesignTheme.CYAN : DesignTheme.AMBER);
                 }
@@ -139,7 +144,7 @@ final class HudController {
             }
 
             final int events = nativeConsumeEvents();
-            if ((events & 4096) != 0) hudView.showBoostCallout("检查点 · +5 秒", DesignTheme.CYAN);
+
             if (events != 0) {
                 if ((events & EVENT_CRASH) != 0) {
                     hudView.flashCrash();
@@ -148,7 +153,8 @@ final class HudController {
                 if ((events & EVENT_LAP) != 0) {
                     int last = snapshot.lastLapMs();
                     String message = RaceHistory.lapMessage(snapshot.mode(), snapshot.lap(), snapshot.totalLaps(),
-                            (events & EVENT_FINISH) != 0, last, sessionBest, host.bestLap);
+                            (events & EVENT_FINISH) != 0, last, sessionBest,
+                            personalBestBeforeStateChange);
                     hudView.flashLap(message);
                     sessionBest = snapshot.bestLapMs();
                 }
@@ -164,7 +170,7 @@ final class HudController {
                     if (host.haptics != null) host.haptics.onLaunchBoost(false);
                 } else if ((events & EVENT_BOOST) != 0) {
                     final boolean big = (boostState & HudView.BOOST_BIG_NITRO) != 0;
-                    hudView.showBoostCallout(big ? "超级大喷！" : "氮气喷射！", big ? DesignTheme.CYAN : DesignTheme.CYAN);
+                    hudView.showBoostCallout(big ? "超级大喷！" : "氮气喷射！", big ? DesignTheme.AMBER : DesignTheme.CYAN);
                     if (host.haptics != null) host.haptics.onNitroBoost(big);
                 } else if ((events & EVENT_PAD_BOOST) != 0) {
                     hudView.showBoostCallout("加速带冲刺！", DesignTheme.CYAN);
@@ -172,6 +178,9 @@ final class HudController {
                 } else if ((events & EVENT_MINI_BOOST) != 0) {
                     hudView.showBoostCallout("漂移小喷！", DesignTheme.AMBER);
                     if (host.haptics != null) host.haptics.onMiniBoost();
+                }
+                if ((events & EVENT_CHECKPOINT) != 0 && (events & EVENT_FINISH) == 0) {
+                    hudView.showBoostCallout("检查点 " + snapshot.gates() + "/8 · +5 秒", DesignTheme.CYAN);
                 }
                 if (host.audio != null) host.audio.trigger(events);
             }

@@ -222,17 +222,18 @@ void Game::render() {
             const auto& p = track.pts[i];
             float dx = p.x - camX, dz = p.z - camZ;
             float distance = sqrtf(dx * dx + dz * dz);
-            if (distance > 95.f || distance < 2.f) continue;
+            if (distance >= 95.f) continue;
             float fade = std::min(1.f, distance / 14.f) * (1.f - distance / 95.f);
+            if (fade <= 0.005f) continue;
             for (int side : {-1, 1}) {
                 float offset = side * track.def->halfWidth * (0.62f + 0.14f * sinf(i * 0.83f));
                 float x = p.x + p.nx * offset, z = p.z + p.nz * offset;
                 float width = 0.35f + 0.24f * sinf(i * 1.1f + side);
                 float extent = track.ds() * (0.7f + 0.25f * cosf(i * 0.41f));
-                float a[] = {x - p.nx * width, 0.017f, z - p.nz * width};
-                float b[] = {x + p.nx * width, 0.017f, z + p.nz * width};
-                float c[] = {b[0] + p.tx * extent, 0.017f, b[2] + p.tz * extent};
-                float d[] = {a[0] + p.tx * extent, 0.017f, a[2] + p.tz * extent};
+                float a[] = {x - p.nx * width, 0.025f, z - p.nz * width};
+                float b[] = {x + p.nx * width, 0.025f, z + p.nz * width};
+                float c[] = {b[0] + p.tx * extent, 0.025f, b[2] + p.tz * extent};
+                float d[] = {a[0] + p.tx * extent, 0.025f, a[2] + p.tz * extent};
                 r.fxMesh.quad3(a, b, c, d, col(side > 0 ? 0x70DAD8 : 0xFFB176, fade * 0.21f));
             }
         }
@@ -240,7 +241,8 @@ void Game::render() {
     if (mode == Challenge::SPRINT && !challenge.done) {
         const auto gate = track.sample(challenge.nextGate(track.length));
         const float width = track.def->halfWidth;
-        const Color neon = col(0x72F5EC, 0.92f);
+        const bool finalGate = challenge.gates == Challenge::GATES - 1;
+        const Color neon = col(finalGate ? 0xFFD276 : 0x72F5EC, 0.92f);
         const float x = gate.x, z = gate.z, nx = gate.nx * width, nz = gate.nz * width;
         float a[3] = {x - nx, 0.04f, z - nz}, b[3] = {x + nx, 0.04f, z + nz};
         float c[3] = {b[0] + gate.tx, 0.04f, b[2] + gate.tz};
@@ -369,7 +371,7 @@ void Game::render() {
     if (state == ST_PLAYING) {
         drawSpeedLines(cars[playerIdx]);
         if (weather == 2) {
-            const float speed = fabsf(cars[playerIdx].speed);
+            const float speed = std::min(85.f, fabsf(cars[playerIdx].speed));
             const int count = qualityTier == 0 ? 65 : 145;
             for (int i = 0; i < count; ++i) {
                 const float depth = 0.5f + float(i % 17) / 17.f;
@@ -377,7 +379,7 @@ void Game::render() {
                 float x = fmodf(i * 0.371f + 1.f - y * 0.09f, 1.f);
                 float h = r.H * depth * (0.019f + speed * 0.00024f);
                 r.ui.line(x * r.W, y * r.H, x * r.W - h * 0.18f, y * r.H + h,
-                          std::max(1.f, r.H * 0.001f), {0.68f, 0.84f, 1.f, 0.16f * depth});
+                          std::max(1.f, r.H * 0.001f), {0.68f, 0.84f, 1.f, 0.10f * depth});
             }
         }
     }
@@ -681,7 +683,7 @@ void Game::transformPoint(const Mat4& m, float lx, float ly, float lz, float out
 }
 
 void Game::buildCarShadow(MeshBatch& alphaFx, const Mat4& root) {
-    const int segs = 14;
+    const int segs = 20;
     const float yOuter = 0.017f;
     const float yInner = 0.021f;
     const Color outerCenter = { 0.008f, 0.012f, 0.024f, 0.42f };

@@ -85,13 +85,19 @@ struct Track {
         return d;
     }
 
+    int segmentAt(float wrappedS) const {
+        auto end = std::upper_bound(pts.begin(), pts.end(), wrappedS,
+                [](float value, const SplinePt& p) { return value < p.dist; });
+        return int(end - pts.begin()) - 1;
+    }
+
     // sample interpolated point at arc-length s
     SplinePt sample(float s) const {
         s = wrap(s);
-        float f = s / ds();
-        int i0 = int(f) % count();
+        int i0 = segmentAt(s);
         int i1 = (i0 + 1) % count();
-        float t = f - floorf(f);
+        float end = i1 == 0 ? length : pts[i1].dist;
+        float t = (s - pts[i0].dist) / (end - pts[i0].dist);
         const SplinePt& a = pts[i0];
         const SplinePt& b = pts[i1];
         SplinePt r{};

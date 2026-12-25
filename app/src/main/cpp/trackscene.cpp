@@ -21,6 +21,15 @@ void Game::buildRoad(MeshBatch& mb) {
     Color edgeLine = colEmissive(0x72D9D2, 0.72f);
     Color centerDash = colEmissive(0xE0AD69, 0.68f);
     Color sidewalkA = col(0x1B252D), sidewalkB = col(0x222E37);
+    const bool rally = track.def->surface != Surface::Asphalt;
+    if (rally) {
+        const bool gravel = track.def->surface == Surface::Gravel;
+        asphaltA = col(gravel ? 0x774332 : 0x544536);
+        asphaltB = col(gravel ? 0x995F3B : 0x776348);
+        sidewalkA = col(gravel ? 0x4F3027 : 0x22382E);
+        sidewalkB = col(gravel ? 0x62382A : 0x284635);
+        edgeLine = colEmissive(gravel ? 0xFFC46B : 0xADFFCE, 0.65f);
+    }
     for (int i = 0; i < n; i++) {
         const SplinePt& a = track.pts[i];
         const SplinePt& b = track.pts[(i + 1) % n];
@@ -42,7 +51,7 @@ void Game::buildRoad(MeshBatch& mb) {
             mb.quad3(E0, E1, E2, E3, edgeLine);
         }
         // vivid gold night highway centre dashes
-        if ((i / 3) % 2 == 0) {
+        if (!rally && (i / 3) % 2 == 0) {
             float c0 = 0.16f;
             float C0[3] = { a.x + a.nx * c0, 0.012f, a.z + a.nz * c0 };
             float C1[3] = { a.x - a.nx * c0, 0.012f, a.z - a.nz * c0 };
@@ -466,7 +475,7 @@ void Game::buildTrackside(MeshBatch& mb) {
 
     // Corner chevron warning signs & vibrant trackside neon billboards
     buildCornerSigns(mb);
-    buildBillboards(mb, cityPts, exclusions);
+    if (track.def->surface == Surface::Asphalt) buildBillboards(mb, cityPts, exclusions);
 
     // ---- 2b. Track 3 ("霓虹竞技场"): bake genuine Kenney Racing Kit CC0 3D stadium props ----
     if (track.def->kenneyArena && assetMgr) {
@@ -487,6 +496,25 @@ void Game::buildTrackside(MeshBatch& mb) {
         if (track.def->kenneyArena && b.tier == 0) continue;
         float baseY = groundY(b.cx, b.cz);
         Mat4 xf = Mat4::mul(Mat4::translate(b.cx, baseY, b.cz), Mat4::rotY(b.yaw));
+        if (track.def->surface != Surface::Asphalt) {
+            float h = std::min(32.f, b.height);
+            if (track.def->surface == Surface::Gravel) {
+                mb.boxNoBottom(xf, -b.halfW, -3, -b.halfL, b.halfW, h * .55f, b.halfL, col(0x733A2C), col(0xAD6944));
+                mb.boxNoBottom(xf, -b.halfW*.7f, 0, -b.halfL*.8f, b.halfW*.7f, h, b.halfL*.8f, col(0x944C31), col(0xCB8255));
+            } else {
+                for (int k = -1; k <= 1; ++k) {
+                    float x = k * b.halfW * .6f, z = k * b.halfL * .55f;
+                    float top = h * (k == 0 ? .65f : .45f);
+                    mb.boxNoBottom(xf, x-.35f, -2, z-.35f, x+.35f, top, z+.35f, col(0x503C30), col(0x503C30));
+                    for (int tier = 0; tier < 3; ++tier) {
+                        float w = std::min(2.5f, top * .22f) * (1.f - .28f*tier);
+                        float y = top * (.20f + .24f*tier);
+                        mb.boxNoBottom(xf, x-w, y, z-w, x+w, y+top*.32f, z+w, col(0x185144), col(0x387863));
+                    }
+                }
+            }
+            continue;
+        }
         Color wallCol = col(FACADE_HEX[b.facadeStyle % 5]);
         Color roofCol = col(ROOF_HEX[b.facadeStyle % 5]);
         // Sink foundation -1.5m so buildings sit solidly on gently sloped ground

@@ -1,5 +1,6 @@
 #pragma once
 #include <algorithm>
+#include "trackdata.h"
 
 namespace Challenge {
 constexpr int DRIFT = 3, SPRINT = 4, GATES = 8;
@@ -11,8 +12,8 @@ struct Run {
     bool done = false;
 
     explicit Run(int mode = 0, int track = 0) {
-        constexpr float sprintStart[] = {24.f, 26.f, 24.f};
-        remaining = mode == DRIFT ? 60.f : mode == SPRINT ? sprintStart[std::clamp(track, 0, 2)] : 0.f;
+        remaining = mode == DRIFT ? 60.f : mode == SPRINT
+                ? TRACK_DEFS[std::clamp(track, 0, TRACK_COUNT - 1)].sprintSeconds : 0.f;
     }
 
     float nextGate(float length) const { return length * float(gates + 1) / GATES; }

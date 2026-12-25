@@ -29,11 +29,13 @@ final class RaceHistory {
         }
 
         boolean valid() {
-            return date > 0 && mode >= 0 && mode < 5 && track >= 0 && track < 3
+            return date > 0 && mode >= 0 && mode < 5 && track >= 0 && track < TrackCatalog.TITLES.length
                     && position > 0 && position <= 16 && time > 0 && lap >= 0 && lap <= time
                     && metric >= 0 && (mode != 4 || metric <= 8) && stars >= 1 && stars <= 3;
         }
     }
+
+    static boolean hasRaceRanking(int mode) { return mode == 1 || mode == 2; }
 
     static String lapMessage(int mode, int lap, int laps, boolean finish, int last, int session, int personal) {
         String phase = finish ? "" : mode >= 2 ? "完成一圈" : lap == laps ? "最后一圈" : "第 " + lap + " 圈";
@@ -43,12 +45,13 @@ final class RaceHistory {
     }
 
     void add(Entry e) {
-        if (!e.valid()) return;
-        races++;
-        if (e.mode == 0) trials++;
-        else if (e.mode < 3) {
-            if (e.position == 1) wins++;
-            if (e.position <= 3) podiums++;
+        if (e == null || !e.valid()) return;
+        if (races < Integer.MAX_VALUE) races++;
+        if (e.mode == 0) {
+            if (trials < Integer.MAX_VALUE) trials++;
+        } else if (hasRaceRanking(e.mode)) {
+            if (e.position == 1 && wins < Integer.MAX_VALUE) wins++;
+            if (e.position <= 3 && podiums < Integer.MAX_VALUE) podiums++;
         }
         recent.add(0, e);
         if (recent.size() > LIMIT) recent.remove(LIMIT);
@@ -74,7 +77,7 @@ final class RaceHistory {
             String[] p = lines[i].split(",");
             if (p.length != 7 && p.length != 8) continue;
             try {
-if ((Integer.parseInt(p[1]) >= 3) != (p.length == 8)) continue;
+                if ((Integer.parseInt(p[1]) >= 3) != (p.length == 8)) continue;
                 h.add(new Entry(Long.parseLong(p[0]), Integer.parseInt(p[1]), Integer.parseInt(p[2]),
                         Integer.parseInt(p[3]), Integer.parseInt(p[4]), Integer.parseInt(p[5]), Integer.parseInt(p[6]), p.length == 8 ? Integer.parseInt(p[7]) : 0));
             } catch (NumberFormatException ignored) { /* Keep other valid rows. */ }

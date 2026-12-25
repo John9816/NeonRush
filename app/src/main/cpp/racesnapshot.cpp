@@ -19,6 +19,7 @@ int position(const Game& g) {
 }
 
 int totalCars(const Game& g) {
+    if (Challenge::solo(g.mode)) return 1;
     int n = 0; for (int i = 0; i < Game::NUM_CARS; i++) if (!g.cars[i].out) n++; return n;
 }
 
@@ -31,23 +32,25 @@ int totalLaps(const Game& g) {
 }
 
 int lapTimeMs(const Game& g) {
-    float t = g.cars[g.playerIdx].lapStart > 0 ? g.raceTime - g.cars[g.playerIdx].lapStart : (g.countdown > 0 ? 0.f : g.raceTime);
-    return int(std::max(0.f, t) * 1000.f);
+    const Car& player = g.cars[g.playerIdx];
+    const float elapsed = player.finished ? player.finishTime : g.raceTime;
+    const float t = g.countdown > 0.f ? 0.f : elapsed - player.lapStart;
+    return int(std::lround(std::max(0.f, t) * 1000.f));
 }
 
 int bestLapMs(const Game& g) {
-    float b = g.cars[g.playerIdx].bestLap; return int(b * 1000.f);
+    float b = g.cars[g.playerIdx].bestLap; return int(std::lround(b * 1000.f));
 }
 
 int lastLapMs(const Game& g) {
-    float b = g.cars[g.playerIdx].lastLap; return int(b * 1000.f);
+    float b = g.cars[g.playerIdx].lastLap; return int(std::lround(b * 1000.f));
 }
 
 int raceTimeMs(const Game& g) {
     // The simulation keeps running during the finish celebration.
     const Car& player = g.cars[g.playerIdx];
     const float elapsed = player.finished ? player.finishTime : g.raceTime;
-    return int(std::max(0.f, elapsed) * 1000.f);
+    return int(std::lround(std::max(0.f, elapsed) * 1000.f));
 }
 
 float countdown(const Game& g) {
@@ -87,7 +90,7 @@ float playerSteer(const Game& g) {
 }
 
 int lapDeltaMs(const Game& g) {
-    if (g.countdown > 0.f || g.track.length <= 1.f) return RaceMech::LapSplitTracker::NO_DELTA;
+    if (g.playerFinished || g.countdown > 0.f || g.track.length <= 1.f) return RaceMech::LapSplitTracker::NO_DELTA;
     const Car& pl = g.cars[g.playerIdx];
     if (pl.lapDist < 8.f) return RaceMech::LapSplitTracker::NO_DELTA;
     const float curLapSec = (pl.lapStart > 0.f) ? (g.raceTime - pl.lapStart) : g.raceTime;

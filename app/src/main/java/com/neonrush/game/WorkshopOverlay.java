@@ -119,12 +119,12 @@ final class WorkshopOverlay extends LinearLayout {
         titleWrap.setGravity(Gravity.CENTER);
         titleWrap.setPadding(dpi(8), 0, dpi(8), 0);
 
-        final TextView titleView = makeText("极夜改装店", compact ? 15f : 17f, COLOR_WHITE);
+        final TextView titleView = makeText("汽车工坊", compact ? 15f : 17f, COLOR_WHITE);
         titleView.setSingleLine(true);
         titleWrap.addView(titleView);
 
         summaryView = makeText("", compact ? 11f : 12f, COLOR_CYAN);
-        summaryView.setSingleLine(true);
+        summaryView.setMaxLines(2);
         summaryView.setEllipsize(TextUtils.TruncateAt.END);
         final LayoutParams sumLp = new LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -250,7 +250,7 @@ final class WorkshopOverlay extends LinearLayout {
         dock.addView(divider, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dpi(1.5f))));
 
         final HorizontalScrollView tabScroll = new HorizontalScrollView(context);
-        tabScroll.setHorizontalScrollBarEnabled(false);
+        tabScroll.setHorizontalScrollBarEnabled(true);
         tabScroll.setFillViewport(true);
         final LinearLayout tabRow = new LinearLayout(context);
         tabRow.setOrientation(HORIZONTAL);
@@ -285,7 +285,7 @@ final class WorkshopOverlay extends LinearLayout {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         optionScroll = new HorizontalScrollView(context);
-        optionScroll.setHorizontalScrollBarEnabled(false);
+        optionScroll.setHorizontalScrollBarEnabled(true);
         optionStrip = new LinearLayout(context);
         optionStrip.setOrientation(HORIZONTAL);
         optionStrip.setGravity(Gravity.CENTER_VERTICAL);
@@ -310,6 +310,8 @@ final class WorkshopOverlay extends LinearLayout {
         refreshTabStyles();
         refreshInteractButtons();
         rebuildOptions();
+        optionScroll.scrollTo(0, 0);
+        animate().cancel();
         setAlpha(0f);
         setVisibility(VISIBLE);
         animate().alpha(1f).setDuration(200L).start();
@@ -323,6 +325,8 @@ final class WorkshopOverlay extends LinearLayout {
         hoodOpen = false;
         trunkOpen = false;
         lightsOn = true;
+        dragging = pinching = false;
+        animate().cancel();
         setVisibility(GONE);
     }
 
@@ -342,7 +346,7 @@ final class WorkshopOverlay extends LinearLayout {
         styleInteractToggle(hoodBtn, (hoodOpen ? "关" : "开") + hName, hoodOpen, WorkshopConfig.supportsHood(body));
         final String tName = WorkshopConfig.trunkLabel(body);
         styleInteractToggle(trunkBtn, (trunkOpen ? "关" : "开") + tName, trunkOpen, WorkshopConfig.supportsTrunk(body));
-        styleInteractToggle(lightsBtn, lightsOn ? "车灯 开" : "车灯 关", lightsOn, true);
+        styleInteractToggle(lightsBtn, lightsOn ? "车灯：开" : "车灯：关", lightsOn, true);
     }
 
     private void styleInteractToggle(Button b, String label, boolean active, boolean supported) {
@@ -362,7 +366,9 @@ final class WorkshopOverlay extends LinearLayout {
             bg.setColor(DesignTheme.SURFACE);
             bg.setStroke(Math.max(1, dpi(1.2f)), COLOR_BORDER);
         }
-        b.setBackground(bg);
+        b.setSelected(active);
+        b.setBackground(new android.graphics.drawable.RippleDrawable(
+                android.content.res.ColorStateList.valueOf(0x55FFFFFF), bg, null));
     }
 
     private boolean handlePreviewTouch(View v, MotionEvent event) {
@@ -416,6 +422,11 @@ final class WorkshopOverlay extends LinearLayout {
                         lastTouchY = event.getY(remainIdx);
                         dragging = true;
                     }
+                } else {
+                    int first = event.getActionIndex() == 0 ? 1 : 0;
+                    int second = event.getActionIndex() <= 1 ? 2 : 1;
+                    lastPinchDist = (float) Math.hypot(event.getX(first) - event.getX(second),
+                            event.getY(first) - event.getY(second));
                 }
                 return true;
             }
@@ -437,7 +448,7 @@ final class WorkshopOverlay extends LinearLayout {
     }
 
     private void selectTab(int idx) {
-        if (idx < 0 || idx >= TAB_LABELS.length) return;
+        if (idx < 0 || idx >= TAB_LABELS.length || idx == activeTab) return;
         activeTab = idx;
         refreshTabStyles();
         rebuildOptions();
@@ -446,19 +457,21 @@ final class WorkshopOverlay extends LinearLayout {
     }
 
     private void refreshSummary() {
-        summaryView.setText(((MainActivity) getContext()).progression.coins + " 金币 · " + draft.summaryLine());
+        summaryView.setText(draft.summaryLine());
     }
 
     private void refreshTabStyles() {
         for (int i = 0; i < tabButtons.length; i++) {
             final boolean sel = (i == activeTab);
             final Button b = tabButtons[i];
+            b.setSelected(sel);
             b.setTextColor(sel ? COLOR_WHITE : COLOR_GREY);
             final GradientDrawable bg = new GradientDrawable();
             bg.setColor(sel ? COLOR_ACCENT : COLOR_CARD);
             bg.setCornerRadius(dp(8f));
             bg.setStroke(Math.max(1, dpi(sel ? 1.8f : 1f)), sel ? COLOR_CYAN : COLOR_BORDER);
-            b.setBackground(bg);
+            b.setBackground(new android.graphics.drawable.RippleDrawable(
+                    android.content.res.ColorStateList.valueOf(0x55FFFFFF), bg, null));
         }
     }
 
@@ -490,11 +503,10 @@ final class WorkshopOverlay extends LinearLayout {
             final int idx = i;
             addOptionChip(
                     WorkshopConfig.BODY_NAMES[i],
-                    lockLabel(0, i) == null ? WorkshopConfig.BODY_SUBS[i] : lockLabel(0, i),
+                    WorkshopConfig.BODY_SUBS[i],
                     draft.bodyModel == i,
                     -1,
                     v -> {
-                        if (!allowOption(0, idx, WorkshopConfig.BODY_NAMES[idx])) return;
                         if (draft.bodyModel != idx) {
                             draft.bodyModel = idx;
                             doorsOpen = false;
@@ -536,25 +548,15 @@ final class WorkshopOverlay extends LinearLayout {
         }
     }
 
-    private String lockLabel(int group, int index) {
-        MainActivity host = (MainActivity) getContext();
-        return host.progression.owns(group, index) ? null : Progression.price(group, index) + " 金币解锁";
-    }
-
-    private boolean allowOption(int group, int index, String name) {
-        return ((MainActivity) getContext()).requestPurchase(group, index, name, () -> { refreshSummary(); rebuildOptions(); });
-    }
-
     private void buildSpoilerOptions() {
         for (int i = 0; i < WorkshopConfig.SPOILER_NAMES.length; i++) {
             final int idx = i;
             addOptionChip(
                     WorkshopConfig.SPOILER_NAMES[i],
-                    lockLabel(3, i),
+                    null,
                     draft.spoilerStyle == i,
                     -1,
                     v -> {
-                        if (!allowOption(3, idx, WorkshopConfig.SPOILER_NAMES[idx])) return;
                         draft.spoilerStyle = idx;
                         notifyDraftChanged(false);
                     });
@@ -567,11 +569,10 @@ final class WorkshopOverlay extends LinearLayout {
             final int idx = i;
             addOptionChip(
                     WorkshopConfig.WHEEL_NAMES[i],
-                    lockLabel(4, i),
+                    null,
                     draft.wheelStyle == i,
                     -1,
                     v -> {
-                        if (!allowOption(4, idx, WorkshopConfig.WHEEL_NAMES[idx])) return;
                         draft.wheelStyle = idx;
                         notifyDraftChanged(false);
                     });
@@ -656,8 +657,9 @@ final class WorkshopOverlay extends LinearLayout {
         final EditText input = new EditText(ctx);
         input.setSingleLine(true);
         input.setText(draft.plateText);
-        input.setSelection(input.getText().length());
-        input.setHint("如：极A·88888（最多 8 字）");
+        input.selectAll();
+        input.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
+        input.setHint("如：极A·88888（最多 8 个字符）");
         input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(WorkshopConfig.MAX_PLATE_LEN)});
         input.setMinHeight(dpi(48));
         box.addView(input, new LayoutParams(
@@ -672,15 +674,18 @@ final class WorkshopOverlay extends LinearLayout {
                     final String text = input.getText() != null ? input.getText().toString() : "";
                     draft.plateText = WorkshopConfig.sanitizePlateText(text);
                     notifyDraftChanged(true);
-                    listener.onImmersiveRestoreRequested();
                 })
-                .setNegativeButton("取消", (d, which) -> { listener.onFeedback(); listener.onImmersiveRestoreRequested(); })
+                .setNegativeButton("取消", (d, which) -> listener.onFeedback())
                 .setOnDismissListener(d -> {
                     plateDialog = null;
-                    listener.onImmersiveRestoreRequested();
                 })
                 .create();
         plateDialog.show();
+        input.setOnEditorActionListener((v, action, event) -> {
+            if (action != android.view.inputmethod.EditorInfo.IME_ACTION_DONE || plateDialog == null) return false;
+            plateDialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+            return true;
+        });
         plateDialog.getButton(AlertDialog.BUTTON_POSITIVE).setSoundEffectsEnabled(false);
         plateDialog.getButton(AlertDialog.BUTTON_NEGATIVE).setSoundEffectsEnabled(false);
     }

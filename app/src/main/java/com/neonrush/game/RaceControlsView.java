@@ -513,7 +513,7 @@ public final class RaceControlsView extends FrameLayout {
 
     public void setSoundEnabled(boolean enabled) {
         soundEnabled = enabled;
-        mute.setText(enabled ? "音效 开" : "音效 关");
+        mute.setText(enabled ? "音效：开" : "音效：关");
         mute.setTextColor(enabled ? DesignTheme.CYAN : 0xFF9AA3AD);
         mute.setContentDescription(enabled ? "音效已开启，点击静音" : "音效已关闭，点击开启");
     }
@@ -525,7 +525,7 @@ public final class RaceControlsView extends FrameLayout {
                 && (next > 0.05f) == (charge > 0.05f)) return;
         charge = next;
         if (next >= 0.94f) {
-            boost.setText("满槽大喷");
+            boost.setText("大喷就绪");
             boost.setSelected(true);
         } else if (next > 0.05f) {
             boost.setText("氮气 " + pct + "%");
@@ -534,6 +534,7 @@ public final class RaceControlsView extends FrameLayout {
             boost.setText("漂移集气");
             boost.setSelected(false);
         }
+        boost.setContentDescription(next >= 0.94f ? "氮气，大喷就绪" : "氮气，" + pct + "%");
         syncButtonVisuals();
     }
 

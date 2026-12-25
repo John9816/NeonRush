@@ -46,7 +46,7 @@ final class WorkshopController {
     }
 
     void equipBody(int body) {
-        if (!host.progression.owns(0, body)) return;
+        if (body < 0 || body >= WorkshopConfig.BODY_NAMES.length) return;
         savedWorkshop.bodyModel = body;
         savedWorkshop.save(host.prefs);
         pushWorkshopToNative(savedWorkshop, false);

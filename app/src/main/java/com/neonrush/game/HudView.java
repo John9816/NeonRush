@@ -83,7 +83,6 @@ public class HudView extends View {
     private int lap = 1;
     private int totalLaps = 3;
     private int lapTimeMs;
-    private int bestLapMs;
     private int lastLapMs;
     private int raceTimeMs;
     private int sessionBestMs;
@@ -174,7 +173,7 @@ public class HudView extends View {
     // ------------------------------------------------------------ public API
     public void setRaceData(int mode, int position, int totalCars, int lap, int totalLaps,
                             int lapTimeMs, int bestLapMs, int lastLapMs, int raceTimeMs,
-                            int storedBestMs, float speedKmh, int gear, float rpm,
+                            float speedKmh, int gear, float rpm,
                             float boost, float countdown, float driftIntensity, int boostState) {
         this.mode = mode;
         this.position = Math.max(1, position);
@@ -182,7 +181,6 @@ public class HudView extends View {
         this.lap = Math.max(1, lap);
         this.totalLaps = Math.max(1, totalLaps);
         this.lapTimeMs = Math.max(0, lapTimeMs);
-        this.bestLapMs = Math.max(0, bestLapMs);
         this.lastLapMs = Math.max(0, lastLapMs);
         this.raceTimeMs = Math.max(0, raceTimeMs);
         this.speedKmh = Math.max(0f, speedKmh);
@@ -193,7 +191,7 @@ public class HudView extends View {
         this.driftIntensity = clamp01(driftIntensity);
         this.boostState = boostState;
 
-        sessionBestMs = bestLapMs > 0 ? bestLapMs : Math.max(0, storedBestMs);
+        sessionBestMs = Math.max(0, bestLapMs);
 
         final long now = System.nanoTime();
         if (lastCountdown > 0f && countdown <= 0f) {
@@ -303,6 +301,7 @@ public class HudView extends View {
         offTrackNanos = -1L;
         calloutStartNanos = -1L;
         calloutText = "";
+        lapMessage = "";
         lastCountdown = -1f;
         lastDrawNanos = 0L;
     }
@@ -630,12 +629,12 @@ public class HudView extends View {
         y += lineH;
         if (lapDeltaMs != Integer.MIN_VALUE && Math.abs(lapDeltaMs) < 300000) {
             final boolean ahead = lapDeltaMs <= 0;
-            final String deltaStr = String.format(Locale.US, "差值 %+.2fs", lapDeltaMs / 1000f);
+            final String deltaStr = String.format(Locale.US, "圈速差 %+.2fs", lapDeltaMs / 1000f);
             textRight(c, rightPaint, deltaStr, right, y, size * 0.94f, ahead ? GREEN : RED);
             y += lineH;
         }
-        textRight(c, rightPaint, "最佳 " + formatTime(sessionBestMs), right, y, size,
-                bestLapMs > 0 ? GOLD : withAlpha(WHITE, 0xCC));
+        textRight(c, rightPaint, "本场最佳 " + formatTime(sessionBestMs), right, y, size,
+                sessionBestMs > 0 ? GOLD : withAlpha(WHITE, 0xCC));
         y += lineH;
         if (lastLapMs > 0) {
             textRight(c, rightPaint, "上圈 " + formatTime(lastLapMs), right, y, size,
@@ -800,10 +799,10 @@ public class HudView extends View {
         c.drawArc(nitroRect, nitroStart, nitroSweep, false, arcPaint);
 
         // Nitro gauge active fill
-        final boolean fullNitro = boost >= 0.94f;
+        final boolean superNitroReady = boost >= 0.94f;
         final boolean driftingNow = (boostState & BOOST_DRIFTING) != 0;
         final int nitroCol;
-        if (fullNitro) {
+        if (superNitroReady) {
             final float pulse = 0.5f + 0.5f * (float) Math.sin(animClock * 11f);
             nitroCol = pulse > 0.5f ? GOLD : CYAN;
         } else if (driftingNow) {
@@ -814,7 +813,7 @@ public class HudView extends View {
         if (boost > 0.005f) {
             // Glow halo under nitro arc
             arcPaint.setStrokeWidth(Math.max(7.5f, outerR * 0.15f));
-            arcPaint.setColor(withAlpha(nitroCol, fullNitro ? 0x88 : 0x48));
+            arcPaint.setColor(withAlpha(nitroCol, superNitroReady ? 0x88 : 0x48));
             c.drawArc(nitroRect, nitroStart, nitroSweep * boost, false, arcPaint);
             // Core nitro arc
             arcPaint.setStrokeWidth(Math.max(4.5f, outerR * 0.095f));
@@ -823,9 +822,9 @@ public class HudView extends View {
         }
 
         // Bottom arc label: nitro status
-        final String nitroLabel = fullNitro ? "氮气满!" : ("氮气 " + Math.round(boost * 100f) + "%");
+        final String nitroLabel = superNitroReady ? "大喷就绪" : ("氮气 " + Math.round(boost * 100f) + "%");
         textCenter(c, centerPaint, nitroLabel, cx, cy + outerR * 0.87f, dialR * 0.185f,
-                fullNitro ? GOLD : CYAN);
+                superNitroReady ? GOLD : CYAN);
     }
 
     // ------------------------------------------------------------ bottom-center: steering-wheel & gyro tilt gauge
@@ -939,7 +938,8 @@ public class HudView extends View {
     }
 
     private void drawBoostCallout(Canvas c, float w, float h, long now) {
-        if (calloutStartNanos < 0L || calloutText.isEmpty()) return;
+        if (calloutStartNanos < 0L || calloutText.isEmpty()
+                || countdown > 0f || (boostState & (BOOST_WRONG_WAY | BOOST_FINISHING)) != 0) return;
         final float age = (now - calloutStartNanos) * 1e-9f;
         if (age < 0f || age > CALLOUT_SECONDS) {
             calloutStartNanos = -1L;
@@ -958,7 +958,7 @@ public class HudView extends View {
 
     // ------------------------------------------------------------ banners & 3-2-1-GO countdown
     private void drawOffTrackBanner(Canvas c, float w, float h, long now) {
-        if (offTrackNanos < 0L) return;
+        if (offTrackNanos < 0L || (boostState & (BOOST_WRONG_WAY | BOOST_FINISHING)) != 0) return;
         final float age = (now - offTrackNanos) * 1e-9f;
         if (age < 0f || age > OFF_TRACK_SECONDS) {
             offTrackNanos = -1L;
@@ -980,7 +980,7 @@ public class HudView extends View {
     }
 
     private void drawWrongWayBanner(Canvas c, float w, float h) {
-        if ((boostState & BOOST_WRONG_WAY) == 0) return;
+        if ((boostState & BOOST_WRONG_WAY) == 0 || (boostState & BOOST_FINISHING) != 0) return;
         final float pulse = 0.65f + 0.35f * (float) Math.sin(animClock * 12f);
         final int alpha = to255(pulse);
         final float bw = w * 0.28f;
@@ -994,7 +994,7 @@ public class HudView extends View {
         strokePaint.setStrokeWidth(Math.max(2f, h * 0.005f));
         strokePaint.setColor(withAlpha(GOLD, alpha));
         c.drawRoundRect(tmpRect, r, r, strokePaint);
-        textCenter(c, centerPaint, "⚠ 逆行！请立即掉头", cx, cy, h * 0.038f, WHITE);
+        textCenter(c, centerPaint, "逆行 · 请掉头", cx, cy, h * 0.038f, WHITE);
     }
 
     private void drawFinishBanner(Canvas c, float w, float h) {
@@ -1023,11 +1023,12 @@ public class HudView extends View {
             c.drawRect(stripL + i * stripW, stripT, stripL + (i + 1) * stripW, stripT + stripH, shapePaint);
         }
 
-        final String headline = mode >= 3 ? "挑战结束！" : (mode == 0)
+        final String headline = mode == 4 && challengeGates == 8 ? "全部检查点已通过"
+                : mode >= 3 ? "挑战结束！" : (mode == 0)
                 ? "冲线完成！"
                 : (position == 1 ? "冲线夺冠！第 1 名" : ("冲线完成！第 " + position + " 名"));
         textCenter(c, centerPaint, headline, cx, cy + bh * 0.04f, h * 0.062f, GOLD);
-        textCenter(c, centerPaint, "正在生成赛后统计…", cx, cy + bh * 0.34f, h * 0.026f, CYAN);
+        textCenter(c, centerPaint, "即将显示结算…", cx, cy + bh * 0.34f, h * 0.026f, CYAN);
     }
 
     private void drawCountdown(Canvas c, float w, float h, long now) {

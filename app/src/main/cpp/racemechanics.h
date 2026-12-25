@@ -777,10 +777,10 @@ inline std::vector<BoostPad> placeBoostPads(const std::vector<TrackSample>& pts,
         return a.idx < b.idx;
     });
 
-    auto tooClose = [&](float s) -> bool {
+    auto tooClose = [&](float s, float spacing) -> bool {
         for (const auto& p : pads) {
             float mid = wrapS(p.sStart + p.length * 0.5f, trackLength);
-            if (std::fabs(sDelta(mid, s, trackLength)) < minSpacing) return true;
+            if (std::fabs(sDelta(mid, s, trackLength)) < spacing) return true;
         }
         return false;
     };
@@ -807,7 +807,7 @@ inline std::vector<BoostPad> placeBoostPads(const std::vector<TrackSample>& pts,
     static const float LAT_PATTERN[6] = { 0.f, -0.85f, 0.85f, 0.f, -0.75f, 0.75f };
     for (const auto& c : cands) {
         if (int(pads.size()) >= desiredCount) break;
-        if (tooClose(c.s)) continue;
+        if (tooClose(c.s, minSpacing)) continue;
         float lat = LAT_PATTERN[pads.size() % 6];
         if (std::fabs(lat) + padHalfW > roadHalfWidth - 0.55f) lat = 0.f;
         pushPad(c.idx, lat);
@@ -817,7 +817,24 @@ inline std::vector<BoostPad> placeBoostPads(const std::vector<TrackSample>& pts,
     if (int(pads.size()) < desiredCount) {
         for (int slot = 0; slot < desiredCount && int(pads.size()) < desiredCount; ++slot) {
             float targetS = startClear + (trackLength - 2.f * startClear) * (float(slot) + 0.5f) / float(desiredCount);
-            if (tooClose(targetS)) continue;
+            if (tooClose(targetS, minSpacing)) continue;
+            int bestIdx = 0;
+            float bestDiff = 1e30f;
+            for (int i = 0; i < n; ++i) {
+                float d = std::fabs(sDelta(pts[i].dist, targetS, trackLength));
+                if (d < bestDiff) { bestDiff = d; bestIdx = i; }
+            }
+            pushPad(bestIdx, 0.f);
+        }
+    }
+
+    // Rally layouts can have fewer long straights. Fill remaining slots with
+    // reduced spacing while preserving distinct, drivable positions.
+    if (int(pads.size()) < desiredCount) {
+        const float relaxedSpacing = minSpacing * 0.55f;
+        for (int slot = 0; slot < desiredCount && int(pads.size()) < desiredCount; ++slot) {
+            float targetS = startClear + (trackLength - 2.f * startClear) * (float(slot) + 0.5f) / float(desiredCount);
+            if (tooClose(targetS, relaxedSpacing)) continue;
             int bestIdx = 0;
             float bestDiff = 1e30f;
             for (int i = 0; i < n; ++i) {

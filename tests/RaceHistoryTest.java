@@ -23,6 +23,15 @@ public final class RaceHistoryTest {
         check(RaceHistory.lapMessage(1,3,3,true,90,90,95).isEmpty(), "finish and tie");
         check(RaceHistory.lapMessage(1,3,3,true,89,90,95).equals("突破个人纪录"), "finish record");
         check(RaceHistory.lapMessage(2,2,99,false,100,0,100).equals("完成一圈 · 本场最佳圈"), "elimination and equal personal time");
+        h.add(null);
+        check(h.races == 1, "missing entry does not affect totals");
+        check(!RaceHistory.hasRaceRanking(0) && !RaceHistory.hasRaceRanking(3)
+                && !RaceHistory.hasRaceRanking(4), "solo modes have no race rank");
+        check(RaceHistory.hasRaceRanking(1) && RaceHistory.hasRaceRanking(2), "competitive modes have ranks");
+        h = RaceHistory.read("2147483647,0,0,0");
+        h.add(new RaceHistory.Entry(3, 3, 1, 1, 60000, 0, 2, 1000));
+        check(h.races == Integer.MAX_VALUE && RaceHistory.read(h.encode()).recent.get(0).metric == 1000,
+                "history counter saturates and the challenge entry round-trips");
         System.out.println("RaceHistoryTest: PASS");
     }
 }

@@ -6,6 +6,7 @@
 //   - Deterministic race ranking calculation (finished, in-progress, eliminated)
 //   - AI corner-exit straight nitro trigger logic
 #include "../app/src/main/cpp/racemechanics.h"
+#include "../app/src/main/cpp/trackdata.h"
 #include <cassert>
 #include <cmath>
 #include <cstdio>
@@ -166,10 +167,10 @@ void testBoostPadsPlacementAndTrigger() {
         { -245, -30 }, { -220, -90 }
     };
 
-    for (int t = 0; t < 3; ++t) {
-        float hw = (t == 0) ? 5.6f : (t == 1 ? 5.0f : 6.2f);
-        int wantPads = (t == 2) ? 6 : 5;
-        const auto& ctrl = (t == 0) ? track0 : (t == 1 ? track1 : track2);
+    for (int t = 0; t < TRACK_COUNT; ++t) {
+        float hw = TRACK_DEFS[t].halfWidth;
+        int wantPads = TRACK_DEFS[t].boostPadCount;
+        const auto& ctrl = TRACK_DEFS[t].ctrl;
         auto [pts, len] = buildTrackSamples(ctrl);
         auto pads = RaceMech::placeBoostPads(pts, len, hw, wantPads);
         assert(int(pads.size()) == wantPads);
@@ -534,27 +535,11 @@ void testChaseCameraLookAheadAndZeroLag() {
 }
 
 void testAiFullLapStabilityOnAllTracks() {
-    std::vector<std::pair<float, float>> track0 = {
-        { -160, -100 }, { -20, -120 }, { 120, -110 }, { 205, -60 }, { 225, 10 }, { 180, 70 },
-        { 110, 70 }, { 70, 115 }, { 15, 140 }, { -55, 125 }, { -85, 75 }, { -130, 55 },
-        { -190, 70 }, { -230, 10 }, { -215, -55 }
-    };
-    std::vector<std::pair<float, float>> track1 = {
-        { -140, -120 }, { 0, -130 }, { 130, -105 }, { 190, -45 }, { 165, 20 }, { 95, 40 },
-        { 75, 100 }, { 20, 150 }, { -45, 135 }, { -70, 80 }, { -125, 65 }, { -175, 100 },
-        { -225, 60 }, { -215, -10 }, { -185, -80 }
-    };
-    std::vector<std::pair<float, float>> track2 = {
-        { -170, -115 }, { 10, -118 }, { 170, -110 }, { 245, -55 }, { 245, 35 }, { 175, 95 },
-        { 95, 75 }, { 35, 125 }, { -40, 145 }, { -120, 115 }, { -145, 50 }, { -215, 35 },
-        { -245, -30 }, { -220, -90 }
-    };
-
     const float dt = 1.f / 120.f;
-    for (int t = 0; t < 3; ++t) {
-        const float halfW = (t == 0) ? 5.6f : (t == 1 ? 5.0f : 6.2f);
-        const float gripMul = (t == 0) ? 1.0f : (t == 1 ? 0.96f : 1.04f);
-        const auto& ctrl = (t == 0) ? track0 : (t == 1 ? track1 : track2);
+    for (int t = 0; t < TRACK_COUNT; ++t) {
+        const float halfW = TRACK_DEFS[t].halfWidth;
+        const float gripMul = TRACK_DEFS[t].gripMul;
+        const auto& ctrl = TRACK_DEFS[t].ctrl;
         auto [pts, len] = buildTrackSamples(ctrl);
         const int m = int(pts.size());
         const float ds = len / float(m);

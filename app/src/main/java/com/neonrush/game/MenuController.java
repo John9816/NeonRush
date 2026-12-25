@@ -23,6 +23,7 @@ import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
+import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -125,7 +126,7 @@ final class MenuController {
         final TextView subtitle = host.makeText("实景展厅 · 极夜改装", compact ? 10f : 11.5f, COLOR_CYAN, Typeface.DEFAULT_BOLD);
         subtitle.setSingleLine(true);
         subtitle.setEllipsize(TextUtils.TruncateAt.END);
-        brandRow.addView(subtitle);
+        brandRow.addView(subtitle, new LinearLayout.LayoutParams(0, -2, 1f));
         brandCol.addView(brandRow);
 
         menuVersionView = host.makeText("当前版本 " + host.update.updateManager.getCurrentVersionName(),
@@ -136,7 +137,7 @@ final class MenuController {
         topBar.addView(brandCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         menuBestView = host.makeText("最佳圈速  --:--.---", compact ? 10.5f : 12f, COLOR_AMBER, Typeface.DEFAULT_BOLD);
-        menuBestView.setSingleLine(true);
+        menuBestView.setMaxLines(2);
         menuBestView.setEllipsize(TextUtils.TruncateAt.END);
         menuBestView.setPadding(host.dpi(8), host.dpi(5), host.dpi(8), host.dpi(5));
         menuBestView.setBackground(host.buttonBackground(false));
@@ -280,35 +281,38 @@ final class MenuController {
         rightMenu.addView(makeSectionLabel("比赛模式"), host.wrapLp(0));
         final LinearLayout modeStrip = new LinearLayout(host);
         modeStrip.setOrientation(LinearLayout.HORIZONTAL);
+        HorizontalScrollView modeScroll = new HorizontalScrollView(host);
+        modeScroll.setFillViewport(true);
         for (int i = 0; i < MODE_TITLES.length; i++) {
             final int index = i;
             final RowView row = new RowView(host, MODE_SHORT[i], null);
             row.setContentDescription(MODE_TITLES[i]);
             host.bindAction(row, v -> selectMode(index));
             modeRows[i] = row;
-            final LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, host.dpi(48), 1f);
+            final LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(host.dpi(48), host.dpi(48), 1f);
             if (i > 0) lp.leftMargin = host.dpi(4);
             modeStrip.addView(row, lp);
         }
         final LinearLayout.LayoutParams msLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         msLp.topMargin = host.dpi(3);
-        rightMenu.addView(modeStrip, msLp);
+        modeScroll.addView(modeStrip);
+        rightMenu.addView(modeScroll, msLp);
 
         modeSubView = host.makeText(MODE_SUBS[0], 10f, COLOR_GREY, Typeface.DEFAULT_BOLD);
         modeSubView.setMaxLines(2);
         modeSubView.setEllipsize(TextUtils.TruncateAt.END);
         rightMenu.addView(modeSubView, host.wrapLp(2));
 
-        // (2) Track Selector vertical block: 3 horizontal visual cards (>=48dp)
-        final TextView trackLbl = makeSectionLabel("选择赛道");
+        // (2) Track Selector vertical block: scrollable visual cards (>=48dp)
+        final TextView trackLbl = makeSectionLabel("选择赛道 · 左右滑动");
         final LinearLayout.LayoutParams tlLp = host.wrapLp(0);
         tlLp.topMargin = secGap;
         rightMenu.addView(trackLbl, tlLp);
 
         final LinearLayout trackStrip = new LinearLayout(host);
         trackStrip.setOrientation(LinearLayout.HORIZONTAL);
-        final int cardHeightPx = host.dpi(compact ? 48 : 52);
+        final int cardHeightPx = host.dpi(compact ? 54 : 60);
         final int cardTargetW = Math.max(host.dpi(100), Math.round(landPxW * 0.14f));
         for (int i = 0; i < TRACK_TITLES.length; i++) {
             final int index = i;
@@ -318,17 +322,19 @@ final class MenuController {
             card.setContentDescription(TRACK_TITLES[i]);
             host.bindAction(card, v -> selectTrack(index));
             trackCards[i] = card;
-            final LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, cardHeightPx, 1f);
+            final LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(cardTargetW, cardHeightPx);
             if (i > 0) lp.leftMargin = host.dpi(4);
             trackStrip.addView(card, lp);
         }
         final LinearLayout.LayoutParams tsLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         tsLp.topMargin = host.dpi(3);
-        rightMenu.addView(trackStrip, tsLp);
+        HorizontalScrollView trackScroll = new HorizontalScrollView(host);
+        trackScroll.addView(trackStrip);
+        rightMenu.addView(trackScroll, tsLp);
 
         // (3) Performance Car Spec Selector (>=48dp arrows)
-        final TextView carLbl = makeSectionLabel("性能座驾");
+        final TextView carLbl = makeSectionLabel("性能方案");
         final LinearLayout.LayoutParams clLp = host.wrapLp(0);
         clLp.topMargin = secGap;
         rightMenu.addView(carLbl, clLp);
@@ -346,7 +352,7 @@ final class MenuController {
         final int arrowBtnW = host.dpi(48);
 
         carPrevButton = host.makeButton("\u25C0", false, v -> host.selectCar(host.selectedCar - 1));
-        carPrevButton.setContentDescription("上一辆车");
+        carPrevButton.setContentDescription("上一个性能方案");
         carPrevButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f);
         carPrevButton.setPadding(0, 0, 0, 0);
         carPrevButton.setMinWidth(arrowBtnW);
@@ -359,20 +365,20 @@ final class MenuController {
         carMid.setOrientation(LinearLayout.VERTICAL);
         carMid.setGravity(Gravity.CENTER);
         carNameView = host.makeText(CAR_NAMES[0], compact ? 12.5f : 13.5f, COLOR_WHITE, Typeface.DEFAULT_BOLD);
-        carNameView.setSingleLine(true);
+        carNameView.setMaxLines(2);
         carNameView.setEllipsize(TextUtils.TruncateAt.END);
         carNameView.setGravity(Gravity.CENTER);
         carMid.addView(carNameView);
 
         carDetailView = host.makeText("", 9.5f, COLOR_GREEN, Typeface.DEFAULT_BOLD);
-        carDetailView.setSingleLine(true);
+        carDetailView.setMaxLines(3);
         carDetailView.setEllipsize(TextUtils.TruncateAt.END);
         carDetailView.setGravity(Gravity.CENTER);
         carMid.addView(carDetailView, host.wrapLp(1));
         selector.addView(carMid, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         carNextButton = host.makeButton("\u25B6", false, v -> host.selectCar(host.selectedCar + 1));
-        carNextButton.setContentDescription("下一辆车");
+        carNextButton.setContentDescription("下一个性能方案");
         carNextButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f);
         carNextButton.setPadding(0, 0, 0, 0);
         carNextButton.setMinWidth(arrowBtnW);
@@ -406,7 +412,7 @@ final class MenuController {
         rightMenu.addView(start, startLp);
 
         final int wsBtnH = host.dpi(48);
-        final Button workshopBtn = host.makeButton("汽车工坊 · 五车改装", false, v -> host.workshop.openWorkshop());
+        final Button workshopBtn = host.makeButton("打开汽车工坊", false, v -> host.workshop.openWorkshop());
         workshopBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, compact ? 13.5f : 14.5f);
         workshopBtn.setSingleLine(true);
         workshopBtn.setMinHeight(wsBtnH);
@@ -424,9 +430,9 @@ final class MenuController {
         rightMenu.addView(host.makeButton("车库收藏", false, v -> host.featurePages.garage()), host.wrapLp(5));
 
         final TextView hint = host.makeText(
-                "漂移+转向集气 · 松漂小喷 · 满槽超级大喷",
+                "漂移并转向可集气 · 松开漂移键触发小喷",
                 9.5f, COLOR_GREY, Typeface.DEFAULT_BOLD);
-        hint.setSingleLine(true);
+        hint.setMaxLines(2);
         hint.setEllipsize(TextUtils.TruncateAt.END);
         hint.setGravity(Gravity.CENTER);
         final LinearLayout.LayoutParams hintLp = new LinearLayout.LayoutParams(
@@ -577,7 +583,7 @@ final class MenuController {
     void refreshMenuVehicleBadge() {
         if (menuVehicleBadge == null || host.workshop.savedWorkshop == null) return;
         final boolean live3d = (host.gameSettings == null || host.gameSettings.qualityTier > GameSettings.QUALITY_LOW);
-        final String hint = live3d ? "  ·  拖动 360° 观赏" : "";
+        final String hint = live3d ? "  ·  拖动旋转" : "";
         menuVehicleBadge.setText("当前展车 · " + host.workshop.savedWorkshop.summaryLine() + hint);
     }
 
@@ -591,12 +597,21 @@ final class MenuController {
         }
     }
 
+    void updateCarArrows(int index) {
+        carPrevButton.setEnabled(index > 0);
+        carNextButton.setEnabled(index < CAR_MODEL_COUNT - 1);
+    }
+
     void selectTrack(int index) {
+        final boolean changed = host.selectedTrack != index;
         host.selectedTrack = clamp(index, 0, trackCards.length - 1);
         for (int i = 0; i < trackCards.length; i++) {
             trackCards[i].setCardSelected(i == host.selectedTrack);
         }
-        if (host.gameState == STATE_MENU && host.initialLoadDismissed && nativeReady()) {
+        TrackCardView selected = trackCards[host.selectedTrack];
+        selected.post(() -> selected.requestRectangleOnScreen(
+                new android.graphics.Rect(0, 0, selected.getWidth(), selected.getHeight()), true));
+        if (changed && host.gameState == STATE_MENU && host.initialLoadDismissed && nativeReady()) {
             try {
                 nativeMenuCameraNudge(host.selectedTrack);
             } catch (Throwable ignored) {
@@ -609,9 +624,9 @@ final class MenuController {
      * Selected = red bar + #1E2126 background + white text; unselected = plain grey.
      */
     private final class RowView extends LinearLayout {
-        private final Paint fillPaint = new Paint();
-        private final Paint borderPaint = new Paint();
-        private final Paint barPaint = new Paint();
+        private final Paint fillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint borderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint barPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final TextView titleView;
         private final TextView subView;
         private boolean selected;
@@ -642,7 +657,7 @@ final class MenuController {
                 addView(subView, host.wrapLp(4));
             } else {
                 setGravity(Gravity.CENTER);
-                setPadding(host.dpi(6), host.dpi(6), host.dpi(6), host.dpi(6));
+                setPadding(host.dpi(4), host.dpi(6), host.dpi(4), host.dpi(6));
                 titleView = host.makeText(title, 12.5f, COLOR_GREY, Typeface.DEFAULT_BOLD);
                 titleView.setSingleLine(true);
                 titleView.setEllipsize(TextUtils.TruncateAt.END);
@@ -655,6 +670,7 @@ final class MenuController {
         void setRowSelected(boolean value) {
             if (selected == value) return;
             selected = value;
+            setSelected(value);
             titleView.setTextColor(selected ? COLOR_WHITE : COLOR_GREY);
             if (subView != null) {
                 subView.setTextColor(selected ? DesignTheme.TEXT_SECONDARY : COLOR_GREY);
@@ -732,7 +748,7 @@ final class MenuController {
             addView(badgeView, badgeLp);
 
             titleView = host.makeText(title, 11.5f, DesignTheme.TEXT_PRIMARY, Typeface.DEFAULT_BOLD);
-            titleView.setSingleLine(true);
+            titleView.setMaxLines(2);
             titleView.setEllipsize(TextUtils.TruncateAt.END);
             titleView.setShadowLayer(host.dp(3f), 0f, host.dp(1f), 0xEE000000);
             final FrameLayout.LayoutParams titleLp = new FrameLayout.LayoutParams(
@@ -748,6 +764,7 @@ final class MenuController {
         void setCardSelected(boolean value) {
             if (selected == value) return;
             selected = value;
+            setSelected(value);
             titleView.setTextColor(selected ? COLOR_WHITE : DesignTheme.TEXT_PRIMARY);
             badgeView.setVisibility(selected ? View.VISIBLE : View.GONE);
             rebuildScrimShader(getHeight());

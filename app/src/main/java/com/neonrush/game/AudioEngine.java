@@ -280,7 +280,7 @@ public final class AudioEngine {
         if ((eventBits & SFX_BOOST) != 0) sfxBoost = true;
         if ((eventBits & SFX_MINI_BOOST) != 0) sfxMiniBoost = true;
         if ((eventBits & SFX_PAD_BOOST) != 0) sfxPadBoost = true;
-        if ((eventBits & SFX_LAP) != 0) sfxLap = true;
+        if ((eventBits & SFX_FINISH) == 0 && (eventBits & (SFX_LAP | MainActivity.EVENT_CHECKPOINT)) != 0) sfxLap = true;
         if ((eventBits & SFX_FINISH) != 0) sfxFinish = true;
         if ((eventBits & SFX_TICK) != 0) sfxTick = true;
         if ((eventBits & SFX_GO) != 0) sfxGo = true;

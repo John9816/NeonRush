@@ -8,7 +8,9 @@ final class Career {
     static final Stage[] STAGES = {
         new Stage("落日揭幕战", 0, 1, 0, 0),
         new Stage("盘山淘汰赛", 1, 2, 1, 1),
-        new Stage("竞技场决赛", 2, 1, 2, 2)
+        new Stage("竞技场竞速赛", 2, 1, 2, 2),
+        new Stage("赤峡淘汰赛", 3, 2, 1, 0),
+        new Stage("松岭总决赛", 4, 1, 2, 2)
     };
     private static final int[] POINTS = {12, 9, 7, 5, 3, 1};
     private final int[] scores = new int[6];
@@ -47,6 +49,7 @@ final class Career {
 
     static Career read(String raw) {
         Career c = new Career();
+        if (raw == null) return c;
         String[] fields = raw.split(",");
         if (fields.length != 13) return c;
         try {

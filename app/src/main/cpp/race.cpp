@@ -43,7 +43,7 @@ void Game::setupGrid() {
         c.x = p.x + p.nx * lat; c.z = p.z + p.nz * lat;
         c.heading = atan2f(p.tx, p.tz);
         c.vx = c.vz = 0; c.speed = 0;
-        c.seg = int(s / track.ds()) % track.count();
+        c.seg = track.segmentAt(s);
         c.progress = s - track.length; // negative before the line
     }
     // the player is the first car (index 0)
@@ -260,7 +260,7 @@ void Game::stepRacePhysics(float dt) {
             const int prior = challenge.gates;
             challenge.step(mode, dt, c.prevS, track.sDelta(c.prevS, c.s), track.length,
                     fabsf(c.lat) < track.def->halfWidth, c.drift.drifting, c.speed, c.drift.intensity);
-            if (challenge.gates > prior && challenge.gates < Challenge::GATES) events |= EV_CHECKPOINT;
+            if (challenge.gates > prior) events |= EV_CHECKPOINT;
             if (challenge.done) {
                 c.finished = true;
                 c.finishTime = raceTime;
@@ -580,7 +580,8 @@ void Game::driveAI(Car& c, float dt, bool attract) {
     // Corner speed target matched to new high-grip & drift physics
     const float maxLatAccel = ((c.aiDrifting || peakCurv > 0.0125f) ? 38.f : 26.f) * c.skill;
     const float kAbs = peakCurv + 1e-5f;
-    float cornerSpeed = sqrtf(maxLatAccel / kAbs);
+    const float grip = track.def->gripMul * (weather == 2 ? 0.94f : 1.f);
+    float cornerSpeed = sqrtf(maxLatAccel * grip / kAbs);
     cornerSpeed = std::min(cornerSpeed, CAR_SPECS[c.spec].topSpeed * c.pace * 1.04f);
     if (attract) cornerSpeed = 22.f;
 

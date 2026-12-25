@@ -28,6 +28,7 @@ final class UpdateController {
     private TextView updateTitleView;
     private TextView updateMetaView;
     private ScrollView updateMessageScroll;
+    private ScrollView updateDialogScroll;
     private TextView updateMessageView;
     private LinearLayout updateProgressContainer;
     private MainActivity.ProgressBarView updateProgressBar;
@@ -52,11 +53,13 @@ final class UpdateController {
 
         final LinearLayout panel = host.createPanel();
         final int maxPanelWidth = Math.min(host.dpi(440),
-                Math.max(host.dpi(320), host.getResources().getDisplayMetrics().widthPixels - host.dpi(48)));
-        panel.setMinimumWidth(maxPanelWidth);
+                Math.max(1, host.getResources().getDisplayMetrics().widthPixels - host.dpi(16)));
+        panel.setMinimumWidth(0);
         panel.setPadding(host.dpi(26), host.dpi(20), host.dpi(26), host.dpi(20));
 
         updateTitleView = host.makeText("检查更新", 20f, COLOR_WHITE, Typeface.DEFAULT_BOLD);
+        updateTitleView.setGravity(Gravity.CENTER);
+        updateTitleView.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         panel.addView(updateTitleView, host.centerLp(0));
 
         updateMetaView = host.makeText("", 12f, COLOR_AMBER, Typeface.DEFAULT_BOLD);
@@ -72,7 +75,7 @@ final class UpdateController {
         updateMessageScroll.addView(updateMessageView, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT));
         final LinearLayout.LayoutParams scrollLp = new LinearLayout.LayoutParams(
-                maxPanelWidth - host.dpi(52), ViewGroup.LayoutParams.WRAP_CONTENT);
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         scrollLp.topMargin = host.dpi(10);
         panel.addView(updateMessageScroll, scrollLp);
 
@@ -83,13 +86,13 @@ final class UpdateController {
 
         updateProgressBar = host.new ProgressBarView(host);
         updateProgressContainer.addView(updateProgressBar,
-                new LinearLayout.LayoutParams(maxPanelWidth - host.dpi(52), host.dpi(12)));
+                new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, host.dpi(12)));
 
         updateProgressText = host.makeText("准备下载…", 12f, COLOR_GREY, Typeface.DEFAULT_BOLD);
         updateProgressContainer.addView(updateProgressText, host.centerLp(8));
 
         final LinearLayout.LayoutParams progLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         progLp.gravity = Gravity.CENTER_HORIZONTAL;
         progLp.topMargin = host.dpi(12);
         panel.addView(updateProgressContainer, progLp);
@@ -104,21 +107,30 @@ final class UpdateController {
         buttons.setGravity(Gravity.CENTER_HORIZONTAL);
 
         updatePrimaryButton = host.makeButton("确定", true, null);
-        buttons.addView(updatePrimaryButton, new LinearLayout.LayoutParams(host.dpi(156), host.dpi(48)));
+        buttons.addView(updatePrimaryButton, new LinearLayout.LayoutParams(0, host.dpi(48), 1f));
 
         updateSecondaryButton = host.makeButton("稍后", false, null);
-        final LinearLayout.LayoutParams secLp = new LinearLayout.LayoutParams(host.dpi(156), host.dpi(48));
+        final LinearLayout.LayoutParams secLp = new LinearLayout.LayoutParams(0, host.dpi(48), 1f);
         secLp.leftMargin = host.dpi(14);
         buttons.addView(updateSecondaryButton, secLp);
 
         final LinearLayout.LayoutParams btnRowLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         btnRowLp.gravity = Gravity.CENTER_HORIZONTAL;
         btnRowLp.topMargin = host.dpi(16);
         panel.addView(buttons, btnRowLp);
 
-        updateOverlay.addView(panel, new FrameLayout.LayoutParams(
-                maxPanelWidth, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
+        ScrollView dialogScroll = updateDialogScroll = new ScrollView(host);
+        dialogScroll.addView(panel);
+        FrameLayout.LayoutParams dialogLp = new FrameLayout.LayoutParams(
+                maxPanelWidth, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER);
+        updateOverlay.addView(dialogScroll, dialogLp);
+        updateOverlay.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+            int width = Math.min(host.dpi(440), Math.max(1, r - l - host.dpi(16)));
+            if (dialogLp.width == width) return;
+            dialogLp.width = width;
+            dialogScroll.setLayoutParams(dialogLp);
+        });
         return updateOverlay;
     }
 
@@ -133,7 +145,7 @@ final class UpdateController {
 
     void hideUpdateOverlay() {
         if (updateOverlay != null) {
-            updateOverlay.setVisibility(View.GONE);
+            host.setOverlayVisibleAnimated(updateOverlay, false);
         }
         updateDialogLocked = false;
     }
@@ -145,7 +157,7 @@ final class UpdateController {
             lp.height = tall ? Math.min(host.dpi(96), Math.max(host.dpi(64),
                     host.getResources().getDisplayMetrics().heightPixels / 4)) : ViewGroup.LayoutParams.WRAP_CONTENT;
             updateMessageScroll.setLayoutParams(lp);
-            updateMessageScroll.scrollTo(0, 0);
+            updateMessageScroll.post(() -> updateMessageScroll.scrollTo(0, 0));
         }
     }
 
@@ -209,7 +221,8 @@ final class UpdateController {
             updateSecondaryButton.setVisibility(View.GONE);
         }
 
-        updateOverlay.setVisibility(View.VISIBLE);
+        host.setOverlayVisibleAnimated(updateOverlay, true);
+        updateDialogScroll.post(() -> updateDialogScroll.scrollTo(0, 0));
     }
 
     private void showCheckingDialog() {
@@ -228,7 +241,7 @@ final class UpdateController {
     }
 
     void showUpdateAvailableDialog(UpdateManifest manifest) {
-        final String title = manifest.forceUpdate ? "需要更新版本" : "发现新版本";
+        final String title = manifest.forceUpdate ? "需要更新" : "发现新版本";
         final String meta = "新版本 " + manifest.version
                 + "  ·  大小 " + UpdateManifest.formatSizeMb(manifest.sizeBytes)
                 + "（当前 " + updateManager.getCurrentVersionName() + "）";
@@ -276,7 +289,8 @@ final class UpdateController {
         updateSecondaryButton.setLayoutParams(secLp);
         updateSecondaryButton.setVisibility(View.VISIBLE);
 
-        updateOverlay.setVisibility(View.VISIBLE);
+        host.setOverlayVisibleAnimated(updateOverlay, true);
+        updateDialogScroll.post(() -> updateDialogScroll.scrollTo(0, 0));
     }
 
     private void showVerifyingDialog(UpdateManifest manifest) {
@@ -294,7 +308,7 @@ final class UpdateController {
     private void showInstallPermissionDialog(UpdateManifest manifest, boolean deniedAfterReturn) {
         final String title = deniedAfterReturn ? "未获得安装权限" : "需要安装权限";
         final String msg = deniedAfterReturn
-                ? "尚未开启「安装未知应用」权限，无法拉起系统安装器。请在系统设置中允许后重试。"
+                ? "尚未开启「安装未知应用」权限，无法打开系统安装程序。请在系统设置中允许后重试。"
                 : "安装包已通过完整性校验。请先在系统设置中允许「极夜狂飙」安装未知应用，返回后将自动继续安装。";
         showUpdateInfoDialog(
                 title,
@@ -342,7 +356,7 @@ final class UpdateController {
                 showUpdateInfoDialog(
                         "无法打开设置",
                         null,
-                        "未能自动跳转到系统授权页，请手动在系统设置中允许本应用安装未知应用后重试。",
+                        "无法打开系统授权页，请手动在系统设置中允许本应用安装未知应用后重试。",
                         null,
                         manifest.forceUpdate,
                         false,
@@ -436,7 +450,7 @@ final class UpdateController {
             showUpdateInfoDialog(
                     "无法启动安装程序",
                     null,
-                    "系统未能拉起安装包安装界面，请稍后重试或检查系统安装权限设置。",
+                    "系统无法打开安装界面，请稍后重试或检查系统安装权限设置。",
                     null,
                     manifest.forceUpdate,
                     false,

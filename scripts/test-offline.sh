@@ -21,7 +21,7 @@ python3 -m unittest discover -s tests -p 'test_*.py'
 sources=app/src/main/java/com/neonrush/game
 "$javac_path" --release 17 -encoding UTF-8 -d "$out" \
     "$sources/GyroSteeringMath.java" "$sources/TouchControlState.java" "$sources/UpdateManifest.java" \
-    "$sources/RaceHistory.java" tests/RaceHistoryTest.java \
+    "$sources/RaceHistory.java" "$sources/TrackCatalog.java" tests/RaceHistoryTest.java \
     "$sources/Career.java" "$sources/DailyChallenge.java" "$sources/Progression.java" \
     tests/GyroSteeringMathTest.java tests/TouchControlStateTest.java tests/UpdateManifestTest.java \
     tests/FeatureProgressionTest.java

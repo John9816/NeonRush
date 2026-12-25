@@ -55,7 +55,7 @@ final class RecordsController {
         LinearLayout panel = host.createPanel();
         panel.setMinimumWidth(0);
         panel.setPadding(host.dpi(16), host.dpi(8), host.dpi(16), host.dpi(8));
-        overlay.addView(panel, new FrameLayout.LayoutParams(Math.min(parent.getWidth(), host.dpi(510)), -1, Gravity.CENTER));
+        host.addPagePanel(overlay, panel, 510);
         line(panel, "个人成绩", 20, COLOR_WHITE);
         ScrollView scroll = new ScrollView(host);
         panel.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
@@ -63,7 +63,7 @@ final class RecordsController {
         body.setOrientation(LinearLayout.VERTICAL);
         scroll.addView(body);
         line(body, host.bestLap > 0 ? "个人最佳圈速  " + HudView.formatTime(host.bestLap) : "尚无有效圈速 · 跑完一圈并完成比赛即可记录", 15, COLOR_AMBER);
-        line(body, "自 1.4.1 起  ·  参赛 " + h.races + "  ·  计时 " + h.trials + "  ·  冠军 " + h.wins + "  ·  前三 " + h.podiums, 12, COLOR_CYAN);
+        line(body, "自 1.4.1 起 · 已完成 " + h.races + "  ·  计时 " + h.trials + "  ·  冠军 " + h.wins + "  ·  前三 " + h.podiums, 12, COLOR_CYAN);
         if (h.recent.isEmpty()) {
             line(body, "暂无历史成绩。完成首场比赛后，可在这里查看用时、圈速和星级。", 14, COLOR_WHITE);
             body.addView(host.makeButton("开始比赛", true, v -> { close(); host.startRace(); }), host.centerLp(12));
@@ -74,19 +74,19 @@ final class RecordsController {
                 LinearLayout row = new LinearLayout(host);
                 row.setOrientation(LinearLayout.VERTICAL);
                 row.setBackgroundColor(DesignTheme.SURFACE);
-                row.setPadding(0, 0, 0, host.dpi(7));
+                row.setPadding(host.dpi(8), host.dpi(2), host.dpi(8), host.dpi(8));
                 LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
                 lp.topMargin = host.dpi(6);
                 body.addView(row, lp);
                 String rank = switch (e.mode) {
                     case 0 -> "计时完成";
-                    case 3 -> e.metric + " 分";
+                    case 3 -> "漂移积分 " + e.metric;
                     case 4 -> e.metric + "/8 检查点";
                     default -> "第 " + e.position + " 名";
                 };
                 line(row, TRACK_TITLES[e.track] + " · " + MODE_TITLES[e.mode] + "   " + rank + "   " + "★★★".substring(0, e.stars), 14, COLOR_WHITE);
                 line(row, date.format(new java.util.Date(e.date)) + "   总用时 " + HudView.formatTime(e.time)
-                        + (e.lap > 0 ? "   最佳圈 " + HudView.formatTime(e.lap) : "   未完成整圈"), 12, COLOR_GREY);
+                        + (e.lap > 0 ? " · 最佳圈速 " + HudView.formatTime(e.lap) : " · 未完成整圈"), 12, COLOR_GREY);
             }
         }
         panel.addView(host.makeButton("返回车库", false, v -> close()), host.centerLp(6));
