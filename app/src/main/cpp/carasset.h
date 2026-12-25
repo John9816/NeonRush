@@ -33,6 +33,8 @@ public:
     bool isModel3(int bodyModel) const { return resolvedKind(bodyModel) == ModelKind::TeslaModel3; }
     bool isModelY(int bodyModel) const { return resolvedKind(bodyModel) == ModelKind::TeslaModelY; }
 
+    void castShadow(const Renderer& r, const Mat4& root, int model, float spin, float steer,
+                    const CarCustom::InteractState* interact = nullptr) const;
     void updatePlateTexture(const uint8_t* rgba, int w, int h);
 
     // Draw a vehicle with full workshop customization, wheel roll, interactive door/hood/trunk
@@ -117,6 +119,7 @@ private:
     };
 
     struct Uniforms {
+        GLint hdr = -1;
         GLint vp = -1, root = -1, cam = -1, sun = -1;
         GLint sky = -1, horizon = -1, fogColor = -1, fog = -1;
         GLint paint = -1, paint2 = -1, wrapStyle = -1, wheelTint = -1;

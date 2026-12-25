@@ -31,6 +31,7 @@ void Game::buildTrack(int idx) {
 }
 
 void Game::start(int m, int t, int difficultyLevel, int weatherChoice) { raceStep.reset();
+    renderQuality.reset(qualityTier);
     events.store(0);
     mode = std::clamp(m, 0, Challenge::SPRINT);
     difficulty = std::clamp(difficultyLevel, 0, 2);
@@ -161,6 +162,7 @@ void Game::workshopInteract(bool doors, bool hood, bool trunk, bool lights) {
 
 void Game::setQualityTier(int tier) {
     qualityTier = CarCustom::clampInt(tier, 0, CarCustom::QUALITY_COUNT - 1);
+    if (renderQuality.requested != qualityTier) renderQuality.reset(qualityTier);
 }
 
 void Game::workshopFocus(int tabIndex) {

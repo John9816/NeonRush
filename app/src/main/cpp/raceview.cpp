@@ -9,7 +9,7 @@ void Game::clearPools() {
 
 void Game::spawnParticle(ParticleKind kind, float x, float y, float z,
                    float vx, float vy, float vz, float life, float size, uint32_t rgb) {
-    const int cap = std::min(MAX_PARTICLES, CarCustom::qualityBudget(qualityTier).maxParticles);
+    const int cap = std::min(MAX_PARTICLES, CarCustom::qualityBudget(renderQuality.active).maxParticles);
     Particle& p = particles[particleCursor % cap];
     particleCursor = (particleCursor + 1) % cap;
     p.x = x; p.y = y; p.z = z;
@@ -19,7 +19,7 @@ void Game::spawnParticle(ParticleKind kind, float x, float y, float z,
 }
 
 void Game::spawnSkid(float x0, float z0, float x1, float z1, float nx, float nz, float life) {
-    const int cap = std::min(MAX_SKIDS, CarCustom::qualityBudget(qualityTier).maxSkids);
+    const int cap = std::min(MAX_SKIDS, CarCustom::qualityBudget(renderQuality.active).maxSkids);
     SkidMark& sk = skids[skidCursor % cap];
     skidCursor = (skidCursor + 1) % cap;
     sk.x0 = x0; sk.z0 = z0; sk.x1 = x1; sk.z1 = z1;
@@ -134,11 +134,11 @@ void Game::emitCarParticles(Car& c, bool isPlayer, float dt) {
 }
 
 void Game::render() {
-    if (r.W <= 0 || r.H <= 0) return;
-    const CarCustom::QualityBudget qBudget = CarCustom::qualityBudget(qualityTier);
-    if (appliedAnisoTier != qualityTier && carAsset.ready()) {
+    if (!r.ready || r.W <= 0 || r.H <= 0) return;
+    const CarCustom::QualityBudget qBudget = CarCustom::qualityBudget(renderQuality.active);
+    if (appliedAnisoTier != renderQuality.active && carAsset.ready()) {
         carAsset.setAnisotropy(qBudget.maxAniso);
-        appliedAnisoTier = qualityTier;
+        appliedAnisoTier = renderQuality.active;
     }
     if (plateTexDirty && carAsset.ready() && !plateRgba.empty()) {
         carAsset.updatePlateTexture(plateRgba.data(), plateW, plateH);
@@ -153,6 +153,7 @@ void Game::render() {
         if (qBudget.liveMenuScene || menuLaunching) {
             renderShowroomScene(false);
         } else {
+            r.prepareScene(0);
             // Low quality tier uses static menu backdrop; clear fast to dark showroom color
             glBindFramebuffer(GL_FRAMEBUFFER, 0);
             glViewport(0, 0, r.W, r.H);
@@ -322,7 +323,7 @@ void Game::render() {
                                                0.22f, mounts.wheelRadius, 0.91f, 12);
             }
         }
-        if (useDetailed && qualityTier > 0 && distance < 38.f*38.f) {
+        if (useDetailed && renderQuality.active > 0 && distance < 38.f*38.f) {
             const auto lamps = CarCustom::vehicleInteract(drawCfg.bodyModel);
             const float wet = weather == 2 ? 1.f : 0.f;
             // Stretch reflected lamp footprints along the road, clear of body roll.
@@ -389,7 +390,17 @@ void Game::render() {
         staticMeshDirty = false;
     }
     r.uploadMesh();
-    r.beginScenePass(qBudget.aaMode);
+    r.prepareScene(qBudget.aaMode);
+    const Car& focus = cars[playerIdx];
+    if (r.beginShadows(focus.x, focus.visY, focus.z, 22.f)) {
+        for (int i = 0; i < detailedCount; ++i) {
+            const auto& car = detailedCars[i];
+            if (car.isPlayer || car.distance < 32.f * 32.f)
+                carAsset.castShadow(r, car.root, car.cfg.bodyModel, car.wheelSpin, car.wheelSteer);
+        }
+        if (!r.mesh.empty()) r.castShadow(r.meshVbo, GLsizei(r.mesh.v.size()/10), 40, Mat4::identity());
+    }
+    r.beginScenePass();
     r.drawWorld(staticVertCount, Mat4::identity());
     for (int i = 0; i < detailedCount; i++) {
         carAsset.draw(r, detailedCars[i].root, detailedCars[i].cfg, detailedCars[i].wheelSpin,
@@ -413,7 +424,7 @@ void Game::render() {
         drawSpeedLines(cars[playerIdx]);
         if (weather == 2) {
             const float speed = std::min(85.f, fabsf(cars[playerIdx].speed));
-            const int count = qualityTier == 0 ? 65 : 145;
+            const int count = renderQuality.active == 0 ? 65 : 145;
             for (int i = 0; i < count; ++i) {
                 const float depth = 0.5f + float(i % 17) / 17.f;
                 float y = fmodf(raceTime * depth * 1.4f + i * 0.618f, 1.f);
@@ -538,7 +549,12 @@ void Game::renderShowroomScene(bool inWorkshop) {
 
     // ---- Bind FXAA offscreen FBO (home/workshop single-car close-up upgrades Medium -> High FXAA+sharpen) ----
     const int srAaMode = (qualityTier >= CarCustom::QUALITY_MEDIUM) ? 2 : qBudget.aaMode;
-    r.beginScenePass(srAaMode);
+    r.prepareScene(qBudget.aaMode);
+    if (r.beginShadows(0.f, 0.f, 0.f, 5.f)) {
+        if (carAsset.ready()) carAsset.castShadow(r, carRoot, playerCustom.bodyModel, 0.f, 0.f, &wsInteract);
+        else r.castShadow(r.meshVbo, GLsizei(r.mesh.v.size()/10), 40, Mat4::identity());
+    }
+    r.beginScenePass();
 
     // ---- Pass 0: Clear enclosed dark tuning-shop framebuffer ----
     r.beginShowroomFrame();

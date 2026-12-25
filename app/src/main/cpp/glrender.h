@@ -1,16 +1,27 @@
-// APEX CIRCUIT — 3D rendering helpers on OpenGL ES 2.0.
+// APEX CIRCUIT — 3D rendering helpers on OpenGL ES 3.0.
 // Two drawing paths share one small shader set:
 //   * MeshBatch : real 3D geometry (position, normal, per-vertex colour) lit by
 //                 a sun + sky hemisphere light, projected by a perspective camera.
 //   * Batch     : screen-space HUD / text quads (pixel coordinates).
 #pragma once
-#include <GLES2/gl2.h>
+#include "scene_targets.h"
+#include <android/log.h>
 #include <cmath>
 #include <cstring>
+#include <string>
 #include <vector>
 #include <cstdint>
 
 static const float PI_F = 3.14159265358979f;
+static inline bool glHasExtension(const char* wanted) {
+    GLint count = 0;
+    glGetIntegerv(GL_NUM_EXTENSIONS, &count);
+    for (GLint i = 0; i < count; ++i) {
+        const char* ext = reinterpret_cast<const char*>(glGetStringi(GL_EXTENSIONS, GLuint(i)));
+        if (ext && std::strcmp(ext, wanted) == 0) return true;
+    }
+    return false;
+}
 
 struct Color { float r, g, b, a; };
 static inline Color col(uint32_t hex, float a = 1.f) {
@@ -243,12 +254,40 @@ public:
     GLint sFwd = -1, sTanY = -1, sAspect = -1, sZenith = -1, sMid = -1, sHorizon = -1;
     // FXAA post-processing FBO (quality-controlled: 0=off, 1=standard FXAA, 2=high FXAA + micro-sharpen)
     GLuint fxaaProg = 0;
-    GLint fxaaPos = -1, fxaaTex = -1, fxaaInvRes = -1, fxaaMode = -1;
-    GLuint aaFbo = 0, aaColorTex = 0, aaDepthRb = 0;
-    int aaW = 0, aaH = 0;
-    bool aaSupported = true;
-    bool aaActive = false;
-    bool depth24Supported = false;
+    GLint fxaaTex = -1, fxaaInvRes = -1, fxaaMode = -1, fxaaGlow = -1, fxaaHdr = -1, fxaaBloom = -1;
+    GLuint bloomProg = 0, shadowProg = 0;
+    GLint bloomStep = -1, lightModel = -1, fxHdr = -1, sHdr = -1;
+    bool halfFloat = false;
+    SceneTargets targets;
+    Mat4 lightVP = Mat4::identity();
+    struct Lighting {
+        GLint hdr, light, map, enabled;
+        void cache(GLuint p) {
+            hdr = glGetUniformLocation(p, "uHdr");
+            light = glGetUniformLocation(p, "uLight");
+            map = glGetUniformLocation(p, "uShadow");
+            enabled = glGetUniformLocation(p, "uShadows");
+        }
+        void bind(const Renderer& r) const {
+            glUniform1i(hdr, r.targets.hdr);
+            glUniformMatrix4fv(light, 1, GL_FALSE, r.lightVP.m);
+            glUniform1i(map, 6);
+            glUniform1i(enabled, r.targets.shadow != 0);
+        }
+    } worldLighting{}, studioLighting{};
+    static constexpr const char* LIGHTING = R"(
+        uniform bool uHdr, uShadows;
+        uniform highp mat4 uLight;
+        uniform highp sampler2DShadow uShadow;
+        highp float visibility(highp vec3 world) {
+            if (!uShadows) return 1.0;
+            highp vec3 p = (uLight*vec4(world,1.0)).xyz*0.5+0.5;
+            highp float edge = max(abs(p.x-0.5),abs(p.y-0.5));
+            if (edge >= 0.5 || p.z <= 0.0 || p.z >= 1.0) return 1.0;
+            p.z -= 0.00015;
+            return 1.0-0.45*(1.0-texture(uShadow,p))*(1.0-smoothstep(0.44,0.5,edge));
+        }
+    )";
 
     MeshBatch mesh;
     MeshBatch fxMesh;
@@ -268,9 +307,36 @@ public:
     float skyTime = 0.f;
 
     static GLuint compile(GLenum type, const char* src) {
+        // Keep shader bodies readable while compiling them as GLSL ES 3.00.
+        std::string code = "#version 300 es\n";
+        code += src;
+        auto replaceAll = [&code](const char* from, const char* to) {
+            size_t at = 0, length = std::strlen(from);
+            while ((at = code.find(from, at)) != std::string::npos) {
+                code.replace(at, length, to);
+                at += std::strlen(to);
+            }
+        };
+        replaceAll("attribute ", "in ");
+        replaceAll("varying ", type == GL_VERTEX_SHADER ? "out " : "in ");
+        replaceAll("texture2D(", "texture(");
+        if (type == GL_FRAGMENT_SHADER) {
+            replaceAll("gl_FragColor", "nrFragColor");
+            // Explicit output precision lets the declaration stay outside
+            // driver-specific GL_FRAGMENT_PRECISION_HIGH conditionals.
+            code.insert(code.find('\n') + 1, "out highp vec4 nrFragColor;\n");
+        }
         GLuint s = glCreateShader(type);
-        glShaderSource(s, 1, &src, nullptr);
+        const char* source = code.c_str();
+        glShaderSource(s, 1, &source, nullptr);
         glCompileShader(s);
+        GLint compiled = GL_FALSE;
+        glGetShaderiv(s, GL_COMPILE_STATUS, &compiled);
+        if (compiled != GL_TRUE) {
+            char log[2048]{};
+            glGetShaderInfoLog(s, sizeof(log), nullptr, log);
+            __android_log_print(ANDROID_LOG_ERROR, "NeonRushGL", "GLSL ES 3.00 compile failed: %s", log);
+        }
         return s;
     }
     static GLuint link(const char* vs, const char* fs, const char* const* attribs, int nAttribs) {
@@ -280,15 +346,25 @@ public:
         for (int i = 0; i < nAttribs; i++) glBindAttribLocation(p, i, attribs[i]);
         glLinkProgram(p);
         glDeleteShader(v); glDeleteShader(f);
+        GLint linked = GL_FALSE;
+        glGetProgramiv(p, GL_LINK_STATUS, &linked);
+        if (!linked) {
+            char log[2048]{};
+            glGetProgramInfoLog(p, sizeof(log), nullptr, log);
+            __android_log_print(ANDROID_LOG_ERROR, "NeonRushGL", "Link failed: %s", log);
+            glDeleteProgram(p);
+            return 0;
+        }
         return p;
     }
 
     void init() {
+        ready = false;
         // ---- 3D lit pass (bright high-saturation neon-arcade lighting + alpha-encoded emissive) ----
         static const char* MVS =
             "attribute vec3 aPos; attribute vec3 aNor; attribute vec4 aCol;\n"
             "uniform mat4 uMVP; uniform mat4 uModel; uniform vec3 uCam; uniform vec2 uFog;\n"
-            "varying vec3 vCol; varying float vFog;\n"
+            "varying vec3 vCol; varying float vFog; varying highp vec3 vPoint; varying float vEmit;\n"
             "void main(){\n"
             "  vec4 wp = uModel * vec4(aPos, 1.0);\n"
             "  gl_Position = uMVP * wp;\n"
@@ -300,16 +376,18 @@ public:
             "  vec3 direct = vec3(0.84, 0.76, 0.84) * d + vec3(0.24, 0.40, 0.62) * backFill;\n"
             "  vec3 lit = aCol.rgb * (ambient + direct);\n"
             "  float emissive = 1.0 - clamp(aCol.a, 0.0, 1.0);\n"
-            "  vCol = mix(lit, aCol.rgb * 1.18, emissive);\n"
+            "  vPoint = wp.xyz; vEmit = emissive; vCol = mix(lit, aCol.rgb * 1.18, emissive);\n"
             "  float dist = length(wp.xyz - uCam);\n"
             "  float rawFog = clamp((dist - uFog.x) / max(1.0, uFog.y - uFog.x), 0.0, 1.0);\n"
             "  vFog = rawFog * (1.0 - 0.45 * emissive);\n"
             "}\n";
         static const char* MFS =
-            "precision mediump float; varying vec3 vCol; varying float vFog;\n"
+            "precision mediump float; varying vec3 vCol; varying float vFog; varying highp vec3 vPoint; varying float vEmit;\n"
             "uniform vec3 uFogColor;\n"
             "void main(){\n"
-            "  vec3 c = vCol;\n"
+            "  vec3 c = vCol * mix(visibility(vPoint), 1.0, vEmit);\n"
+            "  if(uHdr){ vec3 lin = pow(max(c,vec3(0.0)),vec3(2.2))*(0.55+1.4*vEmit);\n"
+            "    gl_FragColor=vec4(mix(lin,pow(uFogColor,vec3(2.2)),vFog*vFog),1.0); return; }\n"
             "  c = (c * (2.20 * c + 0.05)) / (c * (2.10 * c + 0.52) + 0.14);\n"
             "  float luma = dot(c, vec3(0.299, 0.587, 0.114));\n"
             "  vec3 sat = mix(vec3(luma), c, 1.20);\n"
@@ -317,7 +395,9 @@ public:
             "  gl_FragColor = vec4(c, 1.0);\n"
             "}\n";
         const char* mAttribs[] = { "aPos", "aNor", "aCol" };
-        meshProg = link(MVS, MFS, mAttribs, 3);
+        meshProg = link(MVS, (std::string(LIGHTING)+MFS).c_str(), mAttribs, 3);
+        if (!meshProg) return;
+        worldLighting.cache(meshProg);
         mPos = glGetAttribLocation(meshProg, "aPos");
         mNor = glGetAttribLocation(meshProg, "aNor");
         mCol = glGetAttribLocation(meshProg, "aCol");
@@ -339,9 +419,11 @@ public:
             "void main(){ gl_Position = uMVP * vec4(aPos, 1.0); vCol = aCol; }\n";
         static const char* FXFS =
             "precision mediump float; varying vec4 vCol;\n"
-            "void main(){ gl_FragColor = vCol; }\n";
+            "uniform bool uHdr; void main(){ gl_FragColor = uHdr ? vec4(pow(max(vCol.rgb,vec3(0.0)),vec3(2.2)),vCol.a) : vCol; }\n";
         const char* fxAttribs[] = { "aPos", "aCol" };
         fxProg = link(FXVS, FXFS, fxAttribs, 2);
+        if (!fxProg) return;
+        fxHdr = glGetUniformLocation(fxProg, "uHdr");
         fxPos = glGetAttribLocation(fxProg, "aPos");
         fxCol = glGetAttribLocation(fxProg, "aCol");
         fxMVP = glGetUniformLocation(fxProg, "uMVP");
@@ -388,7 +470,7 @@ public:
             "  float matTag = vCol.a;\n"
             "  if (matTag <= 0.15) {\n"
             "    vec3 em = pow(max(vCol.rgb, vec3(0.001)), vec3(1.8)) * 2.15 * mirFade;\n"
-            "    gl_FragColor = vec4(toSrgb(acesTone(em)), 1.0);\n"
+            "    gl_FragColor = vec4(uHdr ? em : toSrgb(acesTone(em)), 1.0);\n"
             "    return;\n"
             "  }\n"
             "  vec3 baseLin = pow(max(vCol.rgb, vec3(0.001)), vec3(2.2));\n"
@@ -442,7 +524,7 @@ public:
             "    float reflFactor = clamp((0.30 + 0.70 * fresnel) * (1.0 - 0.62 * farFade), 0.0, 1.0);\n"
             "    float alpha = mix(uFloorParams.y, uFloorParams.x, reflFactor);\n"
             "    alpha = clamp(alpha + (mottle - 1.0) * 0.08 + paintMask * 0.25 - oilNoise * 0.08, uFloorParams.x, 1.0);\n"
-            "    gl_FragColor = vec4(toSrgb(acesTone(lit)), alpha);\n"
+            "    lit *= visibility(vWorld); gl_FragColor = vec4(uHdr ? lit : toSrgb(acesTone(lit)), alpha);\n"
             "    return;\n"
             "  }\n"
             "  if (matTag <= 0.70) {\n"
@@ -462,7 +544,7 @@ public:
             "    float rimSpill = smoothstep(2.38, 2.95, distR);\n"
             "    lit += vec3(0.06, 0.48, 0.65) * rimSpill * rimSpill * 0.68;\n"
             "    float deckA = mix(uFloorParams.z, min(1.0, uFloorParams.z + 0.08), nv);\n"
-            "    gl_FragColor = vec4(toSrgb(acesTone(lit)), deckA);\n"
+            "    lit *= visibility(vWorld); gl_FragColor = vec4(uHdr ? lit : toSrgb(acesTone(lit)), deckA);\n"
             "    return;\n"
             "  }\n"
             "  // Architectural dark walls, concrete pillars, ceiling soffit & turntable skirt\n"
@@ -488,10 +570,12 @@ public:
             "  // Subtle warm accent glow inside the right recessed display alcove\n"
             "  float warmProx = smoothstep(2.2, 5.5, vWorld.x) * smoothstep(-8.2, -11.2, vWorld.z);\n"
             "  lit += vec3(0.32, 0.19, 0.09) * warmProx * 0.48;\n"
-            "  gl_FragColor = vec4(toSrgb(acesTone(lit * mirFade)), 1.0);\n"
+            "  gl_FragColor = vec4(uHdr ? lit * mirFade : toSrgb(acesTone(lit * mirFade)), 1.0);\n"
             "}\n";
         const char* srAttribs[] = { "aPos", "aNor", "aCol" };
-        showroomProg = link(SRVS, SRFS, srAttribs, 3);
+        showroomProg = link(SRVS, (std::string(LIGHTING)+SRFS).c_str(), srAttribs, 3);
+        if (!showroomProg) return;
+        studioLighting.cache(showroomProg);
         srPos = glGetAttribLocation(showroomProg, "aPos");
         srNor = glGetAttribLocation(showroomProg, "aNor");
         srCol = glGetAttribLocation(showroomProg, "aCol");
@@ -515,6 +599,7 @@ public:
             "void main(){ gl_FragColor = vCol; }\n";
         const char* fAttribs[] = { "aPos", "aCol" };
         flatProg = link(FVS, FFS, fAttribs, 2);
+        if (!flatProg) return;
         fPos = glGetAttribLocation(flatProg, "aPos");
         fCol = glGetAttribLocation(flatProg, "aCol");
         fRes = glGetUniformLocation(flatProg, "uRes");
@@ -525,6 +610,7 @@ public:
         static const char* SVS =
             "attribute vec2 aPos; varying vec2 vNdc; void main(){ vNdc = aPos; gl_Position = vec4(aPos, 0.0, 1.0); }\n";
         static const char* SFS =
+            "uniform bool uHdr;\n"
             "precision mediump float; varying vec2 vNdc;\n"
             "uniform vec3 uRight; uniform vec3 uUp; uniform vec3 uFwd; uniform float uTanY; uniform float uAspect;\n"
             "uniform vec3 uSunDir; uniform float uTime; uniform vec3 uZenith; uniform vec3 uHorizon; uniform vec3 uMid;\n"
@@ -557,10 +643,12 @@ public:
             "    sky += vec3(0.82, 0.88, 1.0) * st * twinkle * smoothstep(0.20, 0.60, dir.y) * 0.70;\n"
             "  }\n"
             "  if (dir.y < 0.0) sky = mix(sky, vec3(0.08, 0.08, 0.14), smoothstep(0.0, 0.08, -dir.y));\n"
-            "  gl_FragColor = vec4(sky, 1.0);\n"
+            "  gl_FragColor = vec4(uHdr ? pow(max(sky,vec3(0.0)),vec3(2.2))*0.55 : sky, 1.0);\n"
             "}\n";
         const char* sAttribs[] = { "aPos" };
         skyProg = link(SVS, SFS, sAttribs, 1);
+        if (!skyProg) return;
+        sHdr = glGetUniformLocation(skyProg, "uHdr");
         sPos = glGetAttribLocation(skyProg, "aPos");
         sInvVP = glGetUniformLocation(skyProg, "uRight");
         sCam = glGetUniformLocation(skyProg, "uUp");
@@ -578,7 +666,7 @@ public:
         glBufferData(GL_ARRAY_BUFFER, sizeof(TRI), TRI, GL_STATIC_DRAW);
         glBindBuffer(GL_ARRAY_BUFFER, 0);
 
-        // ---- FXAA 3.11-style post-processing shader (GLES 2.0, zero third-party deps) ----
+        // ---- FXAA 3.11-style post-processing shader (GLES 3.0, zero third-party deps) ----
         static const char* FXAA_VS =
             "attribute vec2 aPos; varying vec2 vUV;\n"
             "void main(){ vUV = aPos * 0.5 + 0.5; gl_Position = vec4(aPos, 0.0, 1.0); }\n";
@@ -588,7 +676,7 @@ public:
             "#else\n"
             "precision mediump float;\n"
             "#endif\n"
-            "uniform sampler2D uTex; uniform vec2 uInvRes; uniform float uMode;\n"
+            "uniform highp sampler2D uTex, uGlow; uniform bool uHdr, uBloom; uniform vec2 uInvRes; uniform float uMode;\n"
             "varying vec2 vUV;\n"
             "float luma(vec3 c){ return dot(c, vec3(0.299, 0.587, 0.114)); }\n"
             "void main(){\n"
@@ -602,7 +690,7 @@ public:
             "  float lumaMax = max(lumaM, max(max(lumaNW, lumaNE), max(lumaSW, lumaSE)));\n"
             "  float range = lumaMax - lumaMin;\n"
             "  float thresh = uMode > 1.5 ? 0.045 : 0.062;\n"
-            "  if (range < max(thresh, lumaMax * 0.125)) {\n"
+            "  if (range < max(thresh, lumaMax * 0.125) && uMode < 1.5 && !uHdr) {\n"
             "    gl_FragColor = vec4(rgbM, 1.0);\n"
             "    return;\n"
             "  }\n"
@@ -620,105 +708,140 @@ public:
             "  // High mode: gentle contrast-adaptive unsharp restore so fine panel gaps & LEDs stay crisp\n"
             "  if (uMode > 1.5) {\n"
             "    vec3 blur = 0.25 * (rgbNW + rgbNE + rgbSW + rgbSE);\n"
-            "    outRgb = clamp(outRgb + (outRgb - blur) * 0.10, 0.0, 1.0);\n"
+            "    outRgb = max(outRgb + (outRgb - blur) * 0.10, vec3(0.0));\n"
+            "  }\n"
+            "  if(uHdr){\n"
+            "    if(uBloom) outRgb += texture(uGlow,vUV).rgb*0.20;\n"
+            "    vec3 x = clamp(outRgb,0.0,64.0);\n"
+            "    outRgb = pow(clamp((x*(2.51*x+0.03))/(x*(2.43*x+0.59)+0.14),0.0,1.0),vec3(1.0/2.2));\n"
             "  }\n"
             "  gl_FragColor = vec4(outRgb, 1.0);\n"
             "}\n";
         const char* fxaaAttribs[] = { "aPos" };
         fxaaProg = link(FXAA_VS, FXAA_FS, fxaaAttribs, 1);
-        fxaaPos = glGetAttribLocation(fxaaProg, "aPos");
-        fxaaTex = glGetUniformLocation(fxaaProg, "uTex");
-        fxaaInvRes = glGetUniformLocation(fxaaProg, "uInvRes");
-        fxaaMode = glGetUniformLocation(fxaaProg, "uMode");
-        aaFbo = aaColorTex = aaDepthRb = 0;
-        aaW = aaH = 0;
-        aaActive = false;
-        aaSupported = (fxaaProg != 0);
-        const char* exts = reinterpret_cast<const char*>(glGetString(GL_EXTENSIONS));
-        depth24Supported = (exts != nullptr && std::strstr(exts, "GL_OES_depth24") != nullptr);
-
+        if (fxaaProg) {
+            fxaaTex = glGetUniformLocation(fxaaProg, "uTex");
+            fxaaInvRes = glGetUniformLocation(fxaaProg, "uInvRes");
+            fxaaMode = glGetUniformLocation(fxaaProg, "uMode");
+            fxaaHdr = glGetUniformLocation(fxaaProg, "uHdr");
+            fxaaGlow = glGetUniformLocation(fxaaProg, "uGlow");
+            fxaaBloom = glGetUniformLocation(fxaaProg, "uBloom");
+        }
+        static const char* BLOOM_FS = R"(
+            precision highp float;
+            uniform highp sampler2D uSource;
+            uniform vec2 uStep;
+            in vec2 vUV;
+            vec3 bright(vec2 uv) {
+                vec3 c = texture(uSource, uv).rgb;
+                float peak = max(max(c.r,c.g),c.b);
+                return c * (max(peak-1.0,0.0)/max(peak,0.001));
+            }
+            void main() {
+                vec3 c;
+                if (all(equal(uStep,vec2(0.0)))) {
+                    vec2 d = 1.0 / vec2(textureSize(uSource,0));
+                    c = 0.25*(bright(vUV+d)+bright(vUV-d)+bright(vUV+vec2(d.x,-d.y))+bright(vUV+vec2(-d.x,d.y)));
+                } else {
+                    // Bilinear pairs approximate a nine-tap Gaussian.
+                    vec2 a = uStep*1.384615, b = uStep*3.230769;
+                    c = texture(uSource,vUV).rgb*0.227027
+                      + (texture(uSource,vUV+a).rgb+texture(uSource,vUV-a).rgb)*0.316216
+                      + (texture(uSource,vUV+b).rgb+texture(uSource,vUV-b).rgb)*0.070270;
+                }
+                gl_FragColor = vec4(c,1.0);
+            })";
+        bloomProg = link(FXAA_VS, BLOOM_FS, fxaaAttribs, 1);
+        if (bloomProg) bloomStep = glGetUniformLocation(bloomProg, "uStep");
+        shadowProg = link("in vec3 aPos; uniform mat4 uLightModel; void main(){gl_Position=uLightModel*vec4(aPos,1.0);}",
+                          "void main(){}", fxaaAttribs, 1);
+        if (shadowProg) lightModel = glGetUniformLocation(shadowProg, "uLightModel");
+        // init runs on a fresh EGL context. Old names may already have been reused.
+        targets = {};
+        halfFloat = glHasExtension("GL_EXT_color_buffer_half_float") || glHasExtension("GL_EXT_color_buffer_float");
         glDisable(GL_DEPTH_TEST);
         glDisable(GL_CULL_FACE);
         glEnable(GL_BLEND);
-        ready = true;
+        ready = meshProg && skyProg && fxProg && flatProg && showroomProg;
     }
 
-    // Lazily allocate/resize offscreen color+depth FBO for FXAA; auto-falls back to screen if incomplete.
-    bool ensureAaFbo() {
-        if (!ready || !aaSupported || W <= 0 || H <= 0) return false;
-        if (aaFbo != 0 && aaW == W && aaH == H) return true;
-        if (aaFbo) { glDeleteFramebuffers(1, &aaFbo); aaFbo = 0; }
-        if (aaColorTex) { glDeleteTextures(1, &aaColorTex); aaColorTex = 0; }
-        if (aaDepthRb) { glDeleteRenderbuffers(1, &aaDepthRb); aaDepthRb = 0; }
+    void prepareScene(int tier) {
+        targets.configure(W, H, ready && fxaaProg ? tier : 0, halfFloat, bloomProg, shadowProg);
+    }
 
-        glGenTextures(1, &aaColorTex);
-        glBindTexture(GL_TEXTURE_2D, aaColorTex);
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, W, H, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-        glBindTexture(GL_TEXTURE_2D, 0);
-
-        glGenRenderbuffers(1, &aaDepthRb);
-        glBindRenderbuffer(GL_RENDERBUFFER, aaDepthRb);
-        // GL_DEPTH_COMPONENT24_OES = 0x81A6 when GL_OES_depth24 is supported; else GL_DEPTH_COMPONENT16
-        glRenderbufferStorage(GL_RENDERBUFFER, depth24Supported ? GLenum(0x81A6) : GL_DEPTH_COMPONENT16, W, H);
-        glBindRenderbuffer(GL_RENDERBUFFER, 0);
-
-        glGenFramebuffers(1, &aaFbo);
-        glBindFramebuffer(GL_FRAMEBUFFER, aaFbo);
-        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, aaColorTex, 0);
-        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, aaDepthRb);
-        GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
-        if (status != GL_FRAMEBUFFER_COMPLETE && depth24Supported) {
-            // Retry with 16-bit depth if driver rejects 24-bit renderbuffer
-            depth24Supported = false;
-            glBindRenderbuffer(GL_RENDERBUFFER, aaDepthRb);
-            glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT16, W, H);
-            glBindRenderbuffer(GL_RENDERBUFFER, 0);
-            status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
-        }
-        glBindFramebuffer(GL_FRAMEBUFFER, 0);
-        if (status != GL_FRAMEBUFFER_COMPLETE) {
-            glDeleteFramebuffers(1, &aaFbo); aaFbo = 0;
-            glDeleteTextures(1, &aaColorTex); aaColorTex = 0;
-            glDeleteRenderbuffers(1, &aaDepthRb); aaDepthRb = 0;
-            aaSupported = false;
-            return false;
-        }
-        aaW = W;
-        aaH = H;
+    bool beginShadows(float x, float y, float z, float radius) {
+        if (!targets.shadow) return false;
+        Mat4 light = Mat4::lookAt(x+sunDir[0], y+sunDir[1], z+sunDir[2], x,y,z, 0,1,0);
+        lightVP = Mat4::mul(Mat4::scale(1.f/radius, 1.f/radius, -0.025f), light);
+        glBindFramebuffer(GL_FRAMEBUFFER, targets.shadow);
+        glViewport(0,0,targets.shadowSize,targets.shadowSize);
+        glEnable(GL_DEPTH_TEST);
+        glDepthMask(GL_TRUE);
+        glClear(GL_DEPTH_BUFFER_BIT);
+        glUseProgram(shadowProg);
+        glEnableVertexAttribArray(0);
         return true;
     }
-
-    // Bind FBO before 3D scene rendering when aaMode > 0 (falls back cleanly to framebuffer 0 if off/unsupported).
-    void beginScenePass(int aaMode) {
-        aaActive = (aaMode > 0 && ensureAaFbo());
-        glBindFramebuffer(GL_FRAMEBUFFER, aaActive ? aaFbo : 0);
-        glViewport(0, 0, W, H);
+    void castShadow(GLuint buffer, GLsizei count, int stride, const Mat4& model) const {
+        Mat4 m = Mat4::mul(lightVP, model);
+        glUniformMatrix4fv(lightModel, 1, GL_FALSE, m.m);
+        glBindBuffer(GL_ARRAY_BUFFER, buffer);
+        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, stride, nullptr);
+        glDrawArrays(GL_TRIANGLES, 0, count);
     }
-
-    // Resolve offscreen 3D scene through FXAA onto default framebuffer 0 (before 2D HUD/popups).
-    void resolveAaPass(int aaMode) {
-        if (!aaActive) return;
-        aaActive = false;
-        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    void beginScenePass() {
+        if (targets.shadow) glDisableVertexAttribArray(0);
+        glBindFramebuffer(GL_FRAMEBUFFER, targets.multi ? targets.multi : targets.scene);
         glViewport(0, 0, W, H);
+        glDepthMask(GL_TRUE);
+        glActiveTexture(GL_TEXTURE6);
+        glBindTexture(GL_TEXTURE_2D, targets.shadowDepth);
+        glActiveTexture(GL_TEXTURE0);
+        glUseProgram(skyProg);
+        glUniform1i(sHdr, targets.hdr);
+        glUseProgram(fxProg);
+        glUniform1i(fxHdr, targets.hdr);
+    }
+    void resolveAaPass(int aaMode) {
+        if (!targets.scene) return;
+        if (targets.multi) {
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, targets.multi);
+            glBindFramebuffer(GL_DRAW_FRAMEBUFFER, targets.scene);
+            glBlitFramebuffer(0, 0, W, H, 0, 0, W, H, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+        }
         glDisable(GL_DEPTH_TEST);
         glDepthMask(GL_FALSE);
         glDisable(GL_BLEND);
-        glUseProgram(fxaaProg);
-        glActiveTexture(GL_TEXTURE0);
-        glBindTexture(GL_TEXTURE_2D, aaColorTex);
-        glUniform1i(fxaaTex, 0);
-        glUniform2f(fxaaInvRes, 1.f / float(W > 0 ? W : 1), 1.f / float(H > 0 ? H : 1));
-        glUniform1f(fxaaMode, float(aaMode));
         glBindBuffer(GL_ARRAY_BUFFER, skyVbo);
-        glEnableVertexAttribArray(fxaaPos);
-        glVertexAttribPointer(fxaaPos, 2, GL_FLOAT, GL_FALSE, 0, (const void*)0);
+        glEnableVertexAttribArray(0);
+        glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, nullptr);
+        glActiveTexture(GL_TEXTURE0);
+        if (targets.bloom[0]) {
+            int w = targets.bloomWidth(), h = targets.bloomHeight();
+            glViewport(0, 0, w, h);
+            glUseProgram(bloomProg);
+            for (int i = 0; i < 3; ++i) {
+                glBindFramebuffer(GL_FRAMEBUFFER, targets.bloom[i % 2]);
+                glBindTexture(GL_TEXTURE_2D, i ? targets.glow[i-1] : targets.color);
+                glUniform2f(bloomStep, i == 2 ? 1.f/w : 0.f, i == 1 ? 1.f/h : 0.f);
+                glDrawArrays(GL_TRIANGLES, 0, 3);
+            }
+        }
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        glViewport(0, 0, W, H);
+        glUseProgram(fxaaProg);
+        glActiveTexture(GL_TEXTURE1);
+        glBindTexture(GL_TEXTURE_2D, targets.glow[0]);
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, targets.color);
+        glUniform1i(fxaaTex, 0);
+        glUniform1i(fxaaGlow, 1);
+        glUniform1i(fxaaHdr, targets.hdr);
+        glUniform1i(fxaaBloom, targets.bloom[0] != 0);
+        glUniform2f(fxaaInvRes, 1.f/W, 1.f/H);
+        glUniform1f(fxaaMode, float(aaMode));
         glDrawArrays(GL_TRIANGLES, 0, 3);
-        glDisableVertexAttribArray(fxaaPos);
+        glDisableVertexAttribArray(0);
         glBindBuffer(GL_ARRAY_BUFFER, 0);
         glBindTexture(GL_TEXTURE_2D, 0);
         glDepthMask(GL_TRUE);
@@ -809,6 +932,7 @@ public:
             glDisable(GL_BLEND);
         }
         glUseProgram(showroomProg);
+        studioLighting.bind(*this);
         glUniformMatrix4fv(srMVP, 1, GL_FALSE, viewProj.m);
         glUniformMatrix4fv(srModel, 1, GL_FALSE, model.m);
         glUniform3f(srCam, camPos[0], camPos[1], camPos[2]);
@@ -838,6 +962,7 @@ public:
         glDepthMask(GL_TRUE);
         glDisable(GL_BLEND);
         glUseProgram(meshProg);
+        worldLighting.bind(*this);
         glUniformMatrix4fv(mMVP, 1, GL_FALSE, viewProj.m);
         glUniformMatrix4fv(mModel, 1, GL_FALSE, model.m);
         glUniform3f(mCam, camPos[0], camPos[1], camPos[2]);
@@ -894,6 +1019,7 @@ public:
         glDepthMask(GL_TRUE);
         glDisable(GL_BLEND);
         glUseProgram(meshProg);
+        worldLighting.bind(*this);
         glUniformMatrix4fv(mMVP, 1, GL_FALSE, viewProj.m);
         glUniformMatrix4fv(mModel, 1, GL_FALSE, model.m);
         glUniform3f(mCam, camPos[0], camPos[1], camPos[2]);
@@ -935,6 +1061,7 @@ public:
         glDepthMask(GL_TRUE);
         glDisable(GL_BLEND);
         glUseProgram(meshProg);
+        worldLighting.bind(*this);
         glUniformMatrix4fv(mMVP, 1, GL_FALSE, viewProj.m);
         glUniformMatrix4fv(mModel, 1, GL_FALSE, model.m);
         glUniform3f(mCam, camPos[0], camPos[1], camPos[2]);

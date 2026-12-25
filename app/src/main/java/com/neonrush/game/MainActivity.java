@@ -1160,7 +1160,7 @@ public class MainActivity extends Activity {
         glView = new GLSurfaceView(this);
         glView.setLayoutParams(new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
-        glView.setEGLContextClientVersion(2);
+        glView.setEGLContextClientVersion(3);
         glView.setEGLConfigChooser(8, 8, 8, 8, 16, 0);
         glView.setPreserveEGLContextOnPause(true);
         glView.setRenderer(renderer);

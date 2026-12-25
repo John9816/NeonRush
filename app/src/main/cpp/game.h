@@ -11,6 +11,7 @@
 #include <string>
 
 #include "glrender.h"
+#include "renderquality.h"
 #include "carmodel.h"
 #include "carcustom.h"
 #include "carasset.h"
@@ -258,6 +259,7 @@ struct Game {
     // Cinematic camera rush-in transition when pressing Start Race from live 3D menu
     bool menuLaunching = false;
     float menuLaunchT = 0.f;
+    RenderQuality renderQuality;
     int qualityTier = CarCustom::QUALITY_HIGH;
     int appliedAnisoTier = -1;
     int showroomBuiltQuality = -1;

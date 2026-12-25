@@ -22,6 +22,7 @@ void Game::frame(float dt) {
         fpsSmooth = fpsSmooth * 0.90f + instFps * 0.10f;
     }
     if (!std::isfinite(dt) || dt < 0.f) dt = 0.f;
+    renderQuality.update(qualityTier, state == ST_PLAYING || state == ST_PAUSED, state == ST_PAUSED ? 0.f : dt);
     if (dt > 0.05f) dt = 0.05f;
     update(dt);
     observedHeading.store(cars[playerIdx].heading);

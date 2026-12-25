@@ -31,7 +31,7 @@ void main(){
     vLocalNor=aNor;
 })GLSL";
 
-// Upgraded GLES 2.0 car PBR shader (1.2.2):
+// GLES 3.0 car PBR shader (1.2.2):
 //   - Race mode & Tuning Shop mode with studio linear ceiling tubes + cyan/magenta neon reflections.
 //   - Per-vehicle panel gaps (doors/hood/trunk in vLocal so seams follow moving panels!),
 //     flush/recessed door handles, charge port / fuel flap outline, side-mirror glass reflection,
@@ -55,6 +55,7 @@ uniform vec4 uMaterial; uniform vec4 uUV; uniform float uNormalScale;
 uniform float uTint; uniform vec2 uAlphaMode;
 uniform vec3 uSun; uniform vec3 uSky; uniform vec3 uHorizon;
 uniform vec3 uFogColor; uniform vec2 uFog;
+uniform bool uHdr;
 uniform float uReflectQuality;
 uniform float uShowroomMode;
 uniform vec2 uMirror;
@@ -561,6 +562,13 @@ void main(){
             paintFlake=smoothstep(0.90,0.99,fleck)*glint*closeUp*0.13;
         }
     }
+    // Suppress subpixel normal-map sparkle on glossy paint and chrome.
+    if(uReflectQuality>0.8){
+        vec3 dx=dFdx(N), dy=dFdy(N);
+        float variance=min(0.12,0.10*(dot(dx,dx)+dot(dy,dy)));
+        rough=sqrt(clamp(rough*rough+variance,0.0025,1.0));
+        lacquer=sqrt(lacquer*lacquer+variance);
+    }
     vec3 F0=mix(vec3(0.04),base,metal);
     float fGraze=fresnel5(1.0-nv);
     vec3 fresnel=F0+(1.0-F0)*fGraze;
@@ -715,6 +723,15 @@ void main(){
     c*=mix(vec3(0.98,1.0,1.035),vec3(1.045,1.01,0.975),uShowroomMode);
     float exposure=uShowroomMode>0.5 ? 0.94 : mix(0.98,0.84,uDriving.z);
     float satBoost=uShowroomMode>0.5 ? 1.02 : 1.04;
+    if(uHdr){
+        c=clamp(c*exposure,0.0,64.0);
+        if(uShowroomMode<0.5){
+            float fog=clamp((length(vPos)-uFog.x)/max(uFog.y-uFog.x,1.0),0.0,1.0);
+            c=mix(c,srgbToLin(uFogColor),fog*fog);
+        }
+        gl_FragColor=vec4(c,alpha);
+        return;
+    }
     c=acesFilmic(c*exposure);
     c=pow(max(c,vec3(0.0001)),vec3(1.0/2.2));
     float luma=dot(c,vec3(0.299,0.587,0.114));
@@ -1016,6 +1033,7 @@ void CarAsset::cacheUniforms() {
     u.normalScale = loc("uNormalScale");
     u.tint = loc("uTint");
     u.alphaMode = loc("uAlphaMode");
+    u.hdr = loc("uHdr");
     u.reflectQuality = loc("uReflectQuality");
     u.showroomMode = loc("uShowroomMode");
     u.mirror = loc("uMirror");
@@ -1033,20 +1051,11 @@ bool CarAsset::load(AAssetManager* assets) {
     const char* attrs[] = { "aPos", "aNor", "aUV", "aTan" };
     while (glGetError() != GL_NO_ERROR) {}
     program = Renderer::link(CAR_VS, CAR_FS, attrs, 4);
-    GLint linked = 0;
-    glGetProgramiv(program, GL_LINK_STATUS, &linked);
-    if (!linked) {
-        char msg[2048]{};
-        glGetProgramInfoLog(program, sizeof(msg), nullptr, msg);
-        ASSET_LOG("shader failed: %s", msg);
-        resetState();
-        return false;
-    }
+    if (!program) return false;
     cacheUniforms();
 
     // Detect optional anisotropic filtering extension
-    const char* exts = reinterpret_cast<const char*>(glGetString(GL_EXTENSIONS));
-    if (exts && std::strstr(exts, "GL_EXT_texture_filter_anisotropic") != nullptr) {
+    if (glHasExtension("GL_EXT_texture_filter_anisotropic")) {
         anisoSupported = true;
         glGetFloatv(GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT_VAL, &hwMaxAniso);
         if (hwMaxAniso < 1.f) hwMaxAniso = 1.f;
@@ -2314,6 +2323,22 @@ CarAsset::ModelKind CarAsset::resolvedKind(int bodyModel) const {
     return b ? b->kind : ModelKind::None;
 }
 
+// Use the race LOD even in the showroom. Preserve wheel and opening-panel transforms.
+void CarAsset::castShadow(const Renderer& r, const Mat4& root, int model, float spin, float steer,
+                          const CarCustom::InteractState* interact) const {
+    const MeshBundle* bundle = resolveBundle(model, false);
+    if (!bundle) return;
+    int body = bodyIndexFromKind(bundle->kind);
+    const auto mounts = CarCustom::vehicleMounts(body);
+    const auto hinges = CarCustom::vehicleInteract(body);
+    for (const auto& part : bundle->parts) {
+        if (part.transparent) continue;
+        Mat4 transform = part.group == PartGroup::Body ? root :
+            groupMatrix(part.group, root, mounts, hinges, spin, interact, steer);
+        r.castShadow(part.vbo, part.count, 48, transform);
+    }
+}
+
 void CarAsset::drawPartList(const std::vector<Part>& list, const Mat4& root, int wrapMode,
                             bool hideOriginalRim, bool tintOriginalRim, bool isSpoiler,
                             const CarCustom::VehicleMounts* mounts,
@@ -2480,6 +2505,7 @@ void CarAsset::draw(const Renderer& r, const Mat4& root, const CarCustom::Config
         glDepthMask(GL_TRUE);
     }
 
+    glUniform1i(u.hdr, r.targets.hdr);
     glUniformMatrix4fv(u.vp, 1, GL_FALSE, r.viewProj.m);
     glUniform3fv(u.cam, 1, r.camPos);
     glUniform3f(u.driving, clampf(brake, 0.f, 1.f), signal, rain ? 1.f : 0.f);
