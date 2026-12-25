@@ -683,6 +683,123 @@ void testAiFullLapStabilityOnAllTracks() {
     }
 }
 
+void testCountdownLaunchBoost() {
+    const float dt = 1.f / 60.f;
+    RaceMech::LaunchConfig cfg{};
+
+    // Holding gas for ~1.0s before GO lands squarely inside the [0.60, 0.86] perfect zone
+    float rpm = cfg.idleRpm;
+    for (int i = 0; i < 60; ++i) {
+        rpm = RaceMech::stepCountdownLaunchRpm(rpm, 1.f, false, dt, cfg);
+    }
+    assert(rpm >= cfg.sweetMinRpm && rpm <= cfg.sweetMaxRpm);
+    auto perf = RaceMech::evaluateLaunchBoost(rpm, 1.f, false, cfg);
+    assert(perf.grade == RaceMech::LAUNCH_PERFECT);
+    assert(perf.boostDuration >= 1.0f);
+    assert(perf.nitroBonus >= 0.15f);
+
+    // Holding gas from 3.0s all the way -> climbs past sweet spot (>0.86), earns GOOD (not PERFECT)
+    float overRpm = cfg.idleRpm;
+    for (int i = 0; i < 180; ++i) {
+        overRpm = RaceMech::stepCountdownLaunchRpm(overRpm, 1.f, false, dt, cfg);
+    }
+    assert(overRpm > cfg.sweetMaxRpm);
+    auto good = RaceMech::evaluateLaunchBoost(overRpm, 1.f, false, cfg);
+    assert(good.grade == RaceMech::LAUNCH_GOOD);
+    assert(good.boostDuration < perf.boostDuration);
+
+    // No throttle or braking -> LAUNCH_NONE
+    auto noneBrake = RaceMech::evaluateLaunchBoost(0.75f, 1.f, true, cfg);
+    assert(noneBrake.grade == RaceMech::LAUNCH_NONE);
+    auto noneCoast = RaceMech::evaluateLaunchBoost(0.75f, 0.f, false, cfg);
+    assert(noneCoast.grade == RaceMech::LAUNCH_NONE);
+
+    // Verify launch boost accelerates faster than normal start
+    float vNormal = 0.f, vLaunch = 0.f;
+    for (int i = 0; i < 60; ++i) {
+        vNormal = RaceMech::stepLongitudinalSpeed(vNormal, 1.f, 0.f, 2, 10.f, 70.f, 16.f, 2.f,
+                                                  1.f, 1.f, false, false, 0.f, false, false, 0.f, dt, {}, false);
+        vLaunch = RaceMech::stepLongitudinalSpeed(vLaunch, 1.f, 0.f, 2, 10.f, 70.f, 16.f, 2.f,
+                                                  1.f, 1.f, false, false, 0.f, false, false, 0.f, dt, {}, true);
+    }
+    assert(vLaunch > vNormal + 7.f);
+    std::printf("PASS [launch-boost]: sweetRpm=%.2f vNormal=%.1f vLaunch=%.1f\n", rpm, vNormal, vLaunch);
+}
+
+void testWrongWayDetection() {
+    const float dt = 1.f / 60.f;
+    float timer = 0.f;
+
+    // Driving forward along +Z (heading=0, tangent=(0,1)) -> never wrong way
+    for (int i = 0; i < 60; ++i) {
+        bool ww = RaceMech::stepWrongWay(timer, 0.f, 0.f, 1.f, 30.f, dt);
+        assert(!ww);
+    }
+    assert(timer == 0.f);
+
+    // Driving opposite (-Z, heading=pi) for 0.25s (<0.45s debounce) -> not triggered yet
+    bool wwEarly = false;
+    for (int i = 0; i < 15; ++i) {
+        wwEarly = RaceMech::stepWrongWay(timer, kPi, 0.f, 1.f, 20.f, dt);
+    }
+    assert(!wwEarly);
+
+    // Continue wrong way past 0.45s -> triggers cleanly
+    bool wwTrig = false;
+    for (int i = 0; i < 20; ++i) {
+        wwTrig = RaceMech::stepWrongWay(timer, kPi, 0.f, 1.f, 20.f, dt);
+    }
+    assert(wwTrig);
+
+    // Turn back forward -> clears quickly
+    bool wwRecovered = true;
+    for (int i = 0; i < 30; ++i) {
+        wwRecovered = RaceMech::stepWrongWay(timer, 0.f, 0.f, 1.f, 20.f, dt);
+    }
+    assert(!wwRecovered);
+    std::puts("PASS [wrong-way]: debounce, trigger, and recovery verified");
+}
+
+void testLapSplitDeltaAndGhostProgress() {
+    RaceMech::LapSplitTracker tr{};
+    tr.resetAll();
+
+    // No reference yet -> NO_DELTA and ghost < 0
+    assert(tr.computeDeltaMs(0.5f, 20.f, 0) == RaceMech::LapSplitTracker::NO_DELTA);
+    assert(tr.ghostNormalizedS(10.f, 0) < 0.f);
+
+    // Fallback stored best lap (40.0s): at 50% track with 19.2s -> -800ms ahead!
+    int fbDelta = tr.computeDeltaMs(0.5f, 19.2f, 40000);
+    assert(std::abs(fbDelta - (-800)) <= 20);
+    float fbGhost = tr.ghostNormalizedS(20.f, 40000);
+    assert(std::fabs(fbGhost - 0.5f) < 0.01f);
+
+    // Record a full 40.0s lap and commit it as best split table
+    for (int i = 0; i < 100; ++i) {
+        float frac = float(i) / 100.f;
+        tr.recordProgress(frac, frac * 40.f);
+    }
+    tr.commitLap(40.f);
+    assert(tr.hasBestSplits);
+
+    // On lap 2, driving faster (at 50% in 18.5s vs 20.0s best) -> negative delta (~ -1500ms)
+    int fastDelta = tr.computeDeltaMs(0.5f, 18.5f, 40000);
+    assert(fastDelta < -1000 && fastDelta > -2000);
+
+    // Driving slower (at 50% in 21.8s) -> positive delta (~ +1800ms)
+    int slowDelta = tr.computeDeltaMs(0.5f, 21.8f, 40000);
+    assert(slowDelta > 1200 && slowDelta < 2300);
+
+    // Ghost progress is monotonic with elapsed lap time
+    float g10 = tr.ghostNormalizedS(10.f, 40000);
+    float g20 = tr.ghostNormalizedS(20.f, 40000);
+    float g30 = tr.ghostNormalizedS(30.f, 40000);
+    assert(g10 > 0.20f && g10 < 0.30f);
+    assert(g20 > g10 && g30 > g20 && g30 < 0.85f);
+    std::printf("PASS [lap-splits]: fastDelta=%dms slowDelta=%dms ghost=(%.2f,%.2f,%.2f)\n",
+                fastDelta, slowDelta, g10, g20, g30);
+}
+
 } // namespace
 
 int main() {
@@ -697,6 +814,9 @@ int main() {
     testWallCollisionNoBounceNoStick();
     testChaseCameraLookAheadAndZeroLag();
     testAiFullLapStabilityOnAllTracks();
+    testCountdownLaunchBoost();
+    testWrongWayDetection();
+    testLapSplitDeltaAndGhostProgress();
     std::puts("PASS: all racemechanics unit tests passed");
     return 0;
 }

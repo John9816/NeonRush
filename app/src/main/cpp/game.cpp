@@ -45,6 +45,8 @@ enum Events {
     EV_MINI_BOOST = 64,
     EV_PAD_BOOST = 128,
     EV_GO = 256,
+    EV_LAUNCH_GOOD = 512,
+    EV_LAUNCH_PERFECT = 1024,
 };
 
 static const float PI = 3.14159265358979f;
@@ -320,10 +322,12 @@ struct Car {
     bool aiDrifting = false;
     float padBoostTimer = 0.f;
     float padCooldown = 0.f;
+    float launchBoostTimer = 0.f;
     float smokeEmitAcc = 0.f;
     float skidEmitAcc = 0.f;
     float boostSparkAcc = 0.f;
     float wrongWayTimer = 0;
+    bool wrongWay = false;
     float crashFlash = 0;
     float invuln = 0;
     float rpm = 0.2f;
@@ -379,6 +383,15 @@ struct Game {
     float finishTimer = 0.f;
     bool playerFinished = false;
     float raceBestLap = 0;
+
+    // per-race telemetry stats & best-lap split/ghost tracker
+    RaceMech::LapSplitTracker playerSplits{};
+    float playerMaxSpeedKmh = 0.f;
+    int playerDriftCount = 0;
+    bool playerDriftCounted = false;
+    int playerMiniBoostCount = 0;
+    int playerLaunchGrade = 0;
+    std::vector<int> playerLapTimesMs;
 
     // environment
     float time = 0.f;
@@ -561,6 +574,13 @@ struct Game {
         totalLaps = (mode == MODE_ELIM) ? 99 : 3;
         raceTime = 0; countdown = 3.0f; lastCountdownInt = 4; elimTimer = 15.f;
         finishTimer = 0; playerFinished = false; raceBestLap = 0;
+        playerSplits.resetAll();
+        playerMaxSpeedKmh = 0.f;
+        playerDriftCount = 0;
+        playerDriftCounted = false;
+        playerMiniBoostCount = 0;
+        playerLaunchGrade = 0;
+        playerLapTimesMs.clear();
         popups.clear();
         clearPools();
         setupGrid();
@@ -871,11 +891,7 @@ struct Game {
                 events |= EV_TICK;
             }
             countdown -= dt;
-            if (countdown <= 0.f) {
-                countdown = 0.f;
-                events |= EV_GO;
-            }
-            // Hold cars on the grid, but allow the player to pre-rev engine on gas
+            // Hold cars on the grid, and drive the interactive launch RPM gauge
             for (int i = 0; i < NUM_CARS; i++) {
                 if (!cars[i].out) {
                     cars[i].speed = 0.f;
@@ -884,8 +900,25 @@ struct Game {
                 }
             }
             Car& pl = cars[playerIdx];
-            float targetRpm = (!input.brake && input.throttle > 0.1f) ? 0.78f : 0.16f;
-            pl.rpm = lerpf(pl.rpm, targetRpm, 1.f - expf(-dt * 7.5f));
+            pl.rpm = RaceMech::stepCountdownLaunchRpm(pl.rpm, input.throttle, input.brake, dt);
+            if (countdown <= 0.f) {
+                countdown = 0.f;
+                events |= EV_GO;
+                const RaceMech::LaunchResult launch =
+                        RaceMech::evaluateLaunchBoost(pl.rpm, input.throttle, input.brake);
+                playerLaunchGrade = int(launch.grade);
+                if (launch.grade != RaceMech::LAUNCH_NONE) {
+                    pl.launchBoostTimer = launch.boostDuration;
+                    pl.boostCharge = std::min(1.f, pl.boostCharge + launch.nitroBonus);
+                    pl.boostSurgeTimer = std::max(
+                            pl.boostSurgeTimer,
+                            launch.grade == RaceMech::LAUNCH_PERFECT ? 0.36f : 0.22f);
+                    chaseCam.shake = std::max(
+                            chaseCam.shake,
+                            launch.grade == RaceMech::LAUNCH_PERFECT ? 0.11f : 0.06f);
+                    events |= (launch.grade == RaceMech::LAUNCH_PERFECT) ? EV_LAUNCH_PERFECT : EV_LAUNCH_GOOD;
+                }
+            }
             return;
         }
 
@@ -895,6 +928,15 @@ struct Game {
         const float subDt = dt / float(steps);
         for (int step = 0; step < steps; ++step) {
             stepRacePhysics(subDt);
+        }
+
+        // Brief finish-line celebration window before transitioning to result overlay
+        if (playerFinished && state == ST_PLAYING) {
+            finishTimer -= dt;
+            if (finishTimer <= 0.f) {
+                finishTimer = 0.f;
+                state = ST_RESULT;
+            }
         }
 
         // Emit drift rear-tire smoke, skid marks, and boost trail motes once per render frame
@@ -972,7 +1014,9 @@ struct Game {
             if (c.out) continue;
             c.padBoostTimer = std::max(0.f, c.padBoostTimer - dt);
             c.padCooldown = std::max(0.f, c.padCooldown - dt);
+            c.launchBoostTimer = std::max(0.f, c.launchBoostTimer - dt);
             c.boostSurgeTimer = std::max(0.f, c.boostSurgeTimer - dt);
+            if (c.brake > 0.1f) c.launchBoostTimer = 0.f;
 
             if (c.ai) driveAI(c, dt, false);
 
@@ -981,9 +1025,18 @@ struct Game {
                     c.drift, c.driftInput, c.steerInput, c.speed,
                     c.brake > 0.1f, c.boosting, CAR_SPECS[c.spec].chargeRate, dt);
             c.boostCharge = clampf(c.boostCharge + driftOut.chargeGain, 0.f, 1.f);
+            if (i == playerIdx && !c.finished) {
+                if (c.drift.drifting && c.drift.duration >= 0.25f && !playerDriftCounted) {
+                    playerDriftCount++;
+                    playerDriftCounted = true;
+                } else if (!c.drift.drifting) {
+                    playerDriftCounted = false;
+                }
+            }
             if (driftOut.triggeredMiniBoost) {
                 c.boostSurgeTimer = std::max(c.boostSurgeTimer, 0.24f);
                 if (i == playerIdx) {
+                    playerMiniBoostCount++;
                     chaseCam.shake = std::max(chaseCam.shake, 0.06f);
                     events |= EV_MINI_BOOST;
                 }
@@ -991,6 +1044,14 @@ struct Game {
 
             integrate(c, dt, false, driftOut);
             c.wheelSpin += (c.speed / 0.33f) * dt;
+            if (i == playerIdx && !c.finished) {
+                const float spKmh = fabsf(c.speed) * 3.6f;
+                if (spKmh > playerMaxSpeedKmh) playerMaxSpeedKmh = spKmh;
+                if (c.lapDist > 2.f && track.length > 1.f) {
+                    const float curLapSec = (c.lapStart > 0.f) ? (raceTime - c.lapStart) : raceTime;
+                    playerSplits.recordProgress(c.s / track.length, curLapSec);
+                }
+            }
 
             if (c.boosting) {
                 float drain = c.bigNitro ? 0.37f : 0.34f;
@@ -1025,6 +1086,8 @@ struct Game {
                 c.lastLap = lapT;
                 if (c.bestLap <= 0.f || lapT < c.bestLap) c.bestLap = lapT;
                 if (i == playerIdx) {
+                    playerLapTimesMs.push_back(int(std::lround(lapT * 1000.f)));
+                    playerSplits.commitLap(lapT);
                     events |= EV_LAP;
                 }
                 c.lapStart = raceTime;
@@ -1034,9 +1097,20 @@ struct Game {
                     c.finishTime = raceTime;
                     if (i == playerIdx) {
                         playerFinished = true;
+                        finishTimer = 1.25f;
                         events |= EV_FINISH;
-                        state = ST_RESULT;
-                        LOGI("player finished P%d time %.2f best %.2f", c.position, c.finishTime, c.bestLap);
+                        // Celebratory finish-line spark burst
+                        for (int k = 0; k < 24; k++) {
+                            float ang = (float(k) / 24.f) * 2.f * PI;
+                            uint32_t colHex = (k % 3 == 0) ? 0xFFDF40 : ((k % 3 == 1) ? 0x00F0FF : 0xFF38C4);
+                            spawnParticle(PT_SPARK, c.x, 0.9f, c.z,
+                                          cosf(ang) * rng.range(5.f, 11.f),
+                                          rng.range(4.5f, 9.5f),
+                                          sinf(ang) * rng.range(5.f, 11.f),
+                                          rng.range(0.55f, 1.05f), rng.range(0.18f, 0.30f), colHex);
+                        }
+                        LOGI("player finished P%d time %.2f best %.2f maxKmh=%.0f drifts=%d",
+                             c.position, c.finishTime, c.bestLap, playerMaxSpeedKmh, playerDriftCount);
                     }
                 }
             }
@@ -1101,8 +1175,8 @@ struct Game {
             c.skidEmitAcc = 0.f;
         }
 
-        // Boost / mini-boost / boost-pad energy motes
-        const bool anyBoost = c.boosting || c.drift.miniBoostTimer > 0.f || c.padBoostTimer > 0.f;
+        // Boost / mini-boost / boost-pad / launch-boost energy motes
+        const bool anyBoost = c.boosting || c.drift.miniBoostTimer > 0.f || c.padBoostTimer > 0.f || c.launchBoostTimer > 0.f;
         if (anyBoost && c.speed > 12.f) {
             c.boostSparkAcc += dt * (isPlayer ? (c.bigNitro ? 34.f : 22.f) : 10.f);
             while (c.boostSparkAcc >= 1.f) {
@@ -1176,13 +1250,14 @@ struct Game {
         const CarSpec& sp = CAR_SPECS[c.spec];
         const bool hasMini = c.drift.miniBoostTimer > 0.f;
         const bool hasPad = c.padBoostTimer > 0.f;
+        const bool hasLaunch = c.launchBoostTimer > 0.f;
         c.prevSpeed = c.speed;
         c.speed = RaceMech::stepLongitudinalSpeed(
                 c.speed, c.throttle, c.brake, int(sp.drive),
                 sp.power, sp.topSpeed, sp.brakeG, sp.boostMul,
                 c.pace, surfaceGrip,
                 c.boosting, c.bigNitro, c.boostSurgeTimer,
-                hasMini, hasPad, driftOut.dragPenalty, dt, handling);
+                hasMini, hasPad, driftOut.dragPenalty, dt, handling, hasLaunch);
 
         // --- arcade lateral grip & world velocity ---
         float vLat = c.vx * cosf(c.heading) - c.vz * sinf(c.heading);
@@ -1203,6 +1278,12 @@ struct Game {
         track.project(c.x, c.z, c.seg, c.s, c.lat, c.seg);
         const float wallLimit = halfW + 1.55f;
         const SplinePt& segPt = track.pts[c.seg];
+        if (!c.ai && !c.finished && !attract) {
+            c.wrongWay = RaceMech::stepWrongWay(c.wrongWayTimer, c.heading, segPt.tx, segPt.tz, c.speed, dt);
+        } else {
+            c.wrongWay = false;
+            c.wrongWayTimer = 0.f;
+        }
         const RaceMech::WallCollisionResult wall = RaceMech::resolveWallCollision(
                 c.x, c.z, c.vx, c.vz, c.speed, c.heading, c.yawRate, c.lat,
                 wallLimit, segPt.nx, segPt.nz, segPt.tx, segPt.tz, dt, handling);
@@ -1440,7 +1521,7 @@ struct Game {
                 p.speed, p.steer, p.brake,
                 p.drift.angle, p.drift.drifting,
                 p.boosting, p.bigNitro, p.boostSurgeTimer,
-                p.drift.miniBoostTimer > 0.f, p.padBoostTimer > 0.f,
+                p.drift.miniBoostTimer > 0.f, p.padBoostTimer > 0.f || p.launchBoostTimer > 0.f,
                 upcomingCurv, dt, frozen);
         camX = pose.camX;
         camY = pose.camY;
@@ -3185,7 +3266,77 @@ JNIEXPORT jint JNICALL Java_com_neonrush_game_MainActivity_nativeBoostState(JNIE
     if (pl.boosting && pl.bigNitro) bits |= 4;
     else if (pl.boosting) bits |= 8;
     if (pl.padBoostTimer > 0.f) bits |= 16;
+    if (pl.launchBoostTimer > 0.f) bits |= 32;
+    if (pl.wrongWay) bits |= 64;
+    if (g.playerFinished && g.state == ST_PLAYING) bits |= 128;
     return bits;
+}
+
+JNIEXPORT jfloat JNICALL Java_com_neonrush_game_MainActivity_nativePlayerSteer(JNIEnv*, jclass) {
+    // Return UI sign convention: left = -1, right = +1 (negate car heading +left steer)
+    return clampf(-g.observedSteer.load(), -1.f, 1.f);
+}
+
+JNIEXPORT jint JNICALL Java_com_neonrush_game_MainActivity_nativeLapDeltaMs(JNIEnv*, jclass) {
+    std::lock_guard<std::mutex> lock(gMutex);
+    if (g.countdown > 0.f || g.track.length <= 1.f) return RaceMech::LapSplitTracker::NO_DELTA;
+    const Car& pl = g.cars[g.playerIdx];
+    if (pl.lapDist < 8.f) return RaceMech::LapSplitTracker::NO_DELTA;
+    const float curLapSec = (pl.lapStart > 0.f) ? (g.raceTime - pl.lapStart) : g.raceTime;
+    return g.playerSplits.computeDeltaMs(pl.s / g.track.length, curLapSec, g.storedBestLapMs);
+}
+
+JNIEXPORT jfloatArray JNICALL Java_com_neonrush_game_MainActivity_nativeGhostPos(JNIEnv* env, jclass) {
+    std::lock_guard<std::mutex> lock(gMutex);
+    float pos[2] = { -1.f, -1.f };
+    if (g.countdown <= 0.f && g.track.length > 1.f && !g.track.pts.empty()) {
+        const Car& pl = g.cars[g.playerIdx];
+        const float curLapSec = (pl.lapStart > 0.f) ? (g.raceTime - pl.lapStart) : g.raceTime;
+        const float normS = g.playerSplits.ghostNormalizedS(curLapSec, g.storedBestLapMs);
+        if (normS >= 0.f) {
+            const SplinePt pt = g.track.sample(normS * g.track.length);
+            const float w = std::max(1.f, g.track.maxX - g.track.minX);
+            const float h = std::max(1.f, g.track.maxZ - g.track.minZ);
+            pos[0] = (pt.x - g.track.minX) / w;
+            pos[1] = (pt.z - g.track.minZ) / h;
+        }
+    }
+    jfloatArray out = env->NewFloatArray(2);
+    if (out) env->SetFloatArrayRegion(out, 0, 2, pos);
+    return out;
+}
+
+JNIEXPORT jfloatArray JNICALL Java_com_neonrush_game_MainActivity_nativeBoostPadMinimap(JNIEnv* env, jclass) {
+    std::lock_guard<std::mutex> lock(gMutex);
+    const int n = int(g.boostPads.size());
+    std::vector<float> tmp(size_t(n) * 2);
+    const float w = std::max(1.f, g.track.maxX - g.track.minX);
+    const float h = std::max(1.f, g.track.maxZ - g.track.minZ);
+    for (int i = 0; i < n; i++) {
+        tmp[size_t(i) * 2 + 0] = (g.boostPads[i].x - g.track.minX) / w;
+        tmp[size_t(i) * 2 + 1] = (g.boostPads[i].z - g.track.minZ) / h;
+    }
+    jfloatArray out = env->NewFloatArray(n * 2);
+    if (out && !tmp.empty()) env->SetFloatArrayRegion(out, 0, n * 2, tmp.data());
+    return out;
+}
+
+JNIEXPORT jintArray JNICALL Java_com_neonrush_game_MainActivity_nativeRaceStats(JNIEnv* env, jclass) {
+    std::lock_guard<std::mutex> lock(gMutex);
+    const int lapCount = std::min(16, int(g.playerLapTimesMs.size()));
+    std::vector<jint> stats;
+    stats.reserve(size_t(5 + lapCount));
+    stats.push_back(jint(std::lround(g.playerMaxSpeedKmh)));
+    stats.push_back(jint(g.playerDriftCount));
+    stats.push_back(jint(g.playerMiniBoostCount));
+    stats.push_back(jint(g.playerLaunchGrade));
+    stats.push_back(jint(lapCount));
+    for (int i = 0; i < lapCount; i++) {
+        stats.push_back(jint(g.playerLapTimesMs[i]));
+    }
+    jintArray out = env->NewIntArray(jint(stats.size()));
+    if (out && !stats.empty()) env->SetIntArrayRegion(out, 0, jint(stats.size()), stats.data());
+    return out;
 }
 
 JNIEXPORT jint JNICALL Java_com_neonrush_game_MainActivity_nativeState(JNIEnv*, jclass) { std::lock_guard<std::mutex> lock(gMutex); return int(g.state); }

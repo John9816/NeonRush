@@ -374,17 +374,19 @@ inline float stepLongitudinalSpeed(float speed,
                                    bool hasPadBoost,
                                    float driftDragPenalty,
                                    float dt,
-                                   const HandlingConfig& cfg = HandlingConfig{}) {
+                                   const HandlingConfig& cfg = HandlingConfig{},
+                                   bool hasLaunchBoost = false) {
     if (dt <= 0.f) return speed;
 
     float speedMul = 1.f
             + (boosting ? (bigNitro ? cfg.bigNitroSpeedMul : cfg.smallNitroSpeedMul) : 0.f)
             + (hasMiniBoost ? cfg.miniBoostSpeedMul : 0.f)
-            + (hasPadBoost ? cfg.padBoostSpeedMul : 0.f);
+            + (hasPadBoost ? cfg.padBoostSpeedMul : 0.f)
+            + (hasLaunchBoost ? 0.18f : 0.f);
     speedMul = std::min(speedMul, cfg.maxSpeedMulCap);
 
     const float topSpeed = specTopSpeed * pace * speedMul;
-    const float effectiveThrottle = (hasPadBoost || hasMiniBoost || boosting)
+    const float effectiveThrottle = (hasPadBoost || hasMiniBoost || hasLaunchBoost || boosting)
             ? std::max(throttle, 0.90f)
             : throttle;
 
@@ -439,6 +441,7 @@ inline float stepLongitudinalSpeed(float speed,
 
         if (hasMiniBoost) accel += cfg.miniBoostAccel * clampf(surfaceGrip, 0.75f, 1.15f);
         if (hasPadBoost) accel += cfg.padBoostAccel * clampf(surfaceGrip, 0.75f, 1.15f);
+        if (hasLaunchBoost) accel += 12.0f * clampf(surfaceGrip, 0.75f, 1.15f);
         if (speed > 0.f) {
             accel -= aeroDrag + 0.30f;
             accel -= driftDragPenalty;
@@ -954,5 +957,192 @@ inline bool stepCheckpoints(CheckpointState& st, float prevS, float curS, float 
     }
     return false;
 }
+
+// ---------------------------------------------------------------------------
+// 6. Countdown Launch Boost (起步弹射：倒计时油门时机奖励)
+// ---------------------------------------------------------------------------
+enum LaunchGrade : uint8_t {
+    LAUNCH_NONE = 0,
+    LAUNCH_GOOD = 1,
+    LAUNCH_PERFECT = 2
+};
+
+struct LaunchConfig {
+    float idleRpm = 0.16f;
+    float riseRate = 0.62f;           // RPM units/s while holding throttle during countdown
+    float fallRate = 0.85f;           // RPM units/s while releasing throttle
+    float sweetMinRpm = 0.60f;        // lower bound of green perfect-launch sweet spot
+    float sweetMaxRpm = 0.86f;        // upper bound of green perfect-launch sweet spot
+    float goodMinRpm = 0.34f;         // lower bound of good-launch zone
+    float perfectDuration = 1.05f;    // seconds of explosive launch boost
+    float goodDuration = 0.55f;       // seconds of mild launch boost
+    float perfectNitroBonus = 0.18f;  // extra nitro tank reward
+    float goodNitroBonus = 0.08f;
+};
+
+struct LaunchResult {
+    LaunchGrade grade = LAUNCH_NONE;
+    float boostDuration = 0.f;
+    float nitroBonus = 0.f;
+};
+
+// Advances countdown launch RPM gauge. Pressing gas ~1.0-1.4s before GO lands in [0.60, 0.86].
+// Holding from 3.0s climbs into red over-rev (>0.86), rewarding feathering or timed press.
+inline float stepCountdownLaunchRpm(float curRpm,
+                                    float throttle,
+                                    bool brake,
+                                    float dt,
+                                    const LaunchConfig& cfg = LaunchConfig{}) {
+    if (dt <= 0.f) return clampf(curRpm, cfg.idleRpm, 1.f);
+    const bool revving = !brake && throttle > 0.1f;
+    if (revving) {
+        float next = curRpm + cfg.riseRate * clampf(throttle, 0.f, 1.f) * dt;
+        if (next > 0.96f) next = 0.96f;
+        return clampf(next, cfg.idleRpm, 0.98f);
+    }
+    return approachf(curRpm, cfg.idleRpm, cfg.fallRate * dt);
+}
+
+// Evaluates launch reward at the exact instant countdown reaches 0 (GO!).
+inline LaunchResult evaluateLaunchBoost(float rpm,
+                                        float throttle,
+                                        bool brake,
+                                        const LaunchConfig& cfg = LaunchConfig{}) {
+    LaunchResult res{};
+    if (brake || throttle <= 0.1f) return res;
+    if (rpm >= cfg.sweetMinRpm && rpm <= cfg.sweetMaxRpm) {
+        res.grade = LAUNCH_PERFECT;
+        res.boostDuration = cfg.perfectDuration;
+        res.nitroBonus = cfg.perfectNitroBonus;
+    } else if (rpm >= cfg.goodMinRpm) {
+        res.grade = LAUNCH_GOOD;
+        res.boostDuration = cfg.goodDuration;
+        res.nitroBonus = cfg.goodNitroBonus;
+    }
+    return res;
+}
+
+// ---------------------------------------------------------------------------
+// 7. Wrong-Way Detection (逆行检测)
+// ---------------------------------------------------------------------------
+// Returns true once the car has driven opposite the track tangent for >= 0.45s.
+inline bool stepWrongWay(float& wrongWayTimer,
+                         float heading,
+                         float tx, float tz,
+                         float speed,
+                         float dt) {
+    if (dt <= 0.f) return wrongWayTimer >= 0.45f;
+    const float fx = std::sin(heading);
+    const float fz = std::cos(heading);
+    const float forwardDot = fx * tx + fz * tz;
+    const bool drivingWrong = (speed > 3.0f && forwardDot < -0.35f)
+            || (speed < -3.5f && forwardDot > 0.35f);
+    if (drivingWrong) {
+        wrongWayTimer = std::min(3.0f, wrongWayTimer + dt);
+    } else {
+        wrongWayTimer = std::max(0.f, wrongWayTimer - dt * 3.2f);
+    }
+    return wrongWayTimer >= 0.45f;
+}
+
+// ---------------------------------------------------------------------------
+// 8. Best-Lap Split Table, Live Delta & Ghost Progress (最佳圈差值与幽灵进度)
+// ---------------------------------------------------------------------------
+struct LapSplitTracker {
+    static constexpr int NUM_SPLITS = 32;
+    static constexpr int NO_DELTA = -2147483647 - 1; // INT32_MIN
+
+    float curSplits[NUM_SPLITS]{};
+    float bestSplits[NUM_SPLITS]{};
+    float bestLapSec = 0.f;
+    bool hasBestSplits = false;
+
+    void resetAll() {
+        hasBestSplits = false;
+        bestLapSec = 0.f;
+        for (int i = 0; i < NUM_SPLITS; ++i) {
+            curSplits[i] = -1.f;
+            bestSplits[i] = -1.f;
+        }
+    }
+
+    void resetCurrentLap() {
+        for (int i = 0; i < NUM_SPLITS; ++i) curSplits[i] = -1.f;
+    }
+
+    void recordProgress(float normS, float lapElapsedSec) {
+        if (lapElapsedSec < 0.f) return;
+        const float n = clampf(normS, 0.f, 0.9999f);
+        const int idx = clampf(int(n * float(NUM_SPLITS)), 0, NUM_SPLITS - 1);
+        if (curSplits[idx] < 0.f) {
+            curSplits[idx] = lapElapsedSec;
+        }
+    }
+
+    // Commits completed lap as new best reference if faster than previous bestLapSec.
+    void commitLap(float lapTimeSec) {
+        if (lapTimeSec <= 0.1f) return;
+        if (!hasBestSplits || lapTimeSec < bestLapSec) {
+            bestLapSec = lapTimeSec;
+            // Fill any missed buckets cleanly by monotonic interpolation
+            float lastVal = 0.f;
+            for (int i = 0; i < NUM_SPLITS; ++i) {
+                if (curSplits[i] >= lastVal) {
+                    bestSplits[i] = curSplits[i];
+                    lastVal = curSplits[i];
+                } else {
+                    const float fallback = lapTimeSec * (float(i) / float(NUM_SPLITS));
+                    bestSplits[i] = std::max(lastVal, fallback);
+                    lastVal = bestSplits[i];
+                }
+            }
+            hasBestSplits = true;
+        }
+        resetCurrentLap();
+    }
+
+    // Returns signed delta in ms (negative = faster than best, positive = slower),
+    // or NO_DELTA if no reference lap exists yet.
+    int computeDeltaMs(float normS, float curLapSec, int fallbackBestMs) const {
+        const float n = clampf(normS, 0.f, 0.9999f);
+        if (n < 0.02f || curLapSec <= 0.05f) return NO_DELTA;
+        float refSec = -1.f;
+        if (hasBestSplits && bestLapSec > 0.1f) {
+            const float f = n * float(NUM_SPLITS);
+            const int i0 = std::max(0, std::min(NUM_SPLITS - 1, int(f)));
+            const float frac = f - float(i0);
+            const float t0 = bestSplits[i0];
+            const float t1 = (i0 + 1 < NUM_SPLITS) ? bestSplits[i0 + 1] : bestLapSec;
+            refSec = lerpf(t0, t1, frac);
+        } else if (fallbackBestMs > 1000) {
+            refSec = (float(fallbackBestMs) * 0.001f) * n;
+        }
+        if (refSec <= 0.f) return NO_DELTA;
+        return int(std::lround((curLapSec - refSec) * 1000.f));
+    }
+
+    // Returns normalized track progress [0..1) of the best-lap ghost at curLapSec, or -1 if unavailable.
+    float ghostNormalizedS(float curLapSec, int fallbackBestMs) const {
+        if (curLapSec < 0.f) return -1.f;
+        if (hasBestSplits && bestLapSec > 0.1f) {
+            if (curLapSec >= bestLapSec) return 0.999f;
+            for (int i = 0; i < NUM_SPLITS; ++i) {
+                const float t0 = bestSplits[i];
+                const float t1 = (i + 1 < NUM_SPLITS) ? bestSplits[i + 1] : bestLapSec;
+                if (curLapSec <= t1) {
+                    const float span = std::max(1e-4f, t1 - t0);
+                    const float frac = clampf((curLapSec - t0) / span, 0.f, 1.f);
+                    return clampf((float(i) + frac) / float(NUM_SPLITS), 0.f, 0.999f);
+                }
+            }
+            return 0.999f;
+        }
+        if (fallbackBestMs > 1000) {
+            const float total = float(fallbackBestMs) * 0.001f;
+            return clampf(curLapSec / total, 0.f, 0.999f);
+        }
+        return -1.f;
+    }
+};
 
 } // namespace RaceMech

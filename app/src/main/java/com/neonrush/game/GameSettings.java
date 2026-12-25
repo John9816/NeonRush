@@ -28,6 +28,21 @@ public final class GameSettings {
     public static final float STEER_SENS_MAX = 1.50f;
     public static final float STEER_SENS_DEFAULT = 1.00f;
 
+    public static final int STEER_MODE_BUTTONS = GyroSteeringMath.MODE_BUTTONS;
+    public static final int STEER_MODE_GYRO = GyroSteeringMath.MODE_GYRO;
+    public static final int STEER_MODE_HYBRID = GyroSteeringMath.MODE_HYBRID;
+    public static final String[] STEER_MODE_LABELS = {"按键", "陀螺仪", "按键+陀螺仪"};
+
+    public static final float GYRO_SENS_MIN = GyroSteeringMath.SENS_MIN;
+    public static final float GYRO_SENS_MAX = GyroSteeringMath.SENS_MAX;
+    public static final float GYRO_SENS_DEFAULT = GyroSteeringMath.SENS_DEFAULT;
+
+    public static final float GYRO_DEADZONE_MIN = GyroSteeringMath.DEADZONE_MIN_DEG;
+    public static final float GYRO_DEADZONE_MAX = GyroSteeringMath.DEADZONE_MAX_DEG;
+    public static final float GYRO_DEADZONE_DEFAULT = GyroSteeringMath.DEADZONE_DEFAULT_DEG;
+
+    public static final float GYRO_NEUTRAL_CLAMP = GyroSteeringMath.NEUTRAL_CLAMP_DEG;
+
     private static final String KEY_LEGACY_SOUND = "sound";
     private static final String KEY_QUALITY = "cfg_quality";
     private static final String KEY_SFX_VOL = "cfg_sfx_vol";
@@ -38,6 +53,11 @@ public final class GameSettings {
     private static final String KEY_SHOW_FPS = "cfg_show_fps";
     private static final String KEY_TUTORIAL_SEEN = "cfg_tutorial_seen";
     private static final String KEY_STEER_SENS = "cfg_steer_sens";
+    private static final String KEY_STEER_MODE = "cfg_steer_mode";
+    private static final String KEY_GYRO_SENS = "cfg_gyro_sens";
+    private static final String KEY_GYRO_DEADZONE = "cfg_gyro_deadzone";
+    private static final String KEY_GYRO_NEUTRAL = "cfg_gyro_neutral";
+    private static final String KEY_HAPTICS = "cfg_haptics";
 
     public int qualityTier = QUALITY_HIGH;
     public boolean sfxEnabled = true;
@@ -49,6 +69,11 @@ public final class GameSettings {
     public boolean showFps = false;
     public boolean tutorialSeen = false;
     public float steerSensitivity = STEER_SENS_DEFAULT;
+    public int steerMode = STEER_MODE_BUTTONS;
+    public float gyroSensitivity = GYRO_SENS_DEFAULT;
+    public float gyroDeadzoneDeg = GYRO_DEADZONE_DEFAULT;
+    public float gyroNeutralDeg = 0.0f;
+    public boolean hapticsEnabled = true;
 
     public void sanitize() {
         qualityTier = clampInt(qualityTier, QUALITY_LOW, QUALITY_HIGH);
@@ -56,6 +81,10 @@ public final class GameSettings {
         bgmVolume = clampFloat(bgmVolume, 0f, 1f);
         controlSize = clampInt(controlSize, CTRL_SIZE_NORMAL, CTRL_SIZE_XLARGE);
         steerSensitivity = clampFloat(steerSensitivity, STEER_SENS_MIN, STEER_SENS_MAX);
+        steerMode = clampInt(steerMode, STEER_MODE_BUTTONS, STEER_MODE_HYBRID);
+        gyroSensitivity = clampFloat(gyroSensitivity, GYRO_SENS_MIN, GYRO_SENS_MAX);
+        gyroDeadzoneDeg = clampFloat(gyroDeadzoneDeg, GYRO_DEADZONE_MIN, GYRO_DEADZONE_MAX);
+        gyroNeutralDeg = clampFloat(gyroNeutralDeg, -GYRO_NEUTRAL_CLAMP, GYRO_NEUTRAL_CLAMP);
     }
 
     public boolean anyAudioActive() {
@@ -101,6 +130,11 @@ public final class GameSettings {
         s.showFps = prefs.getBoolean(KEY_SHOW_FPS, false);
         s.tutorialSeen = prefs.getBoolean(KEY_TUTORIAL_SEEN, false);
         s.steerSensitivity = prefs.getFloat(KEY_STEER_SENS, STEER_SENS_DEFAULT);
+        s.steerMode = prefs.getInt(KEY_STEER_MODE, STEER_MODE_BUTTONS);
+        s.gyroSensitivity = prefs.getFloat(KEY_GYRO_SENS, GYRO_SENS_DEFAULT);
+        s.gyroDeadzoneDeg = prefs.getFloat(KEY_GYRO_DEADZONE, GYRO_DEADZONE_DEFAULT);
+        s.gyroNeutralDeg = prefs.getFloat(KEY_GYRO_NEUTRAL, 0.0f);
+        s.hapticsEnabled = prefs.getBoolean(KEY_HAPTICS, true);
         s.sanitize();
         return s;
     }
@@ -119,6 +153,11 @@ public final class GameSettings {
                 .putBoolean(KEY_SHOW_FPS, showFps)
                 .putBoolean(KEY_TUTORIAL_SEEN, tutorialSeen)
                 .putFloat(KEY_STEER_SENS, steerSensitivity)
+                .putInt(KEY_STEER_MODE, steerMode)
+                .putFloat(KEY_GYRO_SENS, gyroSensitivity)
+                .putFloat(KEY_GYRO_DEADZONE, gyroDeadzoneDeg)
+                .putFloat(KEY_GYRO_NEUTRAL, gyroNeutralDeg)
+                .putBoolean(KEY_HAPTICS, hapticsEnabled)
                 .apply();
     }
 

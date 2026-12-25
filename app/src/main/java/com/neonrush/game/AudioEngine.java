@@ -54,6 +54,8 @@ public final class AudioEngine {
     private static final int SFX_MINI_BOOST = 64;
     private static final int SFX_PAD_BOOST = 128;
     private static final int SFX_GO = 256;
+    private static final int SFX_LAUNCH_GOOD = 512;
+    private static final int SFX_LAUNCH_PERFECT = 1024;
 
     private static final float CRASH_SECONDS = 0.52f;
     private static final float BOOST_SECONDS = 1.05f;
@@ -78,6 +80,9 @@ public final class AudioEngine {
     private static final int MOD_PAINT_SAMPLES = (int) (0.30f * SAMPLE_RATE);
     private static final int MOD_SAVE_SAMPLES = (int) (0.42f * SAMPLE_RATE);
     private static final int WHOOSH_SAMPLES = (int) (0.34f * SAMPLE_RATE);
+    private static final int SHIFT_UP_SAMPLES = (int) (0.12f * SAMPLE_RATE);
+    private static final int SHIFT_DOWN_SAMPLES = (int) (0.14f * SAMPLE_RATE);
+    private static final int LAUNCH_SAMPLES = (int) (0.58f * SAMPLE_RATE);
 
     /** Two-note lap chime (A5 -> E6). */
     private static final float[] CHIME_HZ = {880.00f, 1318.51f};
@@ -117,14 +122,22 @@ public final class AudioEngine {
     private volatile boolean sfxModPaint;
     private volatile boolean sfxModSave;
     private volatile boolean sfxWhoosh;
+    private volatile boolean sfxShiftUp;
+    private volatile boolean sfxShiftDown;
+    private volatile boolean sfxLaunchPerfect;
+    private volatile boolean sfxLaunchGood;
     /** Countdown seconds; >0 during 3-2-1 countdown. */
     private volatile float countdown;
     /** Engine rpm 0..1 (pitch). */
     private volatile float rpm01;
     /** Speed in km/h (level of the engine + wind). */
     private volatile float speedKmh;
-    /** Drift intensity 0..1 (controls tyre screech/friction). */
+    /** Drift intensity / normalized drift angle 0..1 (controls tyre screech/friction). */
     private volatile float driftIntensity;
+    /** Active boost flag (adds high-velocity aero rush to wind noise). */
+    private volatile boolean boostActive;
+    /** Last observed transmission gear for shift SFX detection. */
+    private int lastGear = 1;
     /** 0 MENU, 1 PLAYING, 2 PAUSED, 3 RESULT, 4 WORKSHOP. */
     private volatile int state = 0;
     /** 0 ELECTRIC, 1 HYBRID, 2 PETROL (nativeCarDriveType()). */
@@ -212,9 +225,27 @@ public final class AudioEngine {
         speedKmh = Math.max(0f, kmh);
     }
 
-    /** Drift friction intensity, 0..1 (nativeDriftIntensity()). */
+    /** Drift friction intensity / normalized drift angle, 0..1 (nativeDriftIntensity()). */
     public void setDriftIntensity(float intensity) {
         driftIntensity = Math.max(0f, Math.min(1f, intensity));
+    }
+
+    /** Updates current transmission gear and triggers upshift/downshift audio on non-EV cars. */
+    public void setGear(int gear) {
+        final int clamped = Math.max(0, Math.min(6, gear));
+        if (state == 1 && countdown <= 0f && driveType != 0 && speedKmh > 18f) {
+            if (clamped > lastGear && lastGear >= 1) {
+                sfxShiftUp = true;
+            } else if (clamped < lastGear && clamped >= 1) {
+                sfxShiftDown = true;
+            }
+        }
+        lastGear = clamped;
+    }
+
+    /** Indicates whether nitro / pad / mini / launch boost is active (adds aero wind rush). */
+    public void setBoostActive(boolean active) {
+        boostActive = active;
     }
 
     /** Countdown seconds (nativeCountdown()); <= 0 once the race is running. */
@@ -246,6 +277,8 @@ public final class AudioEngine {
         if ((eventBits & SFX_FINISH) != 0) sfxFinish = true;
         if ((eventBits & SFX_TICK) != 0) sfxTick = true;
         if ((eventBits & SFX_GO) != 0) sfxGo = true;
+        if ((eventBits & SFX_LAUNCH_PERFECT) != 0) sfxLaunchPerfect = true;
+        else if ((eventBits & SFX_LAUNCH_GOOD) != 0) sfxLaunchGood = true;
     }
 
     /** Workshop mechanical part swap SFX (wrench click + crisp lock-in chime). */
@@ -324,18 +357,18 @@ public final class AudioEngine {
         float engLp = 0f;
         float engAmpSm = 0f;
 
-        // wind / road noise
+        // wind / road noise (cutoff dynamically follows vehicle speed & boost)
         float windLp = 0f;
+        float windHpPrev = 0f;
         float windAmpSm = 0f;
-        final float windLpCoef = onePole(WIND_LP_HZ);
 
-        // drift tyre screech / friction
+        // drift tyre screech / friction (angle-reactive pitch & harmonic resonance)
         float driftAmpSm = 0f;
         float driftLp = 0f;
         float driftHpPrev = 0f;
         double driftOsc1 = 0.0;
         double driftOsc2 = 0.0;
-        final float driftLpCoef = onePole(2200f);
+        double driftVibPhase = 0.0;
 
         // shared noise generator (xorshift32, allocation free)
         int rng = 0x1234567;
@@ -386,6 +419,19 @@ public final class AudioEngine {
         int whooshLeft = 0;
         float whooshLp = 0f;
         double whooshPhase = 0.0;
+
+        int shiftUpLeft = 0;
+        float shiftUpLp = 0f;
+        double shiftUpPhase = 0.0;
+
+        int shiftDownLeft = 0;
+        double shiftDownPhase = 0.0;
+
+        int launchLeft = 0;
+        boolean launchIsPerfect = false;
+        float launchLp = 0f;
+        double launchPhase1 = 0.0;
+        double launchPhase2 = 0.0;
 
         // procedural scene-reactive synthwave BGM state (zero heap allocation)
         int bgmSample = 0;
@@ -479,24 +525,62 @@ public final class AudioEngine {
                 whooshLp = 0f;
                 whooshPhase = 0.0;
             }
+            if (sfxShiftUp) {
+                sfxShiftUp = false;
+                shiftUpLeft = SHIFT_UP_SAMPLES;
+                shiftUpLp = 0f;
+                shiftUpPhase = 0.0;
+            }
+            if (sfxShiftDown) {
+                sfxShiftDown = false;
+                shiftDownLeft = SHIFT_DOWN_SAMPLES;
+                shiftDownPhase = 0.0;
+            }
+            if (sfxLaunchPerfect) {
+                sfxLaunchPerfect = false;
+                sfxLaunchGood = false;
+                launchLeft = LAUNCH_SAMPLES;
+                launchIsPerfect = true;
+                launchLp = 0f;
+                launchPhase1 = 0.0;
+                launchPhase2 = 0.0;
+            } else if (sfxLaunchGood) {
+                sfxLaunchGood = false;
+                launchLeft = (int) (LAUNCH_SAMPLES * 0.72f);
+                launchIsPerfect = false;
+                launchLp = 0f;
+                launchPhase1 = 0.0;
+                launchPhase2 = 0.0;
+            }
 
             // ---- per-block parameters ----
             final boolean playing = state == 1;
             final float rpm = rpm01;
             final float sp = Math.min(1f, speedKmh / 320f);
             final float cd = countdown;
+            final float drf = driftIntensity;
+            final boolean boostingNow = boostActive;
 
             // Respond to pre-rev during countdown as well as normal driving speed
             final float revBoost = (cd > 0f) ? (rpm * 0.55f) : (0.28f + 0.72f * sp);
             final float engTarget = playing ? ENGINE_AMP * revBoost : 0f;
-            final float windTarget = (playing && cd <= 0f) ? WIND_AMP * sp * sp : 0f;
-            final float driftTarget = (playing && cd <= 0f) ? DRIFT_AMP * driftIntensity : 0f;
+            // Speed-scaled wind noise with extra aero rush during boost
+            final float windBoostMul = boostingNow ? 1.38f : 1.0f;
+            final float windTarget = (playing && cd <= 0f) ? WIND_AMP * (0.18f * sp + 0.92f * sp * sp) * windBoostMul : 0f;
+            final float driftTarget = (playing && cd <= 0f) ? DRIFT_AMP * (0.25f * drf + 0.75f * drf * drf) : 0f;
 
             final int drv = driveType;
             final float driveLevel = DRIVE_LEVEL[drv];
             final float subMix = DRIVE_SUB[drv];
             final float noiseMix = DRIVE_NOISE[drv];
             final float driveLpCoef = onePole(DRIVE_LP_HZ[drv]);
+            // Dynamic wind cutoff sweeps from 400 Hz road rumble to 3300 Hz+ high-speed aero howl
+            final float windCutoffHz = Math.min(4400f, 400f + 2900f * sp * sp + (boostingNow ? 850f : 0f));
+            final float windLpCoef = onePole(windCutoffHz);
+            // Drift tyre filter & squeal pitch track drift angle + speed
+            final float driftLpCoef = onePole(1500f + 1600f * drf);
+            final float driftSquealMix = Math.max(0f, (drf - 0.18f) / 0.82f);
+
             engAmpSm += (engTarget * driveLevel - engAmpSm) * engAmpStep;
             windAmpSm += (windTarget - windAmpSm) * windAmpStep;
             driftAmpSm += (driftTarget - driftAmpSm) * driftAmpStep;
@@ -505,8 +589,9 @@ public final class AudioEngine {
                     * DRIVE_PITCH[drv];
             final double engInc = engFreq / SAMPLE_RATE;
             final double subInc = engFreq * 0.5 / SAMPLE_RATE;
-            final double driftInc1 = (820.0 + 180.0 * sp) / SAMPLE_RATE;
-            final double driftInc2 = (1240.0 + 220.0 * sp) / SAMPLE_RATE;
+            final double driftInc1 = (690.0 + 340.0 * drf + 160.0 * sp) / SAMPLE_RATE;
+            final double driftInc2 = (1080.0 + 480.0 * drf + 210.0 * sp) / SAMPLE_RATE;
+            final double driftVibInc = (14.0 + 18.0 * drf) / SAMPLE_RATE;
 
             final float sfxGain = enabled ? sfxVolume : 0f;
             final boolean isPausedState = (state == 2);
@@ -540,20 +625,24 @@ public final class AudioEngine {
                     final float sub = (float) (subPhase * 2.0 - 1.0);
                     final float raw = saw + sub * subMix + n * noiseMix;
                     engLp += (raw - engLp) * driveLpCoef;
-                    s += engLp * engAmpSm;
+                    // Subtle torque-cut dip during the first ~45ms of an upshift
+                    final float shiftDuck = (shiftUpLeft > SHIFT_UP_SAMPLES * 6 / 10) ? 0.58f : 1.0f;
+                    s += engLp * engAmpSm * shiftDuck;
                 }
 
-                // road / wind noise
+                // road / wind noise (band-shaped aero rush that brightens with speed)
                 if (windAmpSm > 0.0001f) {
                     rng ^= rng << 13;
                     rng ^= rng >>> 17;
                     rng ^= rng << 5;
                     final float n = (rng >> 8) * (1f / 8388608f);
-                    windLp += (n - windLp) * windLpCoef;
+                    final float windHp = n - windHpPrev * (0.25f + 0.45f * sp);
+                    windHpPrev = n;
+                    windLp += (windHp - windLp) * windLpCoef;
                     s += windLp * windAmpSm;
                 }
 
-                // drift tyre friction: band-shaped noise + soft dual-harmonic tyre squeal
+                // drift tyre friction: angle-reactive asphalt scrub + dual-harmonic rubber squeal
                 if (driftAmpSm > 0.0002f) {
                     rng ^= rng << 13;
                     rng ^= rng >>> 17;
@@ -563,13 +652,17 @@ public final class AudioEngine {
                     driftHpPrev = n;
                     driftLp += (hp - driftLp) * driftLpCoef;
 
-                    driftOsc1 += driftInc1;
+                    driftVibPhase += driftVibInc;
+                    if (driftVibPhase >= 1.0) driftVibPhase -= 1.0;
+                    final float vib = 1.0f + 0.025f * driftSquealMix * (float) Math.sin(driftVibPhase * TWO_PI);
+
+                    driftOsc1 += driftInc1 * vib;
                     if (driftOsc1 >= 1.0) driftOsc1 -= 1.0;
-                    driftOsc2 += driftInc2;
+                    driftOsc2 += driftInc2 * vib;
                     if (driftOsc2 >= 1.0) driftOsc2 -= 1.0;
-                    final float squeal = (float) Math.sin(driftOsc1 * TWO_PI) * 0.20f
-                            + (float) Math.sin(driftOsc2 * TWO_PI) * 0.10f;
-                    s += (driftLp * 0.95f + squeal) * driftAmpSm;
+                    final float squeal = ((float) Math.sin(driftOsc1 * TWO_PI) * 0.28f
+                            + (float) Math.sin(driftOsc2 * TWO_PI) * 0.14f) * driftSquealMix;
+                    s += (driftLp * 0.88f + squeal) * driftAmpSm;
                 }
 
                 // ---- crash: noise burst + falling thud ----
@@ -759,6 +852,53 @@ public final class AudioEngine {
                     if (whooshPhase >= 1.0) whooshPhase -= 1.0;
                     final float env = (float) Math.sin(Math.PI * t);
                     s += (whooshLp * 0.34f + (float) Math.sin(whooshPhase * TWO_PI) * 0.12f) * env;
+                }
+
+                // ---- gear upshift: crisp mechanical click + short turbo flutter ----
+                if (shiftUpLeft > 0) {
+                    shiftUpLeft--;
+                    final float t = 1f - shiftUpLeft / (float) SHIFT_UP_SAMPLES;
+                    rng ^= rng << 13;
+                    rng ^= rng >>> 17;
+                    rng ^= rng << 5;
+                    final float n = (rng >> 8) * (1f / 8388608f);
+                    shiftUpLp += (n - shiftUpLp) * 0.22f;
+                    final float flutter = 0.55f + 0.45f * (float) Math.sin(t * TWO_PI * 4.5f);
+                    shiftUpPhase += (460.0 - 210.0 * t) / SAMPLE_RATE;
+                    if (shiftUpPhase >= 1.0) shiftUpPhase -= 1.0;
+                    final float env = (1f - t) * (1f - t);
+                    s += (shiftUpLp * 0.22f * flutter + (float) Math.sin(shiftUpPhase * TWO_PI) * 0.10f) * env;
+                }
+
+                // ---- gear downshift: brief exhaust rev-match burble ----
+                if (shiftDownLeft > 0) {
+                    shiftDownLeft--;
+                    final float t = 1f - shiftDownLeft / (float) SHIFT_DOWN_SAMPLES;
+                    shiftDownPhase += (135.0 + 75.0 * (1f - t)) / SAMPLE_RATE;
+                    if (shiftDownPhase >= 1.0) shiftDownPhase -= 1.0;
+                    final float env = (float) Math.sin(Math.PI * t) * (1f - t * 0.4f);
+                    s += (float) Math.sin(shiftDownPhase * TWO_PI) * env * 0.16f;
+                }
+
+                // ---- countdown launch boost chord + turbo punch ----
+                if (launchLeft > 0) {
+                    launchLeft--;
+                    final float t = 1f - launchLeft / (float) LAUNCH_SAMPLES;
+                    rng ^= rng << 13;
+                    rng ^= rng >>> 17;
+                    rng ^= rng << 5;
+                    final float n = (rng >> 8) * (1f / 8388608f);
+                    launchLp += (n - launchLp) * (0.12f + 0.38f * t);
+                    final double baseHz = launchIsPerfect ? 340.0 : 280.0;
+                    launchPhase1 += (baseHz + 580.0 * t) / SAMPLE_RATE;
+                    if (launchPhase1 >= 1.0) launchPhase1 -= 1.0;
+                    launchPhase2 += (baseHz * 1.5 + 840.0 * t) / SAMPLE_RATE;
+                    if (launchPhase2 >= 1.0) launchPhase2 -= 1.0;
+                    final float env = (1f - t * 0.85f) * Math.min(1f, t * 16f);
+                    final float gain = launchIsPerfect ? 0.34f : 0.24f;
+                    s += ((float) Math.sin(launchPhase1 * TWO_PI) * 0.38f
+                            + (float) Math.sin(launchPhase2 * TWO_PI) * 0.24f
+                            + launchLp * 0.65f) * env * gain;
                 }
 
                 // scale SFX & engine voices by independent sfxGain

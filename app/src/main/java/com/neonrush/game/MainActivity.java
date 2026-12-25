@@ -8,6 +8,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.res.AssetManager;
+import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
@@ -32,9 +33,11 @@ import android.provider.Settings;
 import android.text.TextUtils;
 import android.util.DisplayMetrics;
 import android.util.TypedValue;
+import android.view.Display;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
+import android.view.Surface;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsetsController;
@@ -81,6 +84,11 @@ public class MainActivity extends Activity {
     static native float[] nativeControlTelemetry(); // atomic input + observed steering, for device regression tests
     public static native float nativeDriftIntensity();
     public static native int nativeBoostState();
+    public static native float nativePlayerSteer();
+    public static native int nativeLapDeltaMs();
+    public static native float[] nativeGhostPos();
+    public static native float[] nativeBoostPadMinimap();
+    public static native int[] nativeRaceStats();
     /** 0 MENU, 1 PLAYING, 2 PAUSED, 3 RESULT. */
     public static native int nativeState();
     public static native float nativeSpeedKmh();
@@ -158,6 +166,8 @@ public class MainActivity extends Activity {
     private static final int EVENT_MINI_BOOST = 64;
     private static final int EVENT_PAD_BOOST = 128;
     private static final int EVENT_GO = 256;
+    private static final int EVENT_LAUNCH_GOOD = 512;
+    private static final int EVENT_LAUNCH_PERFECT = 1024;
 
     private static final String PREFS_NAME = "apex";
     private static final String KEY_BEST = "bestLap";
@@ -202,10 +212,11 @@ public class MainActivity extends Activity {
             "images/track-circuit.jpg"
     };
     private static final String[] LOADING_TIPS = {
-            "提示：入弯按住「漂移」+ 转向快速集气，松开触发漂移小喷！",
-            "提示：氮气满槽一键点击即可触发锁存「超级大喷」！",
-            "提示：汽车工坊已收录小米 SU7、领克 08、法拉利 458、特斯拉 Model 3 与 Model Y，支持开关车门/前备箱/后备箱！",
-            "提示：新赛道「霓虹竞技场」含 6 处加速带，压过可获瞬时冲刺！"
+            "提示：设置中可切换「按键 / 陀螺仪 / 按键+陀螺仪」三种操控方式，并一键校准中立握姿！",
+            "提示：发车倒计时期间轻踩油门对准绿区转速，绿灯亮起即可触发「完美弹射起步」！",
+            "提示：入弯按住「漂移」+ 转向快速集气，松开触发漂移小喷，满槽一键释放超级大喷！",
+            "提示：小地图青绿圆点为加速带位置，蓝色光环为最佳圈幽灵进度，右上角实时显示圈速差值！",
+            "提示：汽车工坊已收录五款实车模型，支持轮毂/尾翼/霓虹底盘灯改装及开关车门交互！"
     };
 
     // Drive types (mirror nativeCarDrive()).
@@ -256,11 +267,24 @@ public class MainActivity extends Activity {
     private SeekBar settingsBgmSeek;
     private TextView settingsBgmVal;
     private final Button[] ctrlSizeButtons = new Button[3];
+    private final Button[] steerModeButtons = new Button[3];
+    private LinearLayout settingsGyroPanel;
+    private TextView settingsGyroStatusView;
+    private SeekBar settingsGyroSensSeek;
+    private TextView settingsGyroSensVal;
+    private SeekBar settingsGyroDeadzoneSeek;
+    private TextView settingsGyroDeadzoneVal;
+    private Button settingsGyroCalibrateBtn;
+    private Button settingsGyroResetBtn;
     private SeekBar settingsSteerSensSeek;
     private TextView settingsSteerSensVal;
     private Button settingsAutoThrottleToggle;
     private Button settingsHandToggle;
     private Button settingsFpsToggle;
+    private Button settingsHapticsToggle;
+
+    private TextView pauseInfoView;
+    private Button pauseCalibrateBtn;
 
     private ImageView menuBgView;
     private View menuScrimView;
@@ -301,6 +325,8 @@ public class MainActivity extends Activity {
     private TextView resultBest;
     private TextView resultLast;
     private TextView resultNewBest;
+    private TextView resultLapsView;
+    private TextView resultStatsView;
 
     // ------------------------------------------------------------ update state
     private UpdateManager updateManager;
@@ -330,6 +356,10 @@ public class MainActivity extends Activity {
     private int carInfoDrive = -1;      // last drive type pushed to HUD / audio (-1 = none)
     private int gameState = STATE_MENU;
     private AudioEngine audio;
+    private GyroSteeringController gyroController;
+    private HapticManager haptics;
+    private boolean activityResumed;
+    private boolean wasDriftingHaptic;
     private boolean initialLoadDismissed;
     private int loadingProgress = 18;
     private int lowFpsStreak;
@@ -386,6 +416,19 @@ public class MainActivity extends Activity {
 
         audio = new AudioEngine();
         audio.setDriveType(carDisplayDrive);   // apply the persisted car's voice
+        haptics = new HapticManager(this);
+        gyroController = new GyroSteeringController(this, (gyroSteer, relTiltDeg) -> {
+            if (gameState == STATE_PLAYING) {
+                pushControlsIfChanged(false);
+            }
+            if (isSettingsOpen()) {
+                updateGyroSettingsLiveLabel();
+            }
+        });
+        if (gameSettings.steerMode != GameSettings.STEER_MODE_BUTTONS && !gyroController.hasSensor()) {
+            gameSettings.steerMode = GameSettings.STEER_MODE_BUTTONS;
+            gameSettings.save(prefs);
+        }
         applySettingsEverywhere(false);
 
         // Push the stored best into native for the in-world display; repeated
@@ -409,13 +452,24 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        activityResumed = true;
         frameTimeNanos = 0L;          // restart the dt clock
         if (glView != null) glView.onResume();
         if (audio != null) audio.setLifecyclePaused(false);
+        syncGyroSensorState();
         setImmersive();
         if (awaitingInstallPermission) {
             handleReturnFromInstallPermission();
         }
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        if (gyroController != null) {
+            gyroController.updateSurfaceRotation(getDisplaySurfaceRotation());
+        }
+        setImmersive();
     }
 
     @Override
@@ -429,6 +483,9 @@ public class MainActivity extends Activity {
     @Override
     protected void onPause() {
         super.onPause();
+        activityResumed = false;
+        if (gyroController != null) gyroController.stop();
+        if (haptics != null) haptics.cancel();
         // Pause simulation & audio cleanly on background / incoming call / lock screen without losing progress.
         if (gameState == STATE_PLAYING) {
             try {
@@ -444,6 +501,9 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        activityResumed = false;
+        if (gyroController != null) gyroController.stop();
+        if (haptics != null) haptics.cancel();
         handler.removeCallbacks(pollRunnable);
         if (pendingHideLoading != null) {
             handler.removeCallbacks(pendingHideLoading);
@@ -575,15 +635,37 @@ public class MainActivity extends Activity {
             final float driftIntensity = nativeDriftIntensity();
             final int boostState = nativeBoostState();
             final float fps = nativeFps();
+            final float playerSteer = nativePlayerSteer();
+            final int lapDeltaMs = nativeLapDeltaMs();
 
             hudView.setFps(fps);
             hudView.setRaceData(nativeMode(), nativePosition(), nativeTotalCars(),
                     nativeLap(), nativeTotalLaps(), nativeLapTimeMs(), nativeBestLapMs(),
                     nativeLastLapMs(), nativeRaceTimeMs(), bestLap, kmh, gear, rpm, boost,
                     countdown, driftIntensity, boostState);
+            hudView.setLapDeltaMs(lapDeltaMs);
+            hudView.setSteeringTelemetry(
+                    gameSettings != null ? gameSettings.steerMode : GameSettings.STEER_MODE_BUTTONS,
+                    playerSteer,
+                    gyroController != null ? gyroController.getRelativeTiltDeg() : 0f,
+                    gameSettings != null ? gameSettings.gyroDeadzoneDeg : GameSettings.GYRO_DEADZONE_DEFAULT);
             raceControls.setCharge(boost);
             if (gameState == STATE_PLAYING) {
+                if (gyroController != null && gyroController.isActive()) {
+                    gyroController.updateSurfaceRotation(getDisplaySurfaceRotation());
+                }
                 pushMinimap();
+                // Graded haptic drift feedback (entry bite + soft periodic scrub during deep drifts)
+                final boolean driftingNow = (boostState & HudView.BOOST_DRIFTING) != 0;
+                if (haptics != null) {
+                    if (driftingNow && !wasDriftingHaptic) {
+                        haptics.onDriftEnter();
+                    } else if (driftingNow) {
+                        haptics.onDriftTick(driftIntensity);
+                    }
+                }
+                wasDriftingHaptic = driftingNow;
+
                 if (!lowFpsWarned && gameSettings != null
                         && gameSettings.qualityTier > GameSettings.QUALITY_LOW
                         && countdown <= 0f && fps > 1f && fps < 24f) {
@@ -596,21 +678,37 @@ public class MainActivity extends Activity {
                     lowFpsStreak = 0;
                 }
             } else {
+                wasDriftingHaptic = false;
                 lowFpsStreak = 0;
             }
 
             final int events = nativeConsumeEvents();
             if (events != 0) {
-                if ((events & EVENT_CRASH) != 0) hudView.flashCrash();
+                if ((events & EVENT_CRASH) != 0) {
+                    hudView.flashCrash();
+                    if (haptics != null) haptics.onCrash();
+                }
                 if ((events & EVENT_LAP) != 0) hudView.flashLap();
                 if ((events & EVENT_OFF_TRACK) != 0) hudView.flashOffTrack();
-                if ((events & EVENT_BOOST) != 0) {
+                if ((events & EVENT_FINISH) != 0) {
+                    if (haptics != null) haptics.onFinish();
+                }
+                if ((events & EVENT_LAUNCH_PERFECT) != 0) {
+                    hudView.showBoostCallout("完美弹射起步！", 0xFF28FF8A);
+                    if (haptics != null) haptics.onLaunchBoost(true);
+                } else if ((events & EVENT_LAUNCH_GOOD) != 0) {
+                    hudView.showBoostCallout("良好起步！", 0xFF00F0FF);
+                    if (haptics != null) haptics.onLaunchBoost(false);
+                } else if ((events & EVENT_BOOST) != 0) {
                     final boolean big = (boostState & HudView.BOOST_BIG_NITRO) != 0;
                     hudView.showBoostCallout(big ? "超级大喷！" : "氮气喷射！", big ? 0xFF00F5FF : 0xFF66EEFF);
+                    if (haptics != null) haptics.onNitroBoost(big);
                 } else if ((events & EVENT_PAD_BOOST) != 0) {
                     hudView.showBoostCallout("加速带冲刺！", 0xFF28FF9C);
+                    if (haptics != null) haptics.onPadBoost();
                 } else if ((events & EVENT_MINI_BOOST) != 0) {
                     hudView.showBoostCallout("漂移小喷！", 0xFFFFD84D);
+                    if (haptics != null) haptics.onMiniBoost();
                 }
                 if (audio != null) audio.trigger(events);
             }
@@ -618,7 +716,10 @@ public class MainActivity extends Activity {
             if (audio != null) {
                 audio.setRpm(rpm);
                 audio.setSpeed(kmh);
+                audio.setGear(gear);
                 audio.setDriftIntensity(driftIntensity);
+                audio.setBoostActive((boostState & (HudView.BOOST_MINI | HudView.BOOST_BIG_NITRO
+                        | HudView.BOOST_NITRO | HudView.BOOST_PAD | HudView.BOOST_LAUNCH)) != 0);
                 audio.setCountdown(countdown);
                 audio.setState(state);
             }
@@ -642,6 +743,16 @@ public class MainActivity extends Activity {
             nativeGetCars(carBuf);
             hudView.setCars(carBuf, cars);
         }
+        final float[] ghost = nativeGhostPos();
+        if (ghost != null && ghost.length >= 2) {
+            hudView.setGhostPos(ghost[0], ghost[1]);
+        } else {
+            hudView.setGhostPos(-1f, -1f);
+        }
+        final float[] pads = nativeBoostPadMinimap();
+        if (pads != null) {
+            hudView.setBoostPads(pads);
+        }
     }
 
     /** Re-reads the native state immediately so button presses feel instant. */
@@ -657,6 +768,7 @@ public class MainActivity extends Activity {
         clearControls();
         switch (state) {
             case STATE_RESULT -> captureResult();
+            case STATE_PAUSED -> updatePauseOverlayInfo();
             case STATE_MENU -> {
                 updateMenuBest();
                 if (pendingAutoUpdatePrompt && latestAvailableManifest != null) {
@@ -674,6 +786,7 @@ public class MainActivity extends Activity {
             default -> { /* nothing extra */ }
         }
         applyStateUi(state);
+        syncGyroSensorState();
         pushControlsIfChanged(true);
     }
 
@@ -811,6 +924,48 @@ public class MainActivity extends Activity {
         resultBest.setText("最佳圈速  " + HudView.formatTime(best));
         resultLast.setText("上一圈  " + HudView.formatTime(last));
         resultNewBest.setVisibility(newBest ? View.VISIBLE : View.GONE);
+
+        // Per-lap split breakdown & race telemetry stats (100% Chinese text)
+        int[] stats = null;
+        try {
+            stats = nativeRaceStats();
+        } catch (Throwable ignored) {
+        }
+        if (resultLapsView != null) {
+            if (stats != null && stats.length >= 5 && stats[4] > 0) {
+                final int lapCnt = Math.min(stats[4], stats.length - 5);
+                final StringBuilder sb = new StringBuilder();
+                int fastestLapMs = Integer.MAX_VALUE;
+                for (int i = 0; i < lapCnt; i++) {
+                    if (stats[5 + i] > 0 && stats[5 + i] < fastestLapMs) {
+                        fastestLapMs = stats[5 + i];
+                    }
+                }
+                for (int i = 0; i < lapCnt; i++) {
+                    if (i > 0) sb.append("   ");
+                    final int tMs = stats[5 + i];
+                    sb.append("第").append(i + 1).append("圈 ").append(HudView.formatTime(tMs));
+                    if (lapCnt > 1 && tMs == fastestLapMs) sb.append("★");
+                }
+                resultLapsView.setText(sb.toString());
+                resultLapsView.setVisibility(View.VISIBLE);
+            } else {
+                resultLapsView.setVisibility(View.GONE);
+            }
+        }
+        if (resultStatsView != null) {
+            if (stats != null && stats.length >= 4) {
+                final int maxKmh = Math.max(0, stats[0]);
+                final int drifts = Math.max(0, stats[1]);
+                final int minis = Math.max(0, stats[2]);
+                final String launchStr = stats[3] == 2 ? "完美弹射" : (stats[3] == 1 ? "良好起步" : "常规起步");
+                resultStatsView.setText("最高速 " + maxKmh + " 公里/时  ·  漂移 " + drifts
+                        + " 次  ·  小喷 " + minis + " 次  ·  " + launchStr);
+                resultStatsView.setVisibility(View.VISIBLE);
+            } else {
+                resultStatsView.setVisibility(View.GONE);
+            }
+        }
     }
 
     private void updateMenuBest() {
@@ -1015,6 +1170,12 @@ public class MainActivity extends Activity {
     private void applySettingsEverywhere(boolean persist) {
         if (gameSettings == null) return;
         gameSettings.sanitize();
+        if (gameSettings.steerMode != GameSettings.STEER_MODE_BUTTONS
+                && gyroController != null && !gyroController.hasSensor()) {
+            gameSettings.steerMode = GameSettings.STEER_MODE_BUTTONS;
+            persist = true;
+            Toast.makeText(this, "当前设备无陀螺仪/重力传感器，已自动回退为按键操控", Toast.LENGTH_SHORT).show();
+        }
         soundEnabled = gameSettings.sfxEnabled;
         if (persist) {
             gameSettings.save(prefs);
@@ -1023,10 +1184,22 @@ public class MainActivity extends Activity {
         if (raceControls != null) {
             raceControls.setSoundEnabled(soundEnabled);
             raceControls.applyLayoutSettings(gameSettings.controlSize, gameSettings.leftHandMode);
+            raceControls.setSteerMode(gameSettings.steerMode);
+            raceControls.setHapticsEnabled(gameSettings.hapticsEnabled);
         }
         if (hudView != null) {
             hudView.setShowFps(gameSettings.showFps);
             hudView.setControlSize(gameSettings.controlSize);
+            hudView.setLeftHandMode(gameSettings.leftHandMode);
+        }
+        if (haptics != null) {
+            haptics.setEnabled(gameSettings.hapticsEnabled);
+        }
+        if (gyroController != null) {
+            gyroController.setParams(
+                    gameSettings.gyroSensitivity,
+                    gameSettings.gyroDeadzoneDeg,
+                    gameSettings.gyroNeutralDeg);
         }
         if (audio != null) {
             audio.applySettings(gameSettings.sfxEnabled, gameSettings.sfxVolume,
@@ -1037,8 +1210,93 @@ public class MainActivity extends Activity {
             nativeSetSteerSensitivity(gameSettings.steerSensitivity);
         } catch (Throwable ignored) {
         }
+        syncGyroSensorState();
+        updatePauseOverlayInfo();
         updateMenuBackdropForQuality();
         refreshSettingsOverlayUi();
+    }
+
+    private boolean isSettingsOpen() {
+        return settingsOverlay != null && settingsOverlay.getVisibility() == View.VISIBLE;
+    }
+
+    @SuppressWarnings("deprecation")
+    private int getDisplaySurfaceRotation() {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                final Display d = getDisplay();
+                if (d != null) return d.getRotation();
+            }
+            final Display d = getWindowManager().getDefaultDisplay();
+            if (d != null) return d.getRotation();
+        } catch (Throwable ignored) {
+        }
+        return Surface.ROTATION_90;
+    }
+
+    private void syncGyroSensorState() {
+        if (gyroController == null || gameSettings == null) return;
+        final boolean needSensor = activityResumed
+                && gyroController.hasSensor()
+                && gameSettings.steerMode != GameSettings.STEER_MODE_BUTTONS
+                && (gameState == STATE_PLAYING || isSettingsOpen());
+        if (needSensor) {
+            gyroController.start(getDisplaySurfaceRotation());
+        } else {
+            gyroController.stop();
+        }
+    }
+
+    private void calibrateGyroNeutral(boolean showToast) {
+        if (gyroController == null || gameSettings == null) return;
+        if (!gyroController.hasSensor()) {
+            if (showToast) {
+                Toast.makeText(this, "当前设备未检测到陀螺仪/重力传感器", Toast.LENGTH_SHORT).show();
+            }
+            return;
+        }
+        final boolean wasActive = gyroController.isActive();
+        if (!wasActive) {
+            gyroController.start(getDisplaySurfaceRotation());
+        }
+        final float neutral = gyroController.calibrateNeutral();
+        gameSettings.gyroNeutralDeg = neutral;
+        gameSettings.save(prefs);
+        if (haptics != null) haptics.onButtonTap();
+        updateGyroSettingsLiveLabel();
+        if (showToast) {
+            Toast.makeText(this, "已将当前握持姿势设为中立", Toast.LENGTH_SHORT).show();
+        }
+        if (gameState == STATE_PLAYING) {
+            pushControlsIfChanged(true);
+        } else if (!wasActive && !isSettingsOpen()) {
+            gyroController.stop();
+        }
+    }
+
+    private void updatePauseOverlayInfo() {
+        if (pauseInfoView != null) {
+            try {
+                final int m = clamp(nativeMode(), 0, MODE_TITLES.length - 1);
+                final int t = clamp(selectedTrack, 0, TRACK_TITLES.length - 1);
+                final int lap = nativeLap();
+                final int totalLaps = nativeTotalLaps();
+                final int pos = nativePosition();
+                final int totalCars = nativeTotalCars();
+                final int timeMs = nativeRaceTimeMs();
+                final String posPart = (m == MODE_TIME_TRIAL)
+                        ? ("第 " + lap + "/" + totalLaps + " 圈")
+                        : ("第 " + pos + "/" + totalCars + " 名 · 第 " + lap + "/" + totalLaps + " 圈");
+                pauseInfoView.setText(TRACK_TITLES[t] + " · " + MODE_TITLES[m] + " · "
+                        + posPart + " · " + HudView.formatTime(timeMs));
+            } catch (Throwable ignored) {
+            }
+        }
+        if (pauseCalibrateBtn != null && gameSettings != null) {
+            final boolean showCal = gameSettings.steerMode != GameSettings.STEER_MODE_BUTTONS
+                    && gyroController != null && gyroController.hasSensor();
+            pauseCalibrateBtn.setVisibility(showCal ? View.VISIBLE : View.GONE);
+        }
     }
 
     /** Switches main menu between live 3D left-showcase (均衡/高清) and static image (流畅). */
@@ -1101,6 +1359,10 @@ public class MainActivity extends Activity {
                 refreshSettingsOverlayUi();
             }
             @Override public void onSoundToggleRequested() { toggleSound(); }
+            @Override public void onCalibrateRequested() { calibrateGyroNeutral(true); }
+            @Override public void onButtonTactile() {
+                if (haptics != null) haptics.onButtonTap();
+            }
         });
         raceControls.setAutoThrottle(prefs.getBoolean(KEY_AUTO_THROTTLE, false));
         raceControls.setSoundEnabled(soundEnabled);
@@ -1627,23 +1889,32 @@ public class MainActivity extends Activity {
     private FrameLayout buildPauseOverlay() {
         pauseOverlay = createOverlay(COLOR_SCRIM);
         final LinearLayout panel = createPanel();
+        panel.setPadding(dpi(30), dpi(18), dpi(30), dpi(18));
 
-        final TextView title = makeText("比赛已暂停", 34f, COLOR_WHITE, Typeface.DEFAULT_BOLD);
+        final TextView title = makeText("比赛已暂停", 28f, COLOR_WHITE, Typeface.DEFAULT_BOLD);
         panel.addView(title, centerLp(0));
+
+        pauseInfoView = makeText("", 11.5f, COLOR_CYAN, Typeface.DEFAULT_BOLD);
+        pauseInfoView.setGravity(Gravity.CENTER);
+        panel.addView(pauseInfoView, centerLp(6));
 
         panel.addView(makeButton("继续比赛", true, v -> {
             nativeResume();
             refreshState();
-        }), buttonLp(20));
+        }), buttonLp(14));
 
-        panel.addView(makeButton("重新开始", false, v -> restartRace()), buttonLp(10));
+        panel.addView(makeButton("重新开始", false, v -> restartRace()), buttonLp(8));
 
-        panel.addView(makeButton("游戏设置", false, v -> openSettingsOverlay()), buttonLp(10));
+        pauseCalibrateBtn = makeButton("校准陀螺仪中立", false, v -> calibrateGyroNeutral(true));
+        pauseCalibrateBtn.setVisibility(View.GONE);
+        panel.addView(pauseCalibrateBtn, buttonLp(8));
+
+        panel.addView(makeButton("游戏设置", false, v -> openSettingsOverlay()), buttonLp(8));
 
         panel.addView(makeButton("返回车库", false, v -> {
             nativeToMenu();
             refreshState();
-        }), buttonLp(10));
+        }), buttonLp(8));
 
         pauseOverlay.addView(panel, panelLp());
         return pauseOverlay;
@@ -1652,54 +1923,92 @@ public class MainActivity extends Activity {
     // ---- result -----------------------------------------------------------
     private FrameLayout buildResultOverlay() {
         resultOverlay = createOverlay(COLOR_SCRIM);
+        final DisplayMetrics dm = getResources().getDisplayMetrics();
+        final int maxPanelH = Math.max(dpi(260), dm.heightPixels - dpi(24));
+        final int panelW = Math.min(dpi(470), Math.max(dpi(320), dm.widthPixels - dpi(40)));
+
         final LinearLayout panel = createPanel();
+        panel.setPadding(dpi(24), dpi(16), dpi(24), dpi(16));
 
-        resultTitle = makeText("比赛完成", 28f, COLOR_WHITE, Typeface.DEFAULT_BOLD);
-        panel.addView(resultTitle, centerLp(0));
+        final ScrollView scroll = new ScrollView(this);
+        scroll.setVerticalScrollBarEnabled(false);
+        final LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setGravity(Gravity.CENTER_HORIZONTAL);
 
-        resultSubtitle = makeText("已完赛", 12f, COLOR_AMBER, Typeface.DEFAULT_BOLD);
-        panel.addView(resultSubtitle, centerLp(6));
+        resultTitle = makeText("比赛完成", 24f, COLOR_WHITE, Typeface.DEFAULT_BOLD);
+        content.addView(resultTitle, centerLp(0));
 
-        resultStars = makeText("★ ★ ★", 24f, 0xFFFFDF40, Typeface.DEFAULT_BOLD);
-        panel.addView(resultStars, centerLp(4));
+        resultSubtitle = makeText("已完赛", 11.5f, COLOR_AMBER, Typeface.DEFAULT_BOLD);
+        content.addView(resultSubtitle, centerLp(4));
 
-        resultPos = makeText("第 1 名", 42f, COLOR_WHITE, Typeface.DEFAULT_BOLD);
-        panel.addView(resultPos, centerLp(4));
+        resultStars = makeText("★ ★ ★", 22f, 0xFFFFDF40, Typeface.DEFAULT_BOLD);
+        content.addView(resultStars, centerLp(3));
 
-        resultTotal = makeText("总用时  --:--.---", 18f, COLOR_WHITE, Typeface.DEFAULT_BOLD);
-        panel.addView(resultTotal, centerLp(14));
+        resultPos = makeText("第 1 名", 36f, COLOR_WHITE, Typeface.DEFAULT_BOLD);
+        content.addView(resultPos, centerLp(2));
 
-        resultBest = makeText("最佳圈速  --:--.---", 14f, COLOR_AMBER, Typeface.DEFAULT_BOLD);
-        panel.addView(resultBest, centerLp(8));
+        resultTotal = makeText("总用时  --:--.---", 16f, COLOR_WHITE, Typeface.DEFAULT_BOLD);
+        content.addView(resultTotal, centerLp(10));
 
-        resultLast = makeText("上一圈  --:--.---", 13f, COLOR_GREY, Typeface.DEFAULT_BOLD);
-        panel.addView(resultLast, centerLp(6));
+        resultBest = makeText("最佳圈速  --:--.---", 13.5f, COLOR_AMBER, Typeface.DEFAULT_BOLD);
+        content.addView(resultBest, centerLp(5));
 
-        resultNewBest = makeText("刷新最佳圈速", 14f, COLOR_GREEN, Typeface.DEFAULT_BOLD);
+        resultLast = makeText("上一圈  --:--.---", 12.5f, COLOR_GREY, Typeface.DEFAULT_BOLD);
+        content.addView(resultLast, centerLp(4));
+
+        resultNewBest = makeText("刷新最佳圈速", 13.5f, COLOR_GREEN, Typeface.DEFAULT_BOLD);
         resultNewBest.setVisibility(View.GONE);
-        panel.addView(resultNewBest, centerLp(10));
+        content.addView(resultNewBest, centerLp(5));
+
+        // Per-lap breakdown & driving stats card (100% Chinese)
+        resultLapsView = makeText("", 11.5f, COLOR_CYAN, Typeface.DEFAULT_BOLD);
+        resultLapsView.setGravity(Gravity.CENTER);
+        resultLapsView.setPadding(dpi(10), dpi(6), dpi(10), dpi(6));
+        final GradientDrawable lapCardBg = new GradientDrawable();
+        lapCardBg.setColor(0x990A1426);
+        lapCardBg.setCornerRadius(dp(8f));
+        lapCardBg.setStroke(Math.max(1, dpi(1)), 0x5538B8E8);
+        resultLapsView.setBackground(lapCardBg);
+        resultLapsView.setVisibility(View.GONE);
+        content.addView(resultLapsView, centerLp(8));
+
+        resultStatsView = makeText("", 11.5f, COLOR_WHITE, Typeface.DEFAULT_BOLD);
+        resultStatsView.setGravity(Gravity.CENTER);
+        resultStatsView.setVisibility(View.GONE);
+        content.addView(resultStatsView, centerLp(6));
+
+        scroll.addView(content, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT));
+        panel.addView(scroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         final LinearLayout buttons = new LinearLayout(this);
         buttons.setOrientation(LinearLayout.HORIZONTAL);
         buttons.setGravity(Gravity.CENTER_HORIZONTAL);
 
         final Button retry = makeButton("再战一场", true, v -> restartRace());
-        buttons.addView(retry, new LinearLayout.LayoutParams(dpi(170), dpi(50)));
+        buttons.addView(retry, new LinearLayout.LayoutParams(dpi(164), dpi(48)));
 
         final Button menu = makeButton("返回车库", false, v -> {
             nativeToMenu();
             refreshState();
         });
-        final LinearLayout.LayoutParams menuLp = new LinearLayout.LayoutParams(dpi(170), dpi(50));
+        final LinearLayout.LayoutParams menuLp = new LinearLayout.LayoutParams(dpi(164), dpi(48));
         menuLp.leftMargin = dpi(14);
         buttons.addView(menu, menuLp);
 
         final LinearLayout.LayoutParams buttonsLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        buttonsLp.topMargin = dpi(20);
+        buttonsLp.topMargin = dpi(14);
         panel.addView(buttons, buttonsLp);
 
-        resultOverlay.addView(panel, panelLp());
+        final FrameLayout.LayoutParams resPanelLp = new FrameLayout.LayoutParams(
+                panelW, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER);
+        panel.setMinimumWidth(panelW);
+        scroll.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Math.min(maxPanelH - dpi(96), dpi(265))));
+        resultOverlay.addView(panel, resPanelLp);
         return resultOverlay;
     }
 
@@ -1832,8 +2141,140 @@ public class MainActivity extends Activity {
         bgmRowLp.topMargin = dpi(6);
         body.addView(bgmRow, bgmRowLp);
 
-        // 3. 操作布局（按键大小 / 左右手 / 帧率显示）
-        body.addView(makeSectionLabel("操作按键大小与布局"), wrapLp(12));
+        // 3. 操控方式（按键 / 陀螺仪 / 按键+陀螺仪）与陀螺仪设置
+        body.addView(makeSectionLabel("转向操控方式"), wrapLp(12));
+        final LinearLayout modeRow = new LinearLayout(this);
+        modeRow.setOrientation(LinearLayout.HORIZONTAL);
+        for (int i = 0; i < GameSettings.STEER_MODE_LABELS.length; i++) {
+            final int modeIdx = i;
+            final Button b = makeButton(GameSettings.STEER_MODE_LABELS[i], false, v -> {
+                if (modeIdx != GameSettings.STEER_MODE_BUTTONS
+                        && gyroController != null && !gyroController.hasSensor()) {
+                    Toast.makeText(this, "当前设备未检测到陀螺仪/重力传感器，已保持按键操控", Toast.LENGTH_SHORT).show();
+                    gameSettings.steerMode = GameSettings.STEER_MODE_BUTTONS;
+                } else {
+                    gameSettings.steerMode = modeIdx;
+                }
+                applySettingsEverywhere(true);
+            });
+            b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+            b.setPadding(dpi(6), dpi(4), dpi(6), dpi(4));
+            steerModeButtons[i] = b;
+            final LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dpi(48), 1f);
+            if (i > 0) lp.leftMargin = dpi(8);
+            modeRow.addView(b, lp);
+        }
+        final LinearLayout.LayoutParams modeRowLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        modeRowLp.topMargin = dpi(6);
+        body.addView(modeRow, modeRowLp);
+
+        settingsGyroPanel = new LinearLayout(this);
+        settingsGyroPanel.setOrientation(LinearLayout.VERTICAL);
+        settingsGyroPanel.setPadding(dpi(10), dpi(8), dpi(10), dpi(8));
+        final GradientDrawable gyroPanelBg = new GradientDrawable();
+        gyroPanelBg.setColor(0x99091326);
+        gyroPanelBg.setCornerRadius(dp(10f));
+        gyroPanelBg.setStroke(Math.max(1, dpi(1)), 0x6638B8E8);
+        settingsGyroPanel.setBackground(gyroPanelBg);
+
+        settingsGyroStatusView = makeText("传感器：等待检测", 11f, COLOR_CYAN, Typeface.DEFAULT_BOLD);
+        settingsGyroPanel.addView(settingsGyroStatusView, wrapLp(0));
+
+        // 陀螺仪灵敏度滑杆（50% ~ 200%）
+        final LinearLayout gSensRow = new LinearLayout(this);
+        gSensRow.setOrientation(LinearLayout.HORIZONTAL);
+        gSensRow.setGravity(Gravity.CENTER_VERTICAL);
+        gSensRow.addView(makeText("陀螺仪灵敏度", 12f, COLOR_WHITE, Typeface.DEFAULT_BOLD),
+                new LinearLayout.LayoutParams(dpi(96), ViewGroup.LayoutParams.WRAP_CONTENT));
+        settingsGyroSensSeek = new SeekBar(this);
+        settingsGyroSensSeek.setMax(150); // 0..150 -> 50%..200%
+        settingsGyroSensSeek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar sb, int progress, boolean fromUser) {
+                if (fromUser && gameSettings != null) {
+                    gameSettings.gyroSensitivity = (50 + progress) / 100f;
+                    applySettingsEverywhere(false);
+                }
+            }
+            @Override public void onStartTrackingTouch(SeekBar sb) {}
+            @Override public void onStopTrackingTouch(SeekBar sb) {
+                if (gameSettings != null) gameSettings.save(prefs);
+            }
+        });
+        final LinearLayout.LayoutParams gSensSeekLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        gSensSeekLp.leftMargin = dpi(8);
+        gSensRow.addView(settingsGyroSensSeek, gSensSeekLp);
+        settingsGyroSensVal = makeText("100%", 12f, COLOR_WHITE, Typeface.MONOSPACE);
+        settingsGyroSensVal.setGravity(Gravity.END);
+        gSensRow.addView(settingsGyroSensVal, new LinearLayout.LayoutParams(dpi(48), ViewGroup.LayoutParams.WRAP_CONTENT));
+        final LinearLayout.LayoutParams gSensRowLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        gSensRowLp.topMargin = dpi(6);
+        settingsGyroPanel.addView(gSensRow, gSensRowLp);
+
+        // 陀螺仪死区滑杆（1.0° ~ 10.0°，步进 0.5°）
+        final LinearLayout gDzRow = new LinearLayout(this);
+        gDzRow.setOrientation(LinearLayout.HORIZONTAL);
+        gDzRow.setGravity(Gravity.CENTER_VERTICAL);
+        gDzRow.addView(makeText("陀螺仪死区", 12f, COLOR_WHITE, Typeface.DEFAULT_BOLD),
+                new LinearLayout.LayoutParams(dpi(96), ViewGroup.LayoutParams.WRAP_CONTENT));
+        settingsGyroDeadzoneSeek = new SeekBar(this);
+        settingsGyroDeadzoneSeek.setMax(18); // 0..18 -> 1.0°..10.0° (0.5° step)
+        settingsGyroDeadzoneSeek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar sb, int progress, boolean fromUser) {
+                if (fromUser && gameSettings != null) {
+                    gameSettings.gyroDeadzoneDeg = 1.0f + progress * 0.5f;
+                    applySettingsEverywhere(false);
+                }
+            }
+            @Override public void onStartTrackingTouch(SeekBar sb) {}
+            @Override public void onStopTrackingTouch(SeekBar sb) {
+                if (gameSettings != null) gameSettings.save(prefs);
+            }
+        });
+        final LinearLayout.LayoutParams gDzSeekLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        gDzSeekLp.leftMargin = dpi(8);
+        gDzRow.addView(settingsGyroDeadzoneSeek, gDzSeekLp);
+        settingsGyroDeadzoneVal = makeText("3.5°", 12f, COLOR_WHITE, Typeface.MONOSPACE);
+        settingsGyroDeadzoneVal.setGravity(Gravity.END);
+        gDzRow.addView(settingsGyroDeadzoneVal, new LinearLayout.LayoutParams(dpi(48), ViewGroup.LayoutParams.WRAP_CONTENT));
+        final LinearLayout.LayoutParams gDzRowLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        gDzRowLp.topMargin = dpi(6);
+        settingsGyroPanel.addView(gDzRow, gDzRowLp);
+
+        // 校准按钮行
+        final LinearLayout gCalRow = new LinearLayout(this);
+        gCalRow.setOrientation(LinearLayout.HORIZONTAL);
+        settingsGyroCalibrateBtn = makeButton("校准当前握持姿势为中立", true, v -> calibrateGyroNeutral(true));
+        settingsGyroCalibrateBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        settingsGyroCalibrateBtn.setPadding(dpi(8), dpi(4), dpi(8), dpi(4));
+        gCalRow.addView(settingsGyroCalibrateBtn, new LinearLayout.LayoutParams(0, dpi(48), 1.6f));
+
+        settingsGyroResetBtn = makeButton("重置水平", false, v -> {
+            if (gameSettings != null) {
+                gameSettings.gyroNeutralDeg = 0f;
+                applySettingsEverywhere(true);
+                Toast.makeText(this, "已重置为标准水平中立", Toast.LENGTH_SHORT).show();
+            }
+        });
+        settingsGyroResetBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        settingsGyroResetBtn.setPadding(dpi(8), dpi(4), dpi(8), dpi(4));
+        final LinearLayout.LayoutParams gResetLp = new LinearLayout.LayoutParams(0, dpi(48), 1f);
+        gResetLp.leftMargin = dpi(8);
+        gCalRow.addView(settingsGyroResetBtn, gResetLp);
+        final LinearLayout.LayoutParams gCalRowLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        gCalRowLp.topMargin = dpi(8);
+        settingsGyroPanel.addView(gCalRow, gCalRowLp);
+
+        final LinearLayout.LayoutParams gyroPanelLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        gyroPanelLp.topMargin = dpi(8);
+        body.addView(settingsGyroPanel, gyroPanelLp);
+
+        // 4. 操作按键大小、转向灵敏度与震动反馈
+        body.addView(makeSectionLabel("操作按键大小与手感"), wrapLp(12));
         final LinearLayout szRow = new LinearLayout(this);
         szRow.setOrientation(LinearLayout.HORIZONTAL);
         for (int i = 0; i < GameSettings.CTRL_SIZE_LABELS.length; i++) {
@@ -1924,6 +2365,20 @@ public class MainActivity extends Activity {
         extraRowLp.topMargin = dpi(8);
         body.addView(extraRow, extraRowLp);
 
+        settingsHapticsToggle = makeButton("震动反馈：开", false, v -> {
+            gameSettings.hapticsEnabled = !gameSettings.hapticsEnabled;
+            applySettingsEverywhere(true);
+            if (gameSettings.hapticsEnabled && haptics != null) {
+                haptics.onMiniBoost();
+            }
+        });
+        settingsHapticsToggle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        settingsHapticsToggle.setPadding(dpi(8), dpi(4), dpi(8), dpi(4));
+        final LinearLayout.LayoutParams hapLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dpi(48));
+        hapLp.topMargin = dpi(8);
+        body.addView(settingsHapticsToggle, hapLp);
+
         scroll.addView(body, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT));
         final LinearLayout.LayoutParams scrollLp = new LinearLayout.LayoutParams(
@@ -1940,11 +2395,29 @@ public class MainActivity extends Activity {
     private void openSettingsOverlay() {
         refreshSettingsOverlayUi();
         setOverlayVisibleAnimated(settingsOverlay, true);
+        syncGyroSensorState();
     }
 
     private void closeSettingsOverlay() {
         setOverlayVisibleAnimated(settingsOverlay, false);
+        syncGyroSensorState();
         setImmersive();
+    }
+
+    private void updateGyroSettingsLiveLabel() {
+        if (settingsGyroStatusView == null || gameSettings == null) return;
+        final boolean hasSensor = gyroController != null && gyroController.hasSensor();
+        if (!hasSensor) {
+            settingsGyroStatusView.setText("未检测到陀螺仪/重力传感器 · 仅可使用按键操控");
+            settingsGyroStatusView.setTextColor(COLOR_AMBER);
+            return;
+        }
+        final String src = gyroController.getSensorSourceLabel();
+        final float relDeg = gyroController.isActive() ? gyroController.getRelativeTiltDeg() : 0f;
+        final String neutralTxt = String.format(java.util.Locale.CHINA, "%.1f°", gameSettings.gyroNeutralDeg);
+        final String relTxt = String.format(java.util.Locale.CHINA, "%+.1f°", relDeg);
+        settingsGyroStatusView.setText("传感：" + src + " · 当前倾角 " + relTxt + " · 中立偏移 " + neutralTxt);
+        settingsGyroStatusView.setTextColor(COLOR_CYAN);
     }
 
     private void refreshSettingsOverlayUi() {
@@ -1975,6 +2448,32 @@ public class MainActivity extends Activity {
             if (settingsBgmSeek.getProgress() != p) settingsBgmSeek.setProgress(p);
             if (settingsBgmVal != null) settingsBgmVal.setText(p + "%");
         }
+        final boolean hasSensor = gyroController != null && gyroController.hasSensor();
+        for (int i = 0; i < steerModeButtons.length; i++) {
+            if (steerModeButtons[i] == null) continue;
+            final boolean sel = (i == gameSettings.steerMode);
+            steerModeButtons[i].setBackground(buttonBackground(sel));
+            steerModeButtons[i].setTextColor(sel ? COLOR_WHITE : COLOR_GREY);
+            steerModeButtons[i].setAlpha((i != GameSettings.STEER_MODE_BUTTONS && !hasSensor) ? 0.45f : 1f);
+        }
+        if (settingsGyroPanel != null) {
+            final boolean gyroSelected = gameSettings.steerMode != GameSettings.STEER_MODE_BUTTONS;
+            settingsGyroPanel.setVisibility(gyroSelected ? View.VISIBLE : View.GONE);
+        }
+        updateGyroSettingsLiveLabel();
+        if (settingsGyroSensSeek != null) {
+            final int pct = Math.round(gameSettings.gyroSensitivity * 100f);
+            final int p = Math.max(0, Math.min(150, pct - 50));
+            if (settingsGyroSensSeek.getProgress() != p) settingsGyroSensSeek.setProgress(p);
+            if (settingsGyroSensVal != null) settingsGyroSensVal.setText((50 + p) + "%");
+        }
+        if (settingsGyroDeadzoneSeek != null) {
+            final int p = Math.max(0, Math.min(18, Math.round((gameSettings.gyroDeadzoneDeg - 1.0f) * 2.0f)));
+            if (settingsGyroDeadzoneSeek.getProgress() != p) settingsGyroDeadzoneSeek.setProgress(p);
+            if (settingsGyroDeadzoneVal != null) {
+                settingsGyroDeadzoneVal.setText(String.format(java.util.Locale.CHINA, "%.1f°", 1.0f + p * 0.5f));
+            }
+        }
         for (int i = 0; i < ctrlSizeButtons.length; i++) {
             final boolean sel = (i == gameSettings.controlSize);
             ctrlSizeButtons[i].setBackground(buttonBackground(sel));
@@ -1998,6 +2497,10 @@ public class MainActivity extends Activity {
         if (settingsFpsToggle != null) {
             settingsFpsToggle.setText(gameSettings.showFps ? "帧率：开" : "帧率：关");
             settingsFpsToggle.setBackground(buttonBackground(gameSettings.showFps));
+        }
+        if (settingsHapticsToggle != null) {
+            settingsHapticsToggle.setText(gameSettings.hapticsEnabled ? "震动反馈：开（漂移/撞墙/小喷/加速带分级震动）" : "震动反馈：关");
+            settingsHapticsToggle.setBackground(buttonBackground(gameSettings.hapticsEnabled));
         }
     }
 
@@ -3144,8 +3647,13 @@ public class MainActivity extends Activity {
 
     private void pushControlsIfChanged(boolean force) {
         if (clearingControls || gameState != STATE_PLAYING || raceControls == null) return;
-        final float steer = Math.max(-1f, Math.min(1f, raceControls.steering()
-                + (keyRight ? 1f : 0f) - (keyLeft ? 1f : 0f)));
+        final float touchSteer = raceControls.steering();
+        final float keySteer = (keyRight ? 1f : 0f) - (keyLeft ? 1f : 0f);
+        final float gyroSteer = (gyroController != null && gyroController.isActive())
+                ? gyroController.getSteering()
+                : 0f;
+        final int steerMode = gameSettings != null ? gameSettings.steerMode : GameSettings.STEER_MODE_BUTTONS;
+        final float steer = GyroSteeringMath.combineSteering(steerMode, touchSteer, keySteer, gyroSteer);
         final boolean brake = raceControls.braking() || keyBrake;
         final boolean boost = !brake && (raceControls.boosting() || keyBoost);
         final boolean drift = !brake && (raceControls.drifting() || keyDrift);

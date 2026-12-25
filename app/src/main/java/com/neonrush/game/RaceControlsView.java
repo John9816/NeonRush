@@ -22,26 +22,31 @@ public final class RaceControlsView extends FrameLayout {
         void onPauseRequested();
         void onAutoThrottleChanged(boolean enabled);
         default void onSoundToggleRequested() {}
+        default void onCalibrateRequested() {}
+        default void onButtonTactile() {}
     }
 
     private static final float REST_ALPHA = 0.80f;
+    private static final float HYBRID_STEER_ALPHA = 0.58f;
     private static final float GAS_AUTO_ALPHA = 0.52f;
     private static final float BOOST_EMPTY_ALPHA = 0.56f;
 
     private final Listener listener;
     private final HoldButton left, right, gas, brake, boost, drift;
     private final HoldButton[] driveButtons;
-    private final Button pause, assist, mute;
+    private final Button pause, assist, mute, calibrate;
     private final Button[] utilButtons;
     private final TextView hint;
     private final TouchControlState touchState = new TouchControlState();
 
-    // Independent pointer tracking for top utility buttons so tapping Pause/Auto/Mute
+    // Independent pointer tracking for top utility buttons so tapping Pause/Auto/Mute/Calibrate
     // while holding Gas or Steering never drops either input.
-    private final int[] utilPointer = { -1, -1, -1 };
+    private final int[] utilPointer = { -1, -1, -1, -1 };
 
     private boolean autoThrottle;
     private boolean soundEnabled = true;
+    private boolean hapticsEnabled = true;
+    private int steerMode = GameSettings.STEER_MODE_BUTTONS;
     private int controlSize = GameSettings.CTRL_SIZE_NORMAL;
     private boolean leftHandMode = false;
     private float charge = -1f;
@@ -72,10 +77,13 @@ public final class RaceControlsView extends FrameLayout {
         });
         mute = button("声音 开", "切换音效开关", 0xFF79D8FF);
         mute.setOnClickListener(v -> listener.onSoundToggleRequested());
-        utilButtons = new Button[] { pause, assist, mute };
+        calibrate = button("校准", "以当前握持姿势校准陀螺仪中立", 0xFF46E8A4);
+        calibrate.setOnClickListener(v -> listener.onCalibrateRequested());
+        calibrate.setVisibility(INVISIBLE);
+        utilButtons = new Button[] { pause, assist, mute, calibrate };
 
         hint = new TextView(context);
-        hint.setText("◀ ▶ 支持滑动切向 · 漂移+转向集气 · 松漂小喷 · 满槽大喷");
+        hint.setText("◀ ▶ 支持滑动切向 · 漂移+转向集气 · 倒计时绿区弹射起步");
         hint.setTextSize(12);
         hint.setTextColor(0xFFF2F4F7);
         hint.setGravity(Gravity.CENTER);
@@ -193,7 +201,11 @@ public final class RaceControlsView extends FrameLayout {
     private void syncTouchRects() {
         for (int i = 0; i < driveButtons.length; i++) {
             HoldButton b = driveButtons[i];
-            touchState.setButtonRect(i, b.getLeft(), b.getTop(), b.getRight(), b.getBottom());
+            if (b.getVisibility() == VISIBLE) {
+                touchState.setButtonRect(i, b.getLeft(), b.getTop(), b.getRight(), b.getBottom());
+            } else {
+                touchState.setButtonRect(i, 0f, 0f, 0f, 0f);
+            }
         }
     }
 
@@ -204,6 +216,37 @@ public final class RaceControlsView extends FrameLayout {
         if (layoutWidth > 0 && layoutHeight > 0) {
             configureLayout(layoutWidth, layoutHeight);
             requestLayout();
+        }
+    }
+
+    public void setSteerMode(int mode) {
+        if (steerMode == mode) return;
+        steerMode = mode;
+        final boolean showSteerPads = (mode != GameSettings.STEER_MODE_GYRO);
+        final boolean showCalibrate = (mode != GameSettings.STEER_MODE_BUTTONS);
+        left.setVisibility(showSteerPads ? VISIBLE : INVISIBLE);
+        right.setVisibility(showSteerPads ? VISIBLE : INVISIBLE);
+        calibrate.setVisibility(showCalibrate ? VISIBLE : INVISIBLE);
+        if (!showSteerPads) {
+            touchState.clearAll();
+        }
+        updateHintText();
+        syncTouchRects();
+        syncButtonVisuals();
+        listener.onControlsChanged();
+    }
+
+    public void setHapticsEnabled(boolean enabled) {
+        this.hapticsEnabled = enabled;
+    }
+
+    private void updateHintText() {
+        if (steerMode == GameSettings.STEER_MODE_GYRO) {
+            hint.setText("倾斜机身转向 · 点上方「校准」设为中立 · 倒计时绿区弹射起步");
+        } else if (steerMode == GameSettings.STEER_MODE_HYBRID) {
+            hint.setText("倾斜机身辅助转向 + 按键急弯控制 · 点上方「校准」重设中立");
+        } else {
+            hint.setText("◀ ▶ 支持滑动切向 · 漂移+转向集气 · 倒计时绿区弹射起步");
         }
     }
 
@@ -254,18 +297,26 @@ public final class RaceControlsView extends FrameLayout {
             place(right, steerRightX, steerY, colW, steerH);
         }
 
-        // Top-center utility bar: pause | auto-throttle | sound
+        // Top-center utility bar: pause | auto-throttle | sound | calibrate (gyro/hybrid)
         int top = Math.max(dp(10), Math.round(h * 0.035f));
-        int toolsX = Math.round(w * 0.25f);
-        int availW = Math.max(dp(220), Math.round(w * 0.47f));
-        int pauseW = dp(64);
-        int muteW = dp(74);
-        int assistW = Math.min(dp(108), Math.max(dp(72), availW - pauseW - muteW - 2 * gap));
-        place(pause, toolsX, top, pauseW, dp(48));
-        place(assist, toolsX + pauseW + gap, top, assistW, dp(48));
-        place(mute, toolsX + pauseW + gap + assistW + gap, top, muteW, dp(48));
+        int utilGap = dp(6);
+        int toolsX = Math.round(w * 0.24f);
+        int availW = Math.max(dp(220), Math.round(w * 0.50f));
+        int pauseW = dp(60);
+        int muteW = dp(68);
+        int calW = dp(58);
+        int assistW = Math.min(dp(104), Math.max(dp(72), availW - pauseW - muteW - calW - 3 * utilGap));
+        int xCur = toolsX;
+        place(pause, xCur, top, pauseW, dp(48));
+        xCur += pauseW + utilGap;
+        place(assist, xCur, top, assistW, dp(48));
+        xCur += assistW + utilGap;
+        place(mute, xCur, top, muteW, dp(48));
+        xCur += muteW + utilGap;
+        int clampedCalW = Math.max(dp(48), Math.min(calW, Math.max(dp(48), w - pad - xCur)));
+        place(calibrate, Math.min(xCur, w - pad - clampedCalW), top, clampedCalW, dp(48));
 
-        int hintW = Math.min(Math.round(w * 0.52f), w - 2 * pad);
+        int hintW = Math.min(Math.round(w * 0.54f), w - 2 * pad);
         place(hint, (w - hintW) / 2, Math.round(h * 0.20f), hintW, dp(34));
     }
 
@@ -312,7 +363,7 @@ public final class RaceControlsView extends FrameLayout {
                 int claimed = touchState.onPointerDown(ptrId, x, y);
                 if (claimed != TouchControlState.BTN_NONE) {
                     changed = true;
-                    performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+                    triggerTactileFeedback();
                 }
                 if (changed) {
                     syncButtonVisuals();
@@ -349,7 +400,7 @@ public final class RaceControlsView extends FrameLayout {
                     }
                 }
                 if (steerSwitched) {
-                    performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+                    triggerTactileFeedback();
                 }
                 if (changed) {
                     syncButtonVisuals();
@@ -431,6 +482,12 @@ public final class RaceControlsView extends FrameLayout {
         }
     }
 
+    private void triggerTactileFeedback() {
+        if (!hapticsEnabled) return;
+        performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+        listener.onButtonTactile();
+    }
+
     private void syncButtonVisuals() {
         for (int i = 0; i < driveButtons.length; i++) {
             final HoldButton b = driveButtons[i];
@@ -439,7 +496,10 @@ public final class RaceControlsView extends FrameLayout {
             b.setScaleX(held ? 0.92f : 1f);
             b.setScaleY(held ? 0.92f : 1f);
             float restAlpha = REST_ALPHA;
-            if (i == TouchControlState.BTN_GAS && autoThrottle) {
+            if ((i == TouchControlState.BTN_LEFT || i == TouchControlState.BTN_RIGHT)
+                    && steerMode == GameSettings.STEER_MODE_HYBRID) {
+                restAlpha = HYBRID_STEER_ALPHA;
+            } else if (i == TouchControlState.BTN_GAS && autoThrottle) {
                 restAlpha = GAS_AUTO_ALPHA;
             } else if (i == TouchControlState.BTN_BOOST) {
                 restAlpha = charge >= 0.94f ? 1.0f : (charge > 0.05f ? 0.88f : BOOST_EMPTY_ALPHA);
