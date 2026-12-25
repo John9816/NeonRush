@@ -15,6 +15,7 @@
 #include "carasset.h"
 #include "raceinput.h"
 #include "racemechanics.h"
+#include "dynamics.h"
 #include "font.h"
 #include "citylayout.h"
 #include "workshop.h"
@@ -45,6 +46,7 @@ enum Events {
     EV_LAUNCH_PERFECT = 1024,
     EV_HARD_HIT = 2048,
     EV_CHECKPOINT = 4096,
+    EV_LANDING = 8192,
 };
 
 inline constexpr float PI = 3.14159265358979f;
@@ -127,6 +129,8 @@ struct Car {
     float bodyPitch = 0.f;   // damped longitudinal pitch dive/squat (rad)
     float visY = 0.f;        // smoothed suspension vertical offset
     float prevSpeed = 0.f;
+    RaceMech::Dynamics dynamics{};
+    RaceMech::LaunchArc launchArc{};
 };
 
 struct Popup { float x, y, t, life; Color c; float cell; char txt[32]; };

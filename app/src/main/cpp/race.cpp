@@ -25,6 +25,8 @@ void Game::setupGrid() {
         c.lineOffset = (i == 0) ? 0.f : ((i % 2) ? 1.6f : -1.6f);
         c.lap = 0; c.bestLap = 0; c.lastLap = 0; c.finished = false; c.out = false;
         c.boostCharge = 0.5f;
+        c.dynamics = RaceMech::Dynamics{};
+        c.launchArc = RaceMech::LaunchArc{};
     }
     if (Challenge::solo(mode)) { for (int i = 1; i < n; i++) cars[i].out = true; playerIdx = 0; }
     else { playerIdx = 0; }
@@ -192,6 +194,7 @@ void Game::stepRacePhysics(float dt) {
         c.launchBoostTimer = std::max(0.f, c.launchBoostTimer - dt);
         c.boostSurgeTimer = std::max(0.f, c.boostSurgeTimer - dt);
         c.crashCooldown = std::max(0.f, c.crashCooldown - dt);
+        if (c.brake > 0.1f) c.launchArc.eligible = false;
         if (c.brake > 0.1f) {
             c.launchBoostTimer = c.padBoostTimer = c.boostSurgeTimer = 0.f;
         }
@@ -247,6 +250,7 @@ void Game::stepRacePhysics(float dt) {
                 c.s, c.lat, c.prevS, track.length, boostPads, c.padCooldown);
         if (padIdx >= 0 && c.brake <= 0.1f && c.speed > 0.f) {
             c.padBoostTimer = 1.25f;
+            if (boostPads[size_t(padIdx)].ramp) c.launchArc.launch(c.speed);
             c.padCooldown = 1.0f;
             c.boostSurgeTimer = std::max(c.boostSurgeTimer, 0.26f);
             c.boostCharge = std::min(1.f, c.boostCharge + 0.10f);
@@ -370,7 +374,11 @@ void Game::integrate(Car& c, float dt, bool attract, const RaceMech::DriftStepOu
         if (!c.ai && off) events |= EV_OFFTRACK;
     }
     // Smooth curb/shoulder grip transition (no sudden snap when riding road edges)
-    const float surfaceGrip = RaceMech::computeSurfaceGrip(track.def->gripMul * (weather == 2 ? 0.94f : 1.f), fabsf(c.lat), halfW, handling);
+    float surfaceGrip = RaceMech::computeSurfaceGrip(track.def->gripMul * (weather == 2 ? 0.94f : 1.f), fabsf(c.lat), halfW, handling);
+    c.dynamics.step(dt, c.speed, c.steerInput, c.throttle, c.brake, surfaceGrip,
+                    halfW - fabsf(c.lat), CAR_SPECS[c.spec].drive == DRV_EV);
+    surfaceGrip = c.dynamics.grip;
+    if (c.launchArc.height > 0.f) surfaceGrip *= 0.72f;
 
     // --- steering rack & yaw rate (instant press, asymmetric cross-over, speed-decayed yaw) ---
     const float sens = c.ai ? 1.0f : steerSensitivity.load();
@@ -394,6 +402,8 @@ void Game::integrate(Car& c, float dt, bool attract, const RaceMech::DriftStepOu
             c.pace, surfaceGrip,
             c.boosting, c.bigNitro, c.boostSurgeTimer,
             hasMini, hasPad, driftOut.dragPenalty, dt, handling, hasLaunch);
+    c.speed += (c.throttle * (c.dynamics.torque - 1.f) * CAR_SPECS[c.spec].power
+            - c.brake * CAR_SPECS[c.spec].brakeG * (1.f - c.dynamics.brakeFactor)) * dt;
 
     // --- arcade lateral grip & world velocity ---
     float vLat = c.vx * cosf(c.heading) - c.vz * sinf(c.heading);
@@ -448,6 +458,14 @@ void Game::integrate(Car& c, float dt, bool attract, const RaceMech::DriftStepOu
             c.crashFlash = clampf(wall.impactSpeed * 0.09f, 0.25f, 0.95f);
             events |= EV_CRASH;
         }
+    }
+
+    if (wall.hit) c.launchArc.eligible = false;
+    const bool landed = c.launchArc.step(dt, c.brake > 0.1f || wall.hit);
+    if (landed && !c.ai) {
+        c.drift.miniBoostTimer = std::max(c.drift.miniBoostTimer, 0.58f);
+        c.boostSurgeTimer = std::max(c.boostSurgeTimer, 0.16f);
+        events |= EV_LANDING;
     }
 
     // --- car-to-car collisions ---
@@ -505,7 +523,7 @@ void Game::integrate(Car& c, float dt, bool attract, const RaceMech::DriftStepOu
     c.bodyRoll = lerpf(c.bodyRoll, targetRoll, 1.f - expf(-dt * 12.5f));
 
     const float longAccel = (c.speed - c.prevSpeed) / std::max(dt, 1e-4f);
-    const float targetPitch = clampf(-longAccel * 0.0014f, -0.028f, 0.036f);
+    const float targetPitch = clampf(-longAccel * 0.0014f - (c.dynamics.absActive ? 0.006f : 0.f), -0.034f, 0.036f);
     c.bodyPitch = lerpf(c.bodyPitch, targetPitch, 1.f - expf(-dt * 10.f));
 
     // --- gear / rpm for HUD and audio (supports reverse gear 0 = "倒挡") ---
@@ -521,7 +539,8 @@ void Game::integrate(Car& c, float dt, bool attract, const RaceMech::DriftStepOu
     } else {
         int gears = (gsp.drive == DRV_PETROL) ? 6 : 5;
         float band = topKmh / float(gears);
-        c.gear = clampf(int(kmh / band) + 1, 1, gears);
+        const int wantedGear = clampf(int(kmh / band) + 1, 1, gears);
+        if (wantedGear != c.gear) { c.gear = wantedGear; c.dynamics.shift = 0.13f; }
         float gearMin = (c.gear - 1) * band, gearMax = c.gear * band;
         c.rpm = clampf(0.20f + 0.75f * (kmh - gearMin) / (gearMax - gearMin + 1e-3f), 0.15f, 0.99f);
     }

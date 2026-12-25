@@ -746,7 +746,9 @@ void Game::buildBoostPadFx(MeshBatch& fx) const {
             SplinePt pTip = track.sample(sPos + 1.85f);
             SplinePt pBack = track.sample(sPos - 0.75f);
             float fade = sinf(u * PI);
-            Color chevCol = colMix(col(0x72D9D2, 0.88f * fade), col(0xE0AD69, 0.92f * fade), u);
+            Color chevCol = pad.ramp
+                    ? colMix(col(0xFFB347, 0.95f * fade), col(0xFFF1A8, 0.98f * fade), u)
+                    : colMix(col(0x72D9D2, 0.88f * fade), col(0xE0AD69, 0.92f * fade), u);
             const float y = 0.032f;
             // Left wing of '>' chevron
             float L0[3] = { p0.x + p0.nx * (pad.latCenter - hw), y, p0.z + p0.nz * (pad.latCenter - hw) };

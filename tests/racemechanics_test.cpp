@@ -6,6 +6,7 @@
 //   - Deterministic race ranking calculation (finished, in-progress, eliminated)
 //   - AI corner-exit straight nitro trigger logic
 #include "../app/src/main/cpp/racemechanics.h"
+#include "../app/src/main/cpp/dynamics.h"
 #include "../app/src/main/cpp/trackdata.h"
 #include <cassert>
 #include <cmath>
@@ -131,6 +132,12 @@ void testDriftEntryAndNitroCharging() {
     assert(!deep.drifting);
     assert(rel.triggeredMiniBoost);
     assert(deep.miniBoostTimer >= 0.70f && deep.miniBoostTimer <= 1.10f);
+    bool secondBurst = false;
+    for (int i = 0; i < 30; ++i) {
+        auto chained = RaceMech::stepDrift(deep, false, 0.f, 40.f, false, false, 0.04f, dt);
+        secondBurst = secondBurst || chained.secondBurst;
+    }
+    assert(secondBurst);
 
     // Braking must cancel active mini-boost
     RaceMech::stepDrift(deep, false, 0.f, 38.f, true, false, 0.04f, dt);
@@ -147,6 +154,31 @@ void testDriftEntryAndNitroCharging() {
 
     std::printf("PASS [drift]: passive=%.4f deep=%.4f shallow=%.4f miniBoostDur=%.2fs\n",
                 passiveGain, deepGain, shallowGain, 0.85f);
+}
+
+void testDynamicsAndLaunchArc() {
+    RaceMech::Dynamics d{};
+    for (int i = 0; i < 240; ++i) d.step(1.f / 120.f, 42.f, 0.9f, 1.f, 1.f, 0.82f, 0.2f, false);
+    assert(d.grip < 0.82f && d.heat > 0.65f && d.brakeFactor < 1.f);
+    assert(d.absActive);
+    const float hotBrake = d.brakeFactor;
+    for (int i = 0; i < 2400; ++i) d.step(1.f / 120.f, 0.f, 0.f, 0.f, 0.f, 1.f, 8.f, false);
+    assert(d.heat < 0.1f && d.brakeFactor > hotBrake);
+
+    RaceMech::Dynamics turbo{};
+    turbo.step(1.f / 60.f, 25.f, 0.f, 1.f, 0.f, 1.f, 8.f, false);
+    assert(turbo.spool > 0.f && turbo.spool < 1.f && turbo.torque < 1.f);
+    RaceMech::LaunchArc arc{};
+    arc.launch(30.f);
+    bool landed = false;
+    for (int i = 0; i < 120 && !landed; ++i) landed = arc.step(1.f / 120.f, false);
+    assert(landed && arc.height == 0.f);
+    arc.launch(30.f);
+    bool canceledReward = false;
+    for (int i = 0; i < 120 && (arc.height > 0.f || arc.vertical > 0.f); ++i) {
+        canceledReward = arc.step(1.f / 120.f, i == 2);
+    }
+    assert(!canceledReward);
 }
 
 void testBoostPadsPlacementAndTrigger() {
@@ -179,6 +211,7 @@ void testBoostPadsPlacementAndTrigger() {
         auto repeat = RaceMech::placeBoostPads(pts, len, hw, wantPads);
         assert(repeat.size() == pads.size());
         for (size_t i = 0; i < pads.size(); ++i) {
+            assert(pads[i].ramp == (i % 2 == 1));
             assert(pads[i].segIndex == repeat[i].segIndex);
             assert(pads[i].sStart == repeat[i].sStart);
             assert(pads[i].sStart >= 50.f && pads[i].sStart <= len - 50.f);
@@ -789,6 +822,7 @@ void testLapSplitDeltaAndGhostProgress() {
 
 int main() {
     testDriftEntryAndNitroCharging();
+    testDynamicsAndLaunchArc();
     testBoostPadsPlacementAndTrigger();
     testRaceRankingCalculation();
     testAiNitroTrigger();

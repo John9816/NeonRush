@@ -72,6 +72,7 @@ struct DriftConfig {
 };
 
 struct DriftState {
+    float secondWindow = 0.f;
     bool drifting = false;
     int dir = 0;                 // -1 or +1 (heading rotation direction)
     float angle = 0.f;           // visual chassis slip yaw (rad)
@@ -83,6 +84,7 @@ struct DriftState {
 };
 
 struct DriftStepOutput {
+    bool secondBurst = false;
     bool triggeredMiniBoost = false;
     float chargeGain = 0.f;        // nitro charge gained this step (0..1 scale)
     float yawMultiplier = 1.f;     // multiplier on turning authority
@@ -111,6 +113,16 @@ inline DriftStepOutput stepDrift(DriftState& st,
     if (st.miniBoostTimer > 0.f) {
         st.miniBoostTimer = std::max(0.f, st.miniBoostTimer - dt);
         if (braking) st.miniBoostTimer = 0.f;
+    }
+
+    if (driftHeld || braking || speed < cfg.minMaintainSpeed) st.secondWindow = 0;
+    if (st.secondWindow > 0) {
+        st.secondWindow = std::max(0.f, st.secondWindow - dt);
+        if (st.secondWindow > 0 && st.secondWindow <= .36f && std::fabs(steerInput) <= .28f) {
+            st.secondWindow = 0;
+            st.miniBoostTimer += .46f;
+            out.triggeredMiniBoost = out.secondBurst = true;
+        }
     }
 
     // Tick down unbanked drift carry grace window
@@ -158,7 +170,8 @@ inline DriftStepOutput stepDrift(DriftState& st,
                 : lerpf(cfg.driftCurveNeutral, cfg.driftCurveOut, -into);
 
         out.depth = depth;
-        out.curveScale = curveScale;
+        out.curveScale = lerpf(cfg.driftCurveOut, curveScale,
+                               .83f + .17f * std::min(1.f, st.duration / .12f));
         out.yawMultiplier = 1.f + (cfg.driftTurnBoost - 1.f) * depth;
         out.extraYawBias = dirF * (0.28f + 0.26f * depth) * speedFactor;
         // Mild speed scrub during drift so corner momentum stays high
@@ -166,7 +179,7 @@ inline DriftStepOutput stepDrift(DriftState& st,
 
         // Nitro gain: faster with deeper drift angle & sustained drift chain
         const float durMult = std::min(cfg.maxDurationMult, 1.f + st.duration * 0.24f);
-        out.chargeGain = (boosting ? 0.45f : 1.f) * (cfg.baseChargePerSec + cfg.angleChargeBonus * st.intensity) * durMult * dt;
+        out.chargeGain = (boosting ? 0.45f : 1.f) * (cfg.baseChargePerSec + cfg.angleChargeBonus * st.intensity) * durMult * (.78f + .22f * speedFactor) * dt;
     } else {
         // Released drift -> check forgiving QQ-Speed mini-boost reward!
         if (wasDrifting && !braking && !driftHeld && prevDuration + 1e-6f >= cfg.minMiniBoostTime
@@ -175,6 +188,7 @@ inline DriftStepOutput stepDrift(DriftState& st,
                                      cfg.miniBoostMinDur, cfg.miniBoostMaxDur);
             st.miniBoostTimer = std::max(st.miniBoostTimer, dur);
             out.triggeredMiniBoost = true;
+            if (prevDuration >= .65f) st.secondWindow = .62f;
             st.carryDuration = 0.f;
             st.carryTimer = 0.f;
         } else if (wasDrifting && !braking && prevDuration > 0.025f && speed >= cfg.minMaintainSpeed * 0.7f) {
@@ -711,6 +725,7 @@ struct TrackSample {
 };
 
 struct BoostPad {
+    bool ramp = false;
     int segIndex = 0;
     float sStart = 0.f;
     float sEnd = 0.f;
@@ -792,6 +807,7 @@ inline std::vector<BoostPad> placeBoostPads(const std::vector<TrackSample>& pts,
         bp.length = padLen;
         bp.halfWidth = padHalfW;
         bp.latCenter = latOffset;
+        bp.ramp = pads.size() % 2 == 1;
         bp.sStart = wrapS(pt.dist - padLen * 0.35f, trackLength);
         bp.sEnd = wrapS(bp.sStart + padLen, trackLength);
         bp.x = pt.x + pt.nx * latOffset;
@@ -848,6 +864,7 @@ inline std::vector<BoostPad> placeBoostPads(const std::vector<TrackSample>& pts,
     std::sort(pads.begin(), pads.end(), [](const BoostPad& a, const BoostPad& b) {
         return a.sStart < b.sStart;
     });
+    for (size_t i = 0; i < pads.size(); ++i) pads[i].ramp = i % 2 == 1;
     return pads;
 }
 

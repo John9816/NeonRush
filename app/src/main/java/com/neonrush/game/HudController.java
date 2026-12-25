@@ -178,11 +178,14 @@ final class HudController {
                 } else if ((events & EVENT_MINI_BOOST) != 0) {
                     hudView.showBoostCallout("漂移小喷！", DesignTheme.AMBER);
                     if (host.haptics != null) host.haptics.onMiniBoost();
+                } else if ((events & EVENT_LANDING) != 0) {
+                    hudView.showBoostCallout("落地喷射！", DesignTheme.AMBER);
+                    if (host.haptics != null) host.haptics.onMiniBoost();
                 }
                 if ((events & EVENT_CHECKPOINT) != 0 && (events & EVENT_FINISH) == 0) {
                     hudView.showBoostCallout("检查点 " + snapshot.gates() + "/8 · +5 秒", DesignTheme.CYAN);
                 }
-                if (host.audio != null) host.audio.trigger(events);
+                if (host.audio != null) host.audio.trigger((events & EVENT_LANDING) != 0 ? events | EVENT_MINI_BOOST : events);
             }
 
             if (host.audio != null) {

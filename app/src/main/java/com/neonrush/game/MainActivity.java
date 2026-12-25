@@ -170,6 +170,7 @@ public class MainActivity extends Activity {
     private static final int EVENT_TICK = 16;
     static final int EVENT_OFF_TRACK = 32;
     static final int EVENT_CHECKPOINT = 4096;
+    static final int EVENT_LANDING = 8192;
     static final int EVENT_MINI_BOOST = 64;
     static final int EVENT_PAD_BOOST = 128;
     private static final int EVENT_GO = 256;
