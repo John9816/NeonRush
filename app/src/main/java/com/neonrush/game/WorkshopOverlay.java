@@ -41,17 +41,17 @@ final class WorkshopOverlay extends LinearLayout {
         void onImmersiveRestoreRequested();
     }
 
-    private static final int COLOR_PANEL_TOP = 0xB8080D16;
-    private static final int COLOR_PANEL_DOCK = 0xCC070C14;
-    private static final int COLOR_CARD = 0xD8111A29;
-    private static final int COLOR_CARD_SELECTED = 0xFF153452;
-    private static final int COLOR_BORDER = 0xFF2D4866;
-    private static final int COLOR_ACCENT = 0xFF1478D4;
-    private static final int COLOR_CYAN = 0xFF4AF0FF;
-    private static final int COLOR_MAGENTA = 0xFFFF38C4;
-    private static final int COLOR_AMBER = 0xFFFFC82E;
-    private static final int COLOR_WHITE = 0xFFF5F8FF;
-    private static final int COLOR_GREY = 0xFFA4B4CC;
+    private static final int COLOR_PANEL_TOP = DesignTheme.SURFACE;
+    private static final int COLOR_PANEL_DOCK = DesignTheme.SCRIM;
+    private static final int COLOR_CARD = DesignTheme.SURFACE_RAISED;
+    private static final int COLOR_CARD_SELECTED = DesignTheme.SURFACE_PRESSED;
+    private static final int COLOR_BORDER = DesignTheme.BORDER;
+    private static final int COLOR_ACCENT = DesignTheme.CYAN_MUTED;
+    private static final int COLOR_CYAN = DesignTheme.CYAN;
+    private static final int COLOR_MAGENTA = DesignTheme.DANGER;
+    private static final int COLOR_AMBER = DesignTheme.AMBER;
+    private static final int COLOR_WHITE = DesignTheme.TEXT_PRIMARY;
+    private static final int COLOR_GREY = DesignTheme.TEXT_SECONDARY;
 
     private static final String[] TAB_LABELS = {
             "车型", "车色", "车衣", "尾翼", "轮毂", "灯光", "车牌"
@@ -220,13 +220,13 @@ final class WorkshopOverlay extends LinearLayout {
         interLp.rightMargin = dpi(10);
         dragArea.addView(interactWrap, interLp);
 
-        final TextView dragHint = makeText("单指 360° 旋转 · 双指捏合缩放", 10f, 0xCCDFE8F4);
+        final TextView dragHint = makeText("单指 360° 旋转 · 双指捏合缩放", 10f, DesignTheme.TEXT_SECONDARY);
         dragHint.setSingleLine(true);
         dragHint.setPadding(dpi(9), dpi(4), dpi(9), dpi(4));
         final GradientDrawable hintBg = new GradientDrawable();
-        hintBg.setColor(0x900A1428);
+        hintBg.setColor(DesignTheme.SURFACE);
         hintBg.setCornerRadius(dp(10f));
-        hintBg.setStroke(Math.max(1, dpi(1)), 0x6600EAFF);
+        hintBg.setStroke(Math.max(1, dpi(1)), DesignTheme.BORDER);
         dragHint.setBackground(hintBg);
         final FrameLayout.LayoutParams hintLp = new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.WRAP_CONTENT,
@@ -348,17 +348,17 @@ final class WorkshopOverlay extends LinearLayout {
         b.setText(label);
         b.setEnabled(supported);
         b.setAlpha(supported ? 1f : 0.38f);
-        b.setTextColor(!supported ? COLOR_GREY : (active ? COLOR_WHITE : 0xFFD6E4F8));
+        b.setTextColor(!supported ? COLOR_GREY : (active ? COLOR_WHITE : DesignTheme.TEXT_SECONDARY));
         final GradientDrawable bg = new GradientDrawable();
         bg.setCornerRadius(dp(10f));
         if (!supported) {
-            bg.setColor(0x9910192A);
-            bg.setStroke(Math.max(1, dpi(1)), 0x663A5C88);
+            bg.setColor(DesignTheme.SURFACE);
+            bg.setStroke(Math.max(1, dpi(1)), DesignTheme.BORDER);
         } else if (active) {
-            bg.setColor(0xE81C4878);
+            bg.setColor(DesignTheme.SURFACE_PRESSED);
             bg.setStroke(Math.max(1, dpi(1.8f)), COLOR_CYAN);
         } else {
-            bg.setColor(0xCC0E1A32);
+            bg.setColor(DesignTheme.SURFACE);
             bg.setStroke(Math.max(1, dpi(1.2f)), COLOR_BORDER);
         }
         b.setBackground(bg);
@@ -713,7 +713,7 @@ final class WorkshopOverlay extends LinearLayout {
         final GradientDrawable circle = new GradientDrawable();
         circle.setShape(GradientDrawable.OVAL);
         circle.setColor(argb);
-        circle.setStroke(dpi(selected ? 2 : 1), selected ? COLOR_WHITE : 0x88CFD8E3);
+        circle.setStroke(dpi(selected ? 2 : 1), selected ? COLOR_WHITE : DesignTheme.BORDER);
         dot.setBackground(circle);
         final int dotPx = dpi(compact ? 24 : 28);
         card.addView(dot, new LayoutParams(dotPx, dotPx));
@@ -750,7 +750,7 @@ final class WorkshopOverlay extends LinearLayout {
             final GradientDrawable circle = new GradientDrawable();
             circle.setShape(GradientDrawable.OVAL);
             circle.setColor(dotArgb);
-            circle.setStroke(Math.max(1, dpi(1)), selected ? COLOR_WHITE : 0x88CFD8E3);
+            circle.setStroke(Math.max(1, dpi(1)), selected ? COLOR_WHITE : DesignTheme.BORDER);
             dot.setBackground(circle);
             final LayoutParams dLp = new LayoutParams(dpi(14), dpi(14));
             dLp.rightMargin = dpi(6);
@@ -761,7 +761,7 @@ final class WorkshopOverlay extends LinearLayout {
         textCol.setOrientation(VERTICAL);
         textCol.setGravity(Gravity.CENTER);
 
-        final TextView tv = makeText(title, compact ? 12f : 13f, selected ? COLOR_WHITE : 0xFFD0D8E2);
+        final TextView tv = makeText(title, compact ? 12f : 13f, selected ? COLOR_WHITE : DesignTheme.TEXT_SECONDARY);
         tv.setSingleLine(true);
         textCol.addView(tv);
 
@@ -825,7 +825,7 @@ final class WorkshopOverlay extends LinearLayout {
         normal.setStroke(Math.max(1, dpi(1.5f)), primary ? COLOR_CYAN : COLOR_BORDER);
 
         final GradientDrawable pressed = new GradientDrawable();
-        pressed.setColor(primary ? 0xFF1472D8 : 0xFF234268);
+        pressed.setColor(primary ? DesignTheme.CYAN_MUTED : DesignTheme.SURFACE_PRESSED);
         pressed.setCornerRadius(dp(10f));
         pressed.setStroke(Math.max(1, dpi(1.5f)), COLOR_MAGENTA);
 

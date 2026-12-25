@@ -123,8 +123,8 @@ void Game::emitCarParticles(Car& c, bool isPlayer, float dt) {
             float svx = -fx * effectsRng.range(6.f, 14.f) + rx * effectsRng.range(-1.8f, 1.8f);
             float svz = -fz * effectsRng.range(6.f, 14.f) + rz * effectsRng.range(-1.8f, 1.8f);
             float svy = effectsRng.range(0.2f, 1.8f);
-            uint32_t colHex = c.padBoostTimer > 0.f ? 0x44FFCC
-                            : (c.bigNitro ? 0x40F4FF : (c.boosting ? 0x55CCFF : 0xFFB84D));
+            uint32_t colHex = c.padBoostTimer > 0.f ? 0x72D9D2
+                            : (c.bigNitro ? 0x72D9D2 : (c.boosting ? 0x72D9D2 : 0xE0AD69));
             spawnParticle(PT_BOOST_MOTE, wx, 0.28f + effectsRng.range(-0.06f, 0.14f), wz,
                           svx, svy, svz, effectsRng.range(0.18f, 0.34f), effectsRng.range(0.12f, 0.22f), colHex);
         }
@@ -175,10 +175,10 @@ void Game::render() {
 
     // vibrant dusk-to-night sky / light palette (QQ-Speed bright neon night)
     float dusk = 0.5f - 0.5f * cosf(envTime * 2.f * PI);
-    Color skyTop = colMix(col(0x182658), col(0x111A44), dusk);
-    Color skyMidC = colMix(col(0x463488), col(0x2D2C72), dusk);
-    Color skyHor = colMix(col(0xFF7B88), col(0xD85CA8), dusk);
-    Color fogC = colMix(col(0x28264E), col(0x20244A), dusk);
+    Color skyTop = colMix(col(0x0B141B), col(0x101B23), dusk);
+    Color skyMidC = colMix(col(0x1B3035), col(0x1A2B32), dusk);
+    Color skyHor = colMix(col(0x475D61), col(0x3B4A50), dusk);
+    Color fogC = colMix(col(0x18262D), col(0x17242B), dusk);
     r.sunDir[0] = lerpf(0.44f, 0.32f, dusk);
     r.sunDir[1] = lerpf(0.36f, 0.32f, dusk);
     r.sunDir[2] = lerpf(0.52f, 0.54f, dusk);
@@ -279,11 +279,11 @@ void Game::render() {
                 flameScale = c.bigNitro ? 1.50f : 1.18f;
             } else if (hasPad) {
                 flameScale = 1.10f;
-                pal = { 0x18F2C4, 0xE6FFF8, 0x44FFCC };
+                pal = { 0x72D9D2, 0xEAF0EE, 0x72D9D2 };
             } else {
                 flameScale = 0.88f;
                 if (!isPl || playerCustom.exhaustColor == CarCustom::EXHAUST_BLUE) {
-                    pal = { 0xFF8C24, 0xFFF4CC, 0x38E8FF };
+                    pal = { 0xC99761, 0xF0E4C7, 0x72D9D2 };
                 }
             }
             buildNitroFlame(r.fxMesh, root, c.speed, time, i, kind, pal, flameScale);
@@ -357,10 +357,10 @@ void Game::renderShowroomScene(bool inWorkshop) {
     const float ez = tgtZ + cosf(wsYaw) * cp * dist;
 
     r.sunDir[0] = 0.46f; r.sunDir[1] = 0.80f; r.sunDir[2] = 0.44f;
-    r.skyZenith = col(0x0A0E16);
-    r.skyMid = col(0x121924);
-    r.skyHorizon = col(0x1C2838);
-    r.fogColor = col(0x0B1018);
+    r.skyZenith = col(0x080D12);
+    r.skyMid = col(0x0E171E);
+    r.skyHorizon = col(0x18262D);
+    r.fogColor = col(0x0A1319);
     r.fogStart = 35.f;
     r.fogEnd = 90.f;
     r.skyTime = time;
@@ -534,12 +534,12 @@ void Game::buildLampGlowBillboards(MeshBatch& fx, const Mat4& root, int bodyMode
     const CarCustom::VehicleInteract inter = CarCustom::vehicleInteract(bodyModel);
     const float st = clampf(strength, 0.2f, 2.0f);
     const Color headCore = col(0xF6FBFF, 0.56f * st);
-    const Color headHalo = col(0x88E2FF, 0.22f * st);
-    const Color tailCore = col(0xFF2828, 0.52f * st);
-    const Color tailHalo = col(0xFF1422, 0.20f * st);
-    const Color beamCol = col(0xC6ECFF, 0.09f * st);
-    const Color poolCol = col(0xDCEFFF, 0.14f * st);
-    const Color poolOuter = col(0x70D4FF, 0.06f * st);
+    const Color headHalo = col(0x72D9D2, 0.22f * st);
+    const Color tailCore = col(0xB85A62, 0.52f * st);
+    const Color tailHalo = col(0x7D3D45, 0.20f * st);
+    const Color beamCol = col(0xC8D9D8, 0.09f * st);
+    const Color poolCol = col(0xC8D9D8, 0.14f * st);
+    const Color poolOuter = col(0x72D9D2, 0.06f * st);
 
     for (int s = 0; s < 2; s++) {
         const float lx = inter.headlightPos[s][0];
@@ -611,7 +611,7 @@ void Game::buildLampGlowBillboards(MeshBatch& fx, const Mat4& root, int bodyMode
     if (inter.fullWidthTaillight) {
         float mid[3];
         transformPoint(root, 0.f, inter.taillightPos[0][1], inter.taillightPos[0][2] - 0.045f, mid);
-        addGlowBillboard(fx, mid, rx, ry, rz, ux, uy, uz, 0.52f, 0.11f, col(0xFF1E28, 0.24f * st), 12);
+        addGlowBillboard(fx, mid, rx, ry, rz, ux, uy, uz, 0.52f, 0.11f, col(0xB85A62, 0.24f * st), 12);
     }
 }
 
@@ -655,7 +655,7 @@ void Game::buildDriftGlow(MeshBatch& fx, const Mat4& root, float intensity, floa
     const float k = clampf(intensity, 0.2f, 1.f);
     const bool charged = duration >= 0.45f;
     const float pulse = 0.80f + 0.20f * sinf(t * 28.f);
-    const Color glowCol = charged ? col(0xFF44D8, 0.52f * k * pulse) : col(0x38D8FF, 0.44f * k * pulse);
+    const Color glowCol = charged ? col(0x72D9D2, 0.52f * k * pulse) : col(0x72D9D2, 0.44f * k * pulse);
     for (int side = -1; side <= 1; side += 2) {
         float cx = float(side) * 0.82f;
         float P[4][3];
@@ -685,7 +685,7 @@ void Game::buildBoostPadFx(MeshBatch& fx) const {
             SplinePt pTip = track.sample(sPos + 1.85f);
             SplinePt pBack = track.sample(sPos - 0.75f);
             float fade = sinf(u * PI);
-            Color chevCol = colMix(col(0x00F5D4, 0.88f * fade), col(0xFFE84D, 0.92f * fade), u);
+            Color chevCol = colMix(col(0x72D9D2, 0.88f * fade), col(0xE0AD69, 0.92f * fade), u);
             const float y = 0.032f;
             // Left wing of '>' chevron
             float L0[3] = { p0.x + p0.nx * (pad.latCenter - hw), y, p0.z + p0.nz * (pad.latCenter - hw) };
@@ -855,8 +855,8 @@ void Game::buildNitroFlame(MeshBatch& fx, const Mat4& root, float speed, float t
 
 void Game::buildBrakeGlow(MeshBatch& fx, const Mat4& root, float brake, CarAsset::ModelKind kind) {
     const float k = clampf(brake, 0.f, 1.f);
-    const Color core = col(0xFF2838, 0.72f * k);
-    const Color halo = col(0xFF1428, 0.28f * k);
+    const Color core = col(0xB85A62, 0.72f * k);
+    const Color halo = col(0x7D3D45, 0.28f * k);
     if (kind == CarAsset::ModelKind::XiaomiSU7) {
         float A[3], B[3], C[3], D[3];
         const float barY = 0.718f;
@@ -994,11 +994,11 @@ void Game::drawSpeedLines(const Car& pl) {
     const float diag = sqrtf(cx * cx + cy * cy);
     const int count = (pl.bigNitro || hasPad) ? 26 : 18;
     const Color lineCol = pl.bigNitro
-        ? col(0x3CF4FF, 0.34f * intensity)
-        : (hasPad ? col(0x44FFCC, 0.30f * intensity)
-                  : (pl.boosting ? col(0x66EEFF, 0.26f * intensity)
-                                 : (hasMini ? col(0xFFD266, 0.22f * intensity)
-                                            : col(0xDCEBFF, 0.16f * intensity))));
+        ? col(0x72D9D2, 0.34f * intensity)
+        : (hasPad ? col(0x72D9D2, 0.30f * intensity)
+                  : (pl.boosting ? col(0x72D9D2, 0.26f * intensity)
+                                 : (hasMini ? col(0xE0AD69, 0.22f * intensity)
+                                            : col(0xC8D9D8, 0.16f * intensity))));
     for (int i = 0; i < count; i++) {
         float angle = (2.f * PI * float(i)) / float(count) + 0.11f * sinf(float(i) * 3.7f);
         float phase = fmodf(time * (pl.boosting || hasPad ? 5.2f : 2.8f) + float(i) * 0.37f, 1.f);

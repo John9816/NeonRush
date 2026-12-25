@@ -212,9 +212,9 @@ final class SettingsController {
         settingsGyroPanel.setOrientation(LinearLayout.VERTICAL);
         settingsGyroPanel.setPadding(host.dpi(10), host.dpi(8), host.dpi(10), host.dpi(8));
         final GradientDrawable gyroPanelBg = new GradientDrawable();
-        gyroPanelBg.setColor(0x99091326);
+        gyroPanelBg.setColor(DesignTheme.SURFACE);
         gyroPanelBg.setCornerRadius(host.dp(10f));
-        gyroPanelBg.setStroke(Math.max(1, host.dpi(1)), 0x6638B8E8);
+        gyroPanelBg.setStroke(Math.max(1, host.dpi(1)), DesignTheme.BORDER);
         settingsGyroPanel.setBackground(gyroPanelBg);
 
         settingsGyroStatusView = host.makeText("传感器：等待检测", 11f, COLOR_CYAN, Typeface.DEFAULT_BOLD);

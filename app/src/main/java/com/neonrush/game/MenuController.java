@@ -102,9 +102,9 @@ final class MenuController {
         topBar.setOrientation(LinearLayout.HORIZONTAL);
         topBar.setGravity(Gravity.CENTER_VERTICAL);
         final GradientDrawable topBarBg = new GradientDrawable();
-        topBarBg.setColor(0x9E070D19);
+        topBarBg.setColor(DesignTheme.SURFACE);
         topBarBg.setCornerRadius(host.dp(12f));
-        topBarBg.setStroke(Math.max(1, host.dpi(1)), 0x44365C88);
+        topBarBg.setStroke(Math.max(1, host.dpi(1)), DesignTheme.BORDER_SUBTLE);
         topBar.setBackground(topBarBg);
         topBar.setPadding(host.dpi(compact ? 10 : 14), host.dpi(compact ? 3 : 4), host.dpi(compact ? 8 : 10), host.dpi(compact ? 3 : 4));
 
@@ -116,7 +116,7 @@ final class MenuController {
 
         final TextView title = host.makeText("极夜狂飙", compact ? 19f : 23f, COLOR_WHITE, Typeface.DEFAULT_BOLD);
         title.setSingleLine(true);
-        title.setShadowLayer(host.dp(4f), 0f, host.dp(1f), 0xAA00EAFF);
+        title.setShadowLayer(host.dp(4f), 0f, host.dp(1f), DesignTheme.withAlpha(DesignTheme.CYAN, 150));
         brandRow.addView(title);
 
         final View accentPill = new View(host);
@@ -147,9 +147,9 @@ final class MenuController {
         menuBestView.setEllipsize(TextUtils.TruncateAt.END);
         menuBestView.setPadding(host.dpi(8), host.dpi(5), host.dpi(8), host.dpi(5));
         final GradientDrawable bestBg = new GradientDrawable();
-        bestBg.setColor(0xA80A1220);
+        bestBg.setColor(DesignTheme.SURFACE);
         bestBg.setCornerRadius(host.dp(8f));
-        bestBg.setStroke(Math.max(1, host.dpi(1)), 0x66FFC82E);
+        bestBg.setStroke(Math.max(1, host.dpi(1)), DesignTheme.withAlpha(DesignTheme.AMBER, 100));
         menuBestView.setBackground(bestBg);
         topBar.addView(menuBestView, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -235,14 +235,14 @@ final class MenuController {
         leftShowcase.addView(showcaseWindow, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
-        menuVehicleBadge = host.makeText("当前展车", compact ? 10.5f : 11.5f, 0xFFE6F3FF, Typeface.DEFAULT_BOLD);
+        menuVehicleBadge = host.makeText("当前展车", compact ? 10.5f : 11.5f, DesignTheme.TEXT_PRIMARY, Typeface.DEFAULT_BOLD);
         menuVehicleBadge.setSingleLine(true);
         menuVehicleBadge.setEllipsize(TextUtils.TruncateAt.END);
         menuVehicleBadge.setPadding(host.dpi(10), host.dpi(5), host.dpi(10), host.dpi(5));
         final GradientDrawable badgeBg = new GradientDrawable();
-        badgeBg.setColor(0x9A070F1E);
+        badgeBg.setColor(DesignTheme.SURFACE);
         badgeBg.setCornerRadius(host.dp(10f));
-        badgeBg.setStroke(Math.max(1, host.dpi(1)), 0x5500EAFF);
+        badgeBg.setStroke(Math.max(1, host.dpi(1)), DesignTheme.BORDER_SUBTLE);
         menuVehicleBadge.setBackground(badgeBg);
         final FrameLayout.LayoutParams vBadgeLp = new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.WRAP_CONTENT,
@@ -258,9 +258,9 @@ final class MenuController {
         // 2b. Right ~40% vertical glass menu panel (ScrollView safe for compact landscape heights)
         final FrameLayout rightCard = new FrameLayout(host);
         final GradientDrawable rightBg = new GradientDrawable();
-        rightBg.setColor(0xC808101E);
+        rightBg.setColor(DesignTheme.SURFACE);
         rightBg.setCornerRadius(host.dp(14f));
-        rightBg.setStroke(Math.max(1, host.dpi(1.2f)), 0x6636648E);
+        rightBg.setStroke(Math.max(1, host.dpi(1.2f)), DesignTheme.BORDER);
         rightCard.setBackground(rightBg);
 
         final ScrollView rightScroll = new ScrollView(host);
@@ -340,7 +340,7 @@ final class MenuController {
         selector.setOrientation(LinearLayout.HORIZONTAL);
         selector.setGravity(Gravity.CENTER_VERTICAL);
         final GradientDrawable carPanelBg = new GradientDrawable();
-        carPanelBg.setColor(0xC8101A2C);
+        carPanelBg.setColor(DesignTheme.SURFACE_RAISED);
         carPanelBg.setCornerRadius(host.dp(9f));
         carPanelBg.setStroke(Math.max(1, host.dpi(1)), COLOR_BORDER);
         selector.setBackground(carPanelBg);
@@ -616,7 +616,7 @@ final class MenuController {
             selected = value;
             titleView.setTextColor(selected ? COLOR_WHITE : COLOR_GREY);
             if (subView != null) {
-                subView.setTextColor(selected ? 0xFFB9C0C8 : COLOR_GREY);
+                subView.setTextColor(selected ? DesignTheme.TEXT_SECONDARY : COLOR_GREY);
             }
             invalidate();
         }
@@ -627,7 +627,7 @@ final class MenuController {
             final float h = getHeight();
             final float radius = host.dp(6f);
 
-            fillPaint.setColor(selected ? 0xEE152C40 : 0x99101923);
+            fillPaint.setColor(selected ? DesignTheme.SURFACE_PRESSED : DesignTheme.SURFACE);
             canvas.drawRoundRect(0f, 0f, w, h, radius, radius, fillPaint);
 
             borderPaint.setColor(selected ? COLOR_RED : 0x44FFFFFF);
@@ -687,7 +687,7 @@ final class MenuController {
             badgeLp.rightMargin = host.dpi(4);
             addView(badgeView, badgeLp);
 
-            titleView = host.makeText(title, 11.5f, 0xFFD2DAE3, Typeface.DEFAULT_BOLD);
+            titleView = host.makeText(title, 11.5f, DesignTheme.TEXT_PRIMARY, Typeface.DEFAULT_BOLD);
             titleView.setSingleLine(true);
             titleView.setEllipsize(TextUtils.TruncateAt.END);
             titleView.setShadowLayer(host.dp(3f), 0f, host.dp(1f), 0xEE000000);
@@ -704,7 +704,7 @@ final class MenuController {
         void setCardSelected(boolean value) {
             if (selected == value) return;
             selected = value;
-            titleView.setTextColor(selected ? COLOR_WHITE : 0xFFD2DAE3);
+            titleView.setTextColor(selected ? COLOR_WHITE : DesignTheme.TEXT_PRIMARY);
             badgeView.setVisibility(selected ? View.VISIBLE : View.GONE);
             rebuildScrimShader(getHeight());
             invalidate();
@@ -717,9 +717,9 @@ final class MenuController {
 
         private void rebuildScrimShader(int h) {
             if (h <= 0) return;
-            final int topColor = selected ? 0x26080D15 : 0x62080D15;
+            final int topColor = selected ? DesignTheme.withAlpha(DesignTheme.BACKGROUND, 38) : DesignTheme.withAlpha(DesignTheme.BACKGROUND, 98);
             final int midColor = selected ? 0x48080D15 : 0x80080D15;
-            final int botColor = selected ? 0xD6080D15 : 0xDE080D15;
+            final int botColor = selected ? DesignTheme.withAlpha(DesignTheme.BACKGROUND, 214) : DesignTheme.withAlpha(DesignTheme.BACKGROUND, 222);
             scrimPaint.setShader(new LinearGradient(
                     0f, 0f, 0f, h,
                     new int[]{topColor, midColor, botColor},
@@ -768,7 +768,7 @@ final class MenuController {
                 canvas.drawBitmap(bitmap, srcRect, dstRect, bitmapPaint);
                 canvas.drawRect(dstRect, scrimPaint);
             } else {
-                fallbackPaint.setColor(selected ? COLOR_ROW_SELECTED : 0xCC101923);
+                fallbackPaint.setColor(selected ? COLOR_ROW_SELECTED : DesignTheme.SURFACE);
                 canvas.drawRect(dstRect, fallbackPaint);
             }
             if (selected) {
@@ -788,7 +788,7 @@ final class MenuController {
             final float inset = strokeW * 0.5f;
             final float radius = Math.max(1f, host.dp(8f) - inset);
             borderPaint.setStrokeWidth(strokeW);
-            borderPaint.setColor(selected ? COLOR_RED : 0x669AAEC4);
+            borderPaint.setColor(selected ? COLOR_RED : DesignTheme.BORDER);
             borderRect.set(inset, inset, w - inset, h - inset);
             canvas.drawRoundRect(borderRect, radius, radius, borderPaint);
         }

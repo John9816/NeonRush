@@ -110,20 +110,20 @@ final class HudController {
                     if (host.haptics != null) host.haptics.onFinish();
                 }
                 if ((events & EVENT_LAUNCH_PERFECT) != 0) {
-                    hudView.showBoostCallout("完美弹射起步！", 0xFF28FF8A);
+                    hudView.showBoostCallout("完美弹射起步！", DesignTheme.CYAN);
                     if (host.haptics != null) host.haptics.onLaunchBoost(true);
                 } else if ((events & EVENT_LAUNCH_GOOD) != 0) {
-                    hudView.showBoostCallout("良好起步！", 0xFF00F0FF);
+                    hudView.showBoostCallout("良好起步！", DesignTheme.CYAN);
                     if (host.haptics != null) host.haptics.onLaunchBoost(false);
                 } else if ((events & EVENT_BOOST) != 0) {
                     final boolean big = (boostState & HudView.BOOST_BIG_NITRO) != 0;
-                    hudView.showBoostCallout(big ? "超级大喷！" : "氮气喷射！", big ? 0xFF00F5FF : 0xFF66EEFF);
+                    hudView.showBoostCallout(big ? "超级大喷！" : "氮气喷射！", big ? DesignTheme.CYAN : DesignTheme.CYAN);
                     if (host.haptics != null) host.haptics.onNitroBoost(big);
                 } else if ((events & EVENT_PAD_BOOST) != 0) {
-                    hudView.showBoostCallout("加速带冲刺！", 0xFF28FF9C);
+                    hudView.showBoostCallout("加速带冲刺！", DesignTheme.CYAN);
                     if (host.haptics != null) host.haptics.onPadBoost();
                 } else if ((events & EVENT_MINI_BOOST) != 0) {
-                    hudView.showBoostCallout("漂移小喷！", 0xFFFFD84D);
+                    hudView.showBoostCallout("漂移小喷！", DesignTheme.AMBER);
                     if (host.haptics != null) host.haptics.onMiniBoost();
                 }
                 if (host.audio != null) host.audio.trigger(events);

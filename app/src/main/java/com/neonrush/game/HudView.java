@@ -22,18 +22,18 @@ import java.util.Locale;
 public class HudView extends View {
 
     // ------------------------------------------------------------ palette
-    private static final int WHITE = 0xFFF5F8FF;
-    private static final int GREY = 0xFFA4B3C8;
-    private static final int CYAN = 0xFF00F0FF;
-    private static final int MAGENTA = 0xFFFF38C4;
-    private static final int RED = 0xFFFF3358;
-    private static final int AMBER = 0xFFFFC228;
-    private static final int GOLD = 0xFFFFDF40;
-    private static final int GREEN = 0xFF28FF8A;
-    private static final int PANEL_BG = 0xD20A1426;
-    private static final int PANEL_BORDER = 0x8838B8E8;
-    private static final int TRACK_CASING = 0xAA050A14;
-    private static final int TRACK_LINE = 0xFF38ECFF;
+    private static final int WHITE = DesignTheme.TEXT_PRIMARY;
+    private static final int GREY = DesignTheme.TEXT_SECONDARY;
+    private static final int CYAN = DesignTheme.CYAN;
+    private static final int MAGENTA = DesignTheme.DANGER;
+    private static final int RED = DesignTheme.DANGER;
+    private static final int AMBER = DesignTheme.AMBER;
+    private static final int GOLD = DesignTheme.AMBER;
+    private static final int GREEN = DesignTheme.CYAN;
+    private static final int PANEL_BG = DesignTheme.SURFACE;
+    private static final int PANEL_BORDER = DesignTheme.BORDER;
+    private static final int TRACK_CASING = DesignTheme.SCRIM;
+    private static final int TRACK_LINE = DesignTheme.CYAN;
 
     // ------------------------------------------------------------ boost-state bitmask (mirrors game.cpp)
     public static final int BOOST_DRIFTING = 1;

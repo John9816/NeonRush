@@ -16,11 +16,11 @@ void Game::buildStaticWorld() {
 void Game::buildRoad(MeshBatch& mb) {
     int n = track.count();
     float hw = track.def->halfWidth;
-    Color asphaltA = col(0x363C50), asphaltB = col(0x41485F);
-    Color kerbRed = colEmissive(0xFF2855, 0.58f), kerbWhite = colEmissive(0xF0F6FF, 0.55f);
-    Color edgeLine = colEmissive(0x7CF4FF, 0.72f);
-    Color centerDash = colEmissive(0xFFD858, 0.68f);
-    Color sidewalkA = col(0x31374A), sidewalkB = col(0x3D445B);
+    Color asphaltA = col(0x202A33), asphaltB = col(0x27333D);
+    Color kerbRed = colEmissive(0xB85A62, 0.58f), kerbWhite = colEmissive(0xD9E2E2, 0.55f);
+    Color edgeLine = colEmissive(0x72D9D2, 0.72f);
+    Color centerDash = colEmissive(0xE0AD69, 0.68f);
+    Color sidewalkA = col(0x1B252D), sidewalkB = col(0x222E37);
     for (int i = 0; i < n; i++) {
         const SplinePt& a = track.pts[i];
         const SplinePt& b = track.pts[(i + 1) % n];
@@ -75,7 +75,7 @@ void Game::buildRoad(MeshBatch& mb) {
                 float l0 = -hw + (2.f * hw) * cc / cols, l1 = -hw + (2.f * hw) * (cc + 1) / cols;
                 for (int rr = 0; rr < 2; rr++) {
                     float z0 = rr * 0.9f, z1 = (rr + 1) * 0.9f;
-                    Color ck = ((cc + rr) % 2) ? col(0x141724) : colEmissive(0xFFFFFF, 0.65f);
+                    Color ck = ((cc + rr) % 2) ? col(0x10171D) : colEmissive(0xEAF0EE, 0.65f);
                     float Q0[3] = { a.x + a.nx * l0 + a.tx * z0, 0.015f, a.z + a.nz * l0 + a.tz * z0 };
                     float Q1[3] = { a.x + a.nx * l1 + a.tx * z0, 0.015f, a.z + a.nz * l1 + a.tz * z0 };
                     float Q2[3] = { a.x + a.nx * l1 + a.tx * z1, 0.015f, a.z + a.nz * l1 + a.tz * z1 };
@@ -87,8 +87,8 @@ void Game::buildRoad(MeshBatch& mb) {
     }
 
     // Static boost-pad deck & glowing side rails (animated chevrons rendered per-frame in fxMesh)
-    const Color padDeck = colEmissive(0x12324A, 0.45f);
-    const Color padRail = colEmissive(0x00F5D4, 0.96f);
+    const Color padDeck = colEmissive(0x132A31, 0.45f);
+    const Color padRail = colEmissive(0x72D9D2, 0.96f);
     for (const auto& pad : boostPads) {
         const int sub = 6;
         const float phw = pad.halfWidth;
@@ -122,10 +122,10 @@ void Game::buildTerrain(MeshBatch& mb) {
     float bx0 = track.minX - 260.f, bx1 = track.maxX + 260.f;
     float bz0 = track.minZ - 260.f, bz1 = track.maxZ + 260.f;
     int NX = 46, NZ = 46;
-    Color blockAsphalt = col(0x22273C);
-    Color blockConcrete = col(0x2B314A);
-    Color blockPlaza = col(0x333A56);
-    Color curbZone = col(0x394260);
+    Color blockAsphalt = col(0x182129);
+    Color blockConcrete = col(0x202C34);
+    Color blockPlaza = col(0x27343B);
+    Color curbZone = col(0x2B3840);
     for (int ix = 0; ix < NX; ix++) {
         for (int iz = 0; iz < NZ; iz++) {
             float x0 = lerpf(bx0, bx1, float(ix) / NX), x1 = lerpf(bx0, bx1, float(ix + 1) / NX);
@@ -151,10 +151,10 @@ void Game::buildTerrain(MeshBatch& mb) {
 
 Color Game::neonColorFor(NeonPalette pal) {
     switch (pal) {
-        case NeonPalette::Cyan:    return colEmissive(0x18F2FF, 0.98f);
-        case NeonPalette::Magenta: return colEmissive(0xFF38B8, 0.98f);
-        case NeonPalette::Amber:   return colEmissive(0xFFB830, 0.98f);
-        default:                   return col(0x2E3552);
+        case NeonPalette::Cyan:    return colEmissive(0x72D9D2, 0.98f);
+        case NeonPalette::Magenta: return colEmissive(0xB86D70, 0.98f);
+        case NeonPalette::Amber:   return colEmissive(0xE0AD69, 0.98f);
+        default:                   return col(0x26333B);
     }
 }
 
@@ -235,10 +235,10 @@ void Game::emitBillboardGlyph(MeshBatch& mb, const Mat4& xf, float gx0, float gy
 void Game::buildCornerSigns(MeshBatch& mb) const {
     const int n = track.count();
     const float hw = track.def->halfWidth;
-    const Color postCol = col(0x2B3348);
-    const Color boardCol = col(0x161B2E);
-    const Color chevronCol = colEmissive(0xFFD628, 0.96f);
-    const Color rimCol = colEmissive(0xFF4878, 0.92f);
+    const Color postCol = col(0x26333B);
+    const Color boardCol = col(0x121A21);
+    const Color chevronCol = colEmissive(0xE0AD69, 0.96f);
+    const Color rimCol = colEmissive(0xB86D70, 0.92f);
 
     int lastPlaced = -99;
     for (int i = 10; i < n - 10; i += 4) {
@@ -290,11 +290,11 @@ void Game::buildBillboards(MeshBatch& mb, const std::vector<CityTrackPt>& cityPt
                      const std::vector<CityExclusionZone>& exclusions) const {
     const int n = track.count();
     const float hw = track.def->halfWidth;
-    const Color frameCol = col(0x1C2236);
-    const Color panelBg = col(0x12182C);
+    const Color frameCol = col(0x182129);
+    const Color panelBg = col(0x111A21);
 
-    static const uint32_t BORDER_COLORS[4] = { 0x00F5FF, 0xFF38B8, 0xFFD628, 0x36FF8C };
-    static const uint32_t BLOCK_COLORS[4]  = { 0xFF38B8, 0x00F5FF, 0x38D8FF, 0xFFB830 };
+    static const uint32_t BORDER_COLORS[4] = { 0x72D9D2, 0xB86D70, 0xE0AD69, 0x72D9D2 };
+    static const uint32_t BLOCK_COLORS[4]  = { 0xB86D70, 0x72D9D2, 0x72D9D2, 0xE0AD69 };
     static const int WORD_PAIRS[4][2] = { {0, 1}, {2, 3}, {4, 5}, {6, 7} }; // 极速, 弯道, 漂移, 狂飙
 
     int placed = 0;
@@ -325,7 +325,7 @@ void Game::buildBillboards(MeshBatch& mb, const std::vector<CityTrackPt>& cityPt
 
         const Color neonA = colEmissive(BORDER_COLORS[placed % 4], 0.96f);
         const Color neonB = colEmissive(BLOCK_COLORS[placed % 4], 0.94f);
-        const Color textCol = colEmissive(0xFFFFFF, 0.98f);
+        const Color textCol = colEmissive(0xEAF0EE, 0.98f);
 
         // Twin steel legs
         mb.box(xf, -2.6f, -0.6f, -0.22f, -2.2f, 3.2f, 0.22f, frameCol);
@@ -474,12 +474,12 @@ void Game::buildTrackside(MeshBatch& mb) {
     }
 
     // ---- 3. Procedural city buildings ----
-    static const uint32_t FACADE_HEX[5] = { 0x2E3552, 0x353D5E, 0x3C4366, 0x28314D, 0x42476C };
-    static const uint32_t ROOF_HEX[5]   = { 0x1E2438, 0x242A42, 0x282E48, 0x1B2134, 0x2C314C };
+    static const uint32_t FACADE_HEX[5] = { 0x26333B, 0x2B3840, 0x304049, 0x222E36, 0x35434A };
+    static const uint32_t ROOF_HEX[5]   = { 0x151F26, 0x1A252D, 0x1E2A32, 0x141E25, 0x232F37 };
     const Color winColors[3] = {
-        colEmissive(0xFFE088, 0.98f), // warm yellow
-        colEmissive(0xFFB454, 0.96f), // warm amber
-        colEmissive(0xB8E6FF, 0.98f), // bright cool cyan-white
+        colEmissive(0xE0AD69, 0.98f), // warm yellow
+        colEmissive(0xC99761, 0.96f), // warm amber
+        colEmissive(0xC8D9D8, 0.98f), // bright cool cyan-white
     };
 
     for (const auto& b : city.buildings) {
@@ -601,11 +601,11 @@ void Game::buildTrackside(MeshBatch& mb) {
         float yaw = atan2f(p.tx, p.tz);
         Mat4 gm = Mat4::mul(Mat4::translate(p.x, 0.f, p.z), Mat4::rotY(yaw));
         float spanX = hw + 3.0f;
-        Color steel = col(0x1B202C), fascia = col(0x141824);
-        Color gCyan = colEmissive(0x22E2F8, 0.95f);
-        Color gMag  = colEmissive(0xEC3EA4, 0.95f);
-        Color gAmb  = colEmissive(0xFFA62B, 0.95f);
-        Color gRed  = colEmissive(0xFF3344, 0.98f);
+        Color steel = col(0x182129), fascia = col(0x121A21);
+        Color gCyan = colEmissive(0x72D9D2, 0.95f);
+        Color gMag  = colEmissive(0xB86D70, 0.95f);
+        Color gAmb  = colEmissive(0xE0AD69, 0.95f);
+        Color gRed  = colEmissive(0xB85A62, 0.98f);
         // Side support towers outside barriers
         for (int side = -1; side <= 1; side += 2) {
             float sx = float(side) * spanX;
@@ -639,9 +639,9 @@ void Game::buildTrackside(MeshBatch& mb) {
         float bx = p.x + p.nx * (hw + 6.5f), bz = p.z + p.nz * (hw + 6.5f);
         float yaw = atan2f(p.tx, p.tz);
         Mat4 m = Mat4::mul(Mat4::translate(bx, 0.f, bz), Mat4::rotY(yaw));
-        Color stand = col(0x1E2330), seatA = col(0x2A3142), seatB = col(0x6B1F38), roof = col(0x161A25);
+        Color stand = col(0x1A252D), seatA = col(0x26333B), seatB = col(0x3B282F), roof = col(0x141E25);
         Color canopyNeon = colEmissive(0x22D8F2, 0.94f);
-        Color sideNeon = colEmissive(0xE84498, 0.92f);
+        Color sideNeon = colEmissive(0xB86D70, 0.92f);
         // Stepped tiers rise away from the road along local -X (+n direction)
         for (int t = 0; t < 6; t++) {
             float x0 = -float(t) * 1.4f, x1 = -float(t + 1) * 1.4f;
@@ -687,12 +687,12 @@ void Game::buildTrackside(MeshBatch& mb) {
         float bx = p.x - p.nx * (hw + 18.f), bz = p.z - p.nz * (hw + 18.f);
         float yaw = atan2f(p.tx, p.tz);
         Mat4 m = Mat4::mul(Mat4::translate(bx, 0.f, bz), Mat4::rotY(yaw));
-        Color body = col(0x1E2330), plinth = col(0x141822), roofCap = col(0x171B26);
-        Color bayGlow = colEmissive(0xE8C27A, 0.88f);
+        Color body = col(0x1A252D), plinth = col(0x121A21), roofCap = col(0x151F26);
+        Color bayGlow = colEmissive(0xD0A36A, 0.88f);
         Color ctrlCool = colEmissive(0xCBE4FF, 0.94f);
-        Color ctrlWarm = colEmissive(0xFFD47A, 0.94f);
-        Color pitCyan = colEmissive(0x22E2F8, 0.94f);
-        Color pitAmber = colEmissive(0xFFA62B, 0.94f);
+        Color ctrlWarm = colEmissive(0xE0AD69, 0.94f);
+        Color pitCyan = colEmissive(0x72D9D2, 0.94f);
+        Color pitAmber = colEmissive(0xE0AD69, 0.94f);
 
         mb.boxNoBottom(m, -5.0f, -0.5f, -26.f, 5.0f, 6.8f, 26.f, body, roofCap);
         mb.box(m, -5.2f, -0.5f, -26.2f, 5.2f, 0.55f, 26.2f, plinth);

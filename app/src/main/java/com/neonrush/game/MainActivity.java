@@ -185,20 +185,20 @@ public class MainActivity extends Activity {
     static final int MAX_CARS = 16;
     static final int REQUEST_INSTALL_PERMISSION = 1001;
 
-    // unified vibrant neon-arcade palette
-    static final int COLOR_CARBON = 0xFF0A1022;
-    private static final int COLOR_PANEL = 0xEE101C36;
-    static final int COLOR_ROW_SELECTED = 0xFF1A375E;
-    static final int COLOR_BORDER = 0xFF3A5C88;
-    static final int COLOR_WHITE = 0xFFF5F8FF;
-    static final int COLOR_GREY = 0xFFA4B4CC;
-    static final int COLOR_RED = 0xFF1A96FF;     // primary electric blue-cyan accent
-    static final int COLOR_CYAN = 0xFF00EAFF;    // neon highlight
-    private static final int COLOR_MAGENTA = 0xFFFF38C4; // secondary neon highlight
-    static final int COLOR_AMBER = 0xFFFFC82E;
-    static final int COLOR_GREEN = 0xFF28FF8A;
-    static final int COLOR_SCRIM = 0xCC070C18;
-    static final int COLOR_SCRIM_MENU = 0xD80A1022;
+    // Shared Muse night showroom palette. Keep these aliases for existing controllers.
+    static final int COLOR_CARBON = DesignTheme.BACKGROUND;
+    private static final int COLOR_PANEL = DesignTheme.SURFACE_RAISED;
+    static final int COLOR_ROW_SELECTED = DesignTheme.SURFACE_PRESSED;
+    static final int COLOR_BORDER = DesignTheme.BORDER;
+    static final int COLOR_WHITE = DesignTheme.TEXT_PRIMARY;
+    static final int COLOR_GREY = DesignTheme.TEXT_SECONDARY;
+    static final int COLOR_RED = DesignTheme.CYAN_MUTED;
+    static final int COLOR_CYAN = DesignTheme.CYAN;
+    private static final int COLOR_MAGENTA = DesignTheme.DANGER;
+    static final int COLOR_AMBER = DesignTheme.AMBER;
+    static final int COLOR_GREEN = DesignTheme.CYAN;
+    static final int COLOR_SCRIM = DesignTheme.SCRIM;
+    static final int COLOR_SCRIM_MENU = 0xE605080C;
 
     static final String KEY_AUTO_THROTTLE = "autoThrottle";
 
@@ -675,7 +675,7 @@ public class MainActivity extends Activity {
         if (resultStars != null) {
             final String starStr = (stars >= 3) ? "★ ★ ★" : (stars == 2 ? "★ ★ ☆" : "★ ☆ ☆");
             resultStars.setText(starStr);
-            resultStars.setTextColor(stars >= 3 ? 0xFFFFDF40 : (stars == 2 ? COLOR_CYAN : COLOR_GREY));
+            resultStars.setTextColor(stars >= 3 ? DesignTheme.AMBER : (stars == 2 ? COLOR_CYAN : COLOR_GREY));
             resultStars.setScaleX(0.45f);
             resultStars.setScaleY(0.45f);
             resultStars.setAlpha(0f);
@@ -1073,7 +1073,7 @@ public class MainActivity extends Activity {
         resultSubtitle = makeText("已完赛", 11.5f, COLOR_AMBER, Typeface.DEFAULT_BOLD);
         content.addView(resultSubtitle, centerLp(4));
 
-        resultStars = makeText("★ ★ ★", 22f, 0xFFFFDF40, Typeface.DEFAULT_BOLD);
+        resultStars = makeText("★ ★ ★", 22f, DesignTheme.AMBER, Typeface.DEFAULT_BOLD);
         content.addView(resultStars, centerLp(3));
 
         resultPos = makeText("第 1 名", 36f, COLOR_WHITE, Typeface.DEFAULT_BOLD);
@@ -1097,9 +1097,9 @@ public class MainActivity extends Activity {
         resultLapsView.setGravity(Gravity.CENTER);
         resultLapsView.setPadding(dpi(10), dpi(6), dpi(10), dpi(6));
         final GradientDrawable lapCardBg = new GradientDrawable();
-        lapCardBg.setColor(0x990A1426);
+        lapCardBg.setColor(DesignTheme.SURFACE);
         lapCardBg.setCornerRadius(dp(8f));
-        lapCardBg.setStroke(Math.max(1, dpi(1)), 0x5538B8E8);
+        lapCardBg.setStroke(Math.max(1, dpi(1)), DesignTheme.BORDER_SUBTLE);
         resultLapsView.setBackground(lapCardBg);
         resultLapsView.setVisibility(View.GONE);
         content.addView(resultLapsView, centerLp(8));
@@ -1168,7 +1168,7 @@ public class MainActivity extends Activity {
             card.setGravity(Gravity.CENTER);
             card.setPadding(dpi(10), dpi(12), dpi(10), dpi(12));
             final GradientDrawable bg = new GradientDrawable();
-            bg.setColor(0xDD132240);
+            bg.setColor(DesignTheme.SURFACE_RAISED);
             bg.setCornerRadius(dp(10f));
             bg.setStroke(Math.max(1, dpi(1.5f)), accents[i]);
             card.setBackground(bg);
@@ -1229,15 +1229,15 @@ public class MainActivity extends Activity {
 
     // ---- loading screen overlay (带进度与中文提示) ----
     private FrameLayout buildLoadingOverlay() {
-        loadingOverlay = createOverlay(0xF2081022);
+        loadingOverlay = createOverlay(DesignTheme.SCRIM);
         final LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setGravity(Gravity.CENTER_HORIZONTAL);
         box.setPadding(dpi(28), dpi(22), dpi(28), dpi(22));
         final GradientDrawable bg = new GradientDrawable();
-        bg.setColor(0xEE101C36);
+        bg.setColor(DesignTheme.SURFACE_RAISED);
         bg.setCornerRadius(dp(14f));
-        bg.setStroke(Math.max(1, dpi(1.5f)), COLOR_CYAN);
+        bg.setStroke(Math.max(1, dpi(DesignTheme.BORDER_DP)), COLOR_BORDER);
         box.setBackground(bg);
 
         final TextView brand = makeText("极夜狂飙", 22f, COLOR_WHITE, Typeface.DEFAULT_BOLD);
@@ -1307,7 +1307,7 @@ public class MainActivity extends Activity {
         lowFpsBanner.setGravity(Gravity.CENTER_VERTICAL);
         lowFpsBanner.setPadding(dpi(14), dpi(8), dpi(10), dpi(8));
         final GradientDrawable bg = new GradientDrawable();
-        bg.setColor(0xE8121E38);
+        bg.setColor(DesignTheme.SURFACE_PRESSED);
         bg.setCornerRadius(dp(12f));
         bg.setStroke(Math.max(1, dpi(1.5f)), COLOR_AMBER);
         lowFpsBanner.setBackground(bg);
@@ -1409,8 +1409,8 @@ public class MainActivity extends Activity {
 
         final GradientDrawable bg = new GradientDrawable();
         bg.setColor(COLOR_PANEL);
-        bg.setCornerRadius(dp(16f));
-        bg.setStroke(Math.max(1, dpi(1.5f)), COLOR_CYAN);
+        bg.setCornerRadius(dp(DesignTheme.RADIUS_LARGE_DP));
+        bg.setStroke(Math.max(1, dpi(DesignTheme.BORDER_DP)), COLOR_BORDER);
         panel.setBackground(bg);
         return panel;
     }
@@ -1484,17 +1484,17 @@ public class MainActivity extends Activity {
     /** Normal / pressed background for the two unified neon button styles. */
     Drawable buttonBackground(boolean primary) {
         final int normalFill = primary ? COLOR_RED : COLOR_ROW_SELECTED;
-        final int pressedFill = primary ? 0xFF0E7AE0 : 0xFF244978;
+        final int pressedFill = primary ? DesignTheme.SURFACE_PRESSED : DesignTheme.SURFACE_RAISED;
 
         final GradientDrawable normal = new GradientDrawable();
         normal.setColor(normalFill);
-        normal.setCornerRadius(dp(10f));
+        normal.setCornerRadius(dp(DesignTheme.RADIUS_MEDIUM_DP));
         normal.setStroke(Math.max(1, dpi(1.5f)), primary ? COLOR_CYAN : COLOR_BORDER);
 
         final GradientDrawable pressed = new GradientDrawable();
         pressed.setColor(pressedFill);
-        pressed.setCornerRadius(dp(10f));
-        pressed.setStroke(Math.max(1, dpi(1.8f)), primary ? COLOR_WHITE : COLOR_MAGENTA);
+        pressed.setCornerRadius(dp(DesignTheme.RADIUS_MEDIUM_DP));
+        pressed.setStroke(Math.max(1, dpi(1.8f)), primary ? COLOR_WHITE : COLOR_BORDER);
 
         final StateListDrawable states = new StateListDrawable();
         states.addState(new int[]{android.R.attr.state_pressed}, pressed);

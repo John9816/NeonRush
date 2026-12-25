@@ -59,25 +59,25 @@ public final class RaceControlsView extends FrameLayout {
         setClipChildren(false);
         setClickable(false);
 
-        left = hold(TouchControlState.BTN_LEFT, "◀", "向左转向，按住或左右滑动切换", 0xFFF2F6FF, 18f);
-        right = hold(TouchControlState.BTN_RIGHT, "▶", "向右转向，按住或左右滑动切换", 0xFFF2F6FF, 18f);
-        gas = hold(TouchControlState.BTN_GAS, "油门", "油门，按住加速，松开滑行", 0xFF46E8A4, 15f);
-        brake = hold(TouchControlState.BTN_BRAKE, "刹车", "刹车，按住减速或倒车，优先于油门", 0xFFFFB24A, 14f);
-        drift = hold(TouchControlState.BTN_DRIFT, "漂移", "漂移，按住配合转向漂移攒氮气，松开触发小喷", 0xFFFF66CC, 15f);
-        boost = hold(TouchControlState.BTN_BOOST, "氮气", "氮气，按住喷射加速，满槽点击释放超级大喷", 0xFF5CEBFF, 14f);
+        left = hold(TouchControlState.BTN_LEFT, "◀", "向左转向，按住或左右滑动切换", DesignTheme.TEXT_PRIMARY, 18f);
+        right = hold(TouchControlState.BTN_RIGHT, "▶", "向右转向，按住或左右滑动切换", DesignTheme.TEXT_PRIMARY, 18f);
+        gas = hold(TouchControlState.BTN_GAS, "油门", "油门，按住加速，松开滑行", DesignTheme.CYAN, 15f);
+        brake = hold(TouchControlState.BTN_BRAKE, "刹车", "刹车，按住减速或倒车，优先于油门", DesignTheme.AMBER, 14f);
+        drift = hold(TouchControlState.BTN_DRIFT, "漂移", "漂移，按住配合转向漂移攒氮气，松开触发小喷", DesignTheme.CYAN_MUTED, 15f);
+        boost = hold(TouchControlState.BTN_BOOST, "氮气", "氮气，按住喷射加速，满槽点击释放超级大喷", DesignTheme.CYAN, 14f);
         driveButtons = new HoldButton[] { left, right, gas, brake, drift, boost };
 
-        pause = button("Ⅱ 暂停", "暂停比赛", 0xFFF2F4F7);
+        pause = button("Ⅱ 暂停", "暂停比赛", DesignTheme.TEXT_PRIMARY);
         pause.setOnClickListener(v -> listener.onPauseRequested());
-        assist = button("自动油门 关", "切换自动油门", 0xFFF2F4F7);
+        assist = button("自动油门 关", "切换自动油门", DesignTheme.TEXT_PRIMARY);
         assist.setOnClickListener(v -> {
             setAutoThrottle(!autoThrottle);
             listener.onAutoThrottleChanged(autoThrottle);
             listener.onControlsChanged();
         });
-        mute = button("声音 开", "切换音效开关", 0xFF79D8FF);
+        mute = button("声音 开", "切换音效开关", DesignTheme.CYAN);
         mute.setOnClickListener(v -> listener.onSoundToggleRequested());
-        calibrate = button("校准", "以当前握持姿势校准陀螺仪中立", 0xFF46E8A4);
+        calibrate = button("校准", "以当前握持姿势校准陀螺仪中立", DesignTheme.CYAN);
         calibrate.setOnClickListener(v -> listener.onCalibrateRequested());
         calibrate.setVisibility(INVISIBLE);
         utilButtons = new Button[] { pause, assist, mute, calibrate };
@@ -85,9 +85,9 @@ public final class RaceControlsView extends FrameLayout {
         hint = new TextView(context);
         hint.setText("◀ ▶ 支持滑动切向 · 漂移+转向集气 · 倒计时绿区弹射起步");
         hint.setTextSize(12);
-        hint.setTextColor(0xFFF2F4F7);
+        hint.setTextColor(DesignTheme.TEXT_PRIMARY);
         hint.setGravity(Gravity.CENTER);
-        hint.setBackground(panel(0xCC0B1324, 0x9938D8FF, 14));
+        hint.setBackground(panel(DesignTheme.SURFACE, DesignTheme.BORDER, 14));
         hint.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
         hideHint = () -> hint.setVisibility(INVISIBLE);
         addView(hint);
@@ -111,9 +111,9 @@ public final class RaceControlsView extends FrameLayout {
         int pressedFill = (0xE8 << 24) | ((accent & 0x00FFFFFF) == 0xF2F6FF ? 0x265278 : darkenRgb(accent, 0.34f));
         int restBorder = (0xA8 << 24) | (accent & 0x00FFFFFF);
         background.addState(new int[]{android.R.attr.state_pressed}, panel(pressedFill, accent, 18));
-        background.addState(new int[]{android.R.attr.state_selected}, panel(0xD815423E, 0xFF46E8A4, 18));
+        background.addState(new int[]{android.R.attr.state_selected}, panel(0xD815423E, DesignTheme.CYAN, 18));
         background.addState(new int[]{android.R.attr.state_focused}, panel(0xD820344A, accent, 18));
-        background.addState(new int[]{}, panel(0xB40E1A2C, restBorder, 18));
+        background.addState(new int[]{}, panel(DesignTheme.SURFACE, restBorder, 18));
         button.setBackground(background);
         button.setTextColor(accent);
         button.setTextSize(textSp);
@@ -131,9 +131,9 @@ public final class RaceControlsView extends FrameLayout {
     private void styleUtilButton(Button button, int accent) {
         StateListDrawable background = new StateListDrawable();
         background.addState(new int[]{android.R.attr.state_pressed}, panel(0xE8244362, accent, 14));
-        background.addState(new int[]{android.R.attr.state_selected}, panel(0xDC16443C, 0xFF46E8A4, 14));
+        background.addState(new int[]{android.R.attr.state_selected}, panel(0xDC16443C, DesignTheme.CYAN, 14));
         background.addState(new int[]{android.R.attr.state_focused}, panel(0xDC223448, accent, 14));
-        background.addState(new int[]{}, panel(0xB80E1828, 0x99587494, 14));
+        background.addState(new int[]{}, panel(DesignTheme.SURFACE, DesignTheme.BORDER, 14));
         button.setBackground(background);
         button.setTextColor(accent);
         button.setTextSize(13.5f);
@@ -526,7 +526,7 @@ public final class RaceControlsView extends FrameLayout {
     public void setSoundEnabled(boolean enabled) {
         soundEnabled = enabled;
         mute.setText(enabled ? "声音 开" : "声音 关");
-        mute.setTextColor(enabled ? 0xFF79D8FF : 0xFF9AA3AD);
+        mute.setTextColor(enabled ? DesignTheme.CYAN : 0xFF9AA3AD);
         mute.setContentDescription(enabled ? "声音已开启，点击静音" : "声音已关闭，点击开启");
     }
 

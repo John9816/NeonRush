@@ -219,7 +219,7 @@ final class WorkshopConfig {
             final Paint border = new Paint(Paint.ANTI_ALIAS_FLAG);
             border.setStyle(Paint.Style.STROKE);
             border.setStrokeWidth(3.0f);
-            border.setColor(0xFF42D4FF);
+            border.setColor(DesignTheme.CYAN);
             canvas.drawRoundRect(rect, 8f, 8f, border);
 
             // 细内框
@@ -239,10 +239,10 @@ final class WorkshopConfig {
 
             // 自适应字号，确保 8 个全角/半角字符都能清晰居中不裁切
             final Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-            textPaint.setColor(0xFFF6FAFF);
+            textPaint.setColor(DesignTheme.TEXT_PRIMARY);
             textPaint.setTypeface(Typeface.create(Typeface.DEFAULT_BOLD, Typeface.BOLD));
             textPaint.setTextAlign(Paint.Align.CENTER);
-            textPaint.setShadowLayer(4f, 0f, 1f, 0xCC001830);
+            textPaint.setShadowLayer(4f, 0f, 1f, DesignTheme.SCRIM);
 
             float size = 34f;
             final float maxW = PLATE_TEX_W - 28f;
