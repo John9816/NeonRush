@@ -20,6 +20,7 @@ public final class RaceControlsView extends FrameLayout {
         void onControlsChanged();
         void onPauseRequested();
         void onAutoThrottleChanged(boolean enabled);
+        default void onCancel() { onControlsChanged(); }
         default void onSoundToggleRequested() {}
         default void onCalibrateRequested() {}
         default void onButtonFeedback() {}
@@ -222,9 +223,14 @@ public final class RaceControlsView extends FrameLayout {
 
     public void setSteerMode(int mode) {
         if (steerMode == mode) return;
+        touchState.clearAll();
         steerMode = mode;
+        boolean slide = mode == GameSettings.STEER_MODE_SLIDE;
+        touchState.setAnalog(slide);
+        left.setText(slide ? "◀ ─" : "◀");
+        right.setText(slide ? "─ ▶" : "▶");
         final boolean showSteerPads = (mode != GameSettings.STEER_MODE_GYRO);
-        final boolean showCalibrate = (mode != GameSettings.STEER_MODE_BUTTONS);
+        final boolean showCalibrate = (GameSettings.usesGyro(mode));
         left.setVisibility(showSteerPads ? VISIBLE : INVISIBLE);
         right.setVisibility(showSteerPads ? VISIBLE : INVISIBLE);
         calibrate.setVisibility(showCalibrate ? VISIBLE : INVISIBLE);
@@ -238,7 +244,9 @@ public final class RaceControlsView extends FrameLayout {
     }
 
     private void updateHintText() {
-        if (steerMode == GameSettings.STEER_MODE_GYRO) {
+        if (steerMode == GameSettings.STEER_MODE_SLIDE) {
+            hint.setText("方向区中间回正 · 向两侧滑动控制转向幅度");
+        } else if (steerMode == GameSettings.STEER_MODE_GYRO) {
             hint.setText("倾斜机身转向 · 点上方「校准」设为中立 · 倒计时绿区弹射起步");
         } else if (steerMode == GameSettings.STEER_MODE_HYBRID) {
             hint.setText("倾斜机身辅助转向 + 按键急弯控制 · 点上方「校准」重设中立");
@@ -335,8 +343,6 @@ public final class RaceControlsView extends FrameLayout {
     @Override
     public boolean dispatchTouchEvent(MotionEvent event) {
         if (getVisibility() != VISIBLE) return false;
-        syncTouchRects();
-
         final int action = event.getActionMasked();
         boolean changed = false;
 
@@ -348,9 +354,14 @@ public final class RaceControlsView extends FrameLayout {
                 final float x = event.getX(idx);
                 final float y = event.getY(idx);
 
+                if (action == MotionEvent.ACTION_DOWN) requestUnbufferedDispatch(event);
+                boolean edge = x < dp(5) || x > getWidth() - dp(5) || y > getHeight() - dp(5);
+                if (edge && !touchState.visibleHit(x, y)) return true;
+
                 // 1. Check top utility buttons (Pause / Auto-Throttle / Sound)
                 int utilIdx = hitUtilButton(x, y);
                 if (utilIdx >= 0) {
+                    if (utilPointer[utilIdx] >= 0) return true;
                     utilPointer[utilIdx] = ptrId;
                     utilButtons[utilIdx].setPressed(true);
                     return true;
@@ -359,19 +370,15 @@ public final class RaceControlsView extends FrameLayout {
                 // 2. Check driving controls (steering slide-zone & right-side pedals)
                 int claimed = touchState.onPointerDown(ptrId, x, y);
                 if (claimed != TouchControlState.BTN_NONE) {
-                    changed = true;
-                    triggerButtonFeedback();
-                }
-                if (changed) {
-                    syncButtonVisuals();
                     listener.onControlsChanged();
+                    syncButtonVisuals();
+                    if (claimed >= TouchControlState.BTN_GAS) triggerButtonFeedback();
                 }
-                return claimed != TouchControlState.BTN_NONE || touchState.hasActivePointers() || anyUtilTracked();
+                return true;
             }
 
             case MotionEvent.ACTION_MOVE: {
                 final int count = event.getPointerCount();
-                boolean steerSwitched = false;
                 for (int i = 0; i < count; i++) {
                     final int ptrId = event.getPointerId(i);
                     final float x = event.getX(i);
@@ -385,25 +392,14 @@ public final class RaceControlsView extends FrameLayout {
                     }
 
                     if (touchState.isTrackingPointer(ptrId)) {
-                        int before = touchState.pointerActiveButton(ptrId);
-                        if (touchState.onPointerMove(ptrId, x, y)) {
-                            changed = true;
-                            int after = touchState.pointerActiveButton(ptrId);
-                            if ((before == TouchControlState.BTN_LEFT && after == TouchControlState.BTN_RIGHT)
-                                    || (before == TouchControlState.BTN_RIGHT && after == TouchControlState.BTN_LEFT)) {
-                                steerSwitched = true;
-                            }
-                        }
+                        changed |= touchState.onPointerMove(ptrId, x, y);
                     }
                 }
-                if (steerSwitched) {
-                    triggerButtonFeedback();
-                }
                 if (changed) {
-                    syncButtonVisuals();
                     listener.onControlsChanged();
+                    syncButtonVisuals();
                 }
-                return touchState.hasActivePointers() || anyUtilTracked();
+                return true;
             }
 
             case MotionEvent.ACTION_POINTER_UP:
@@ -418,7 +414,7 @@ public final class RaceControlsView extends FrameLayout {
                     if (utilPointer[u] == ptrId) {
                         utilPointer[u] = -1;
                         utilButtons[u].setPressed(false);
-                        if (isInsideView(utilButtons[u], x, y)) {
+                        if ((event.getFlags() & MotionEvent.FLAG_CANCELED) == 0 && isInsideView(utilButtons[u], x, y)) {
                             utilButtons[u].performClick();
                         }
                     }
@@ -433,8 +429,8 @@ public final class RaceControlsView extends FrameLayout {
                     clearUtilPointers();
                 }
                 if (changed) {
-                    syncButtonVisuals();
                     listener.onControlsChanged();
+                    syncButtonVisuals();
                 }
                 return true;
             }
@@ -445,12 +441,12 @@ public final class RaceControlsView extends FrameLayout {
                     changed = true;
                 }
                 syncButtonVisuals();
-                if (changed) listener.onControlsChanged();
+                listener.onCancel();
                 return true;
             }
 
             default:
-                return touchState.hasActivePointers() || anyUtilTracked();
+                return true;
         }
     }
 
@@ -465,11 +461,6 @@ public final class RaceControlsView extends FrameLayout {
         return v.getVisibility() == VISIBLE
                 && x >= v.getLeft() && x < v.getRight()
                 && y >= v.getTop() && y < v.getBottom();
-    }
-
-    private boolean anyUtilTracked() {
-        for (int p : utilPointer) if (p >= 0) return true;
-        return false;
     }
 
     private void clearUtilPointers() {
@@ -503,7 +494,9 @@ public final class RaceControlsView extends FrameLayout {
         }
     }
 
+    public boolean steeringHeld() { return touchState.steeringHeld(); }
     public float steering() { return touchState.steering(); }
+    public boolean gasHeld() { return touchState.isHeld(TouchControlState.BTN_GAS); }
     public boolean braking() { return touchState.braking(); }
     public boolean boosting() { return touchState.boosting(); }
     public boolean drifting() { return touchState.drifting(); }
@@ -528,7 +521,8 @@ public final class RaceControlsView extends FrameLayout {
     public void setCharge(float value) {
         float next = Math.max(0f, Math.min(1f, value));
         int pct = Math.round(next * 100f);
-        if (pct == Math.round(charge * 100f)) return;
+        if (pct == Math.round(charge * 100f) && (next >= 0.94f) == (charge >= 0.94f)
+                && (next > 0.05f) == (charge > 0.05f)) return;
         charge = next;
         if (next >= 0.94f) {
             boost.setText("满槽大喷");

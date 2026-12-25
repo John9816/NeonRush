@@ -83,7 +83,7 @@ public class MainActivity extends Activity {
     public static void nativeResume() { nativeGameCommand(CMD_RESUME, 0, 0); }
     public static void nativeToMenu() { nativeGameCommand(CMD_TO_MENU, 0, 0); }
     /** Steering: left=-1/right=+1; throttle=0..1; brake takes priority. */
-    public static native void nativeSetControls(float steer, float throttle, boolean brake, boolean boost, boolean drift);
+    public static native void nativeSetControls(float steer, float throttle, boolean brake, boolean boost, boolean drift, boolean automatic, boolean reset);
     /** Steering sensitivity multiplier in [0.60, 1.50], default 1.0. */
     public static native void nativeSetSteerSensitivity(float sensitivity);
     static native float[] nativeControlTelemetry(); // atomic input + observed steering, for device regression tests
@@ -161,7 +161,7 @@ public class MainActivity extends Activity {
     private static final int MODE_ELIMINATION = 2;
 
     /** Event bitmask returned by nativeConsumeEvents(). */
-    static final int EVENT_CRASH = 1;
+    static final int EVENT_CRASH = 1, EVENT_HARD_HIT = 2048;
     static final int EVENT_BOOST = 2;
     static final int EVENT_LAP = 4;
     static final int EVENT_FINISH = 8;
@@ -316,7 +316,7 @@ public class MainActivity extends Activity {
 
     // ------------------------------------------------------------ input state
     private boolean keyLeft, keyRight, keyGas, keyBoost, keyBrake, keyDrift;
-    private boolean clearingControls;
+    private boolean clearingControls, sentAutomatic;
 
     // Last values pushed to native (NaN forces a send after any state change).
     private float sentSteer = Float.NaN, sentThrottle = Float.NaN;
@@ -365,7 +365,7 @@ public class MainActivity extends Activity {
                 settings.updateGyroSettingsLiveLabel();
             }
         });
-        if (gameSettings.steerMode != GameSettings.STEER_MODE_BUTTONS && !gyroController.hasSensor()) {
+        if (GameSettings.usesGyro(gameSettings.steerMode) && !gyroController.hasSensor()) {
             gameSettings.steerMode = GameSettings.STEER_MODE_BUTTONS;
             gameSettings.save(prefs);
         }
@@ -908,7 +908,7 @@ public class MainActivity extends Activity {
     void applySettingsEverywhere(boolean persist) {
         if (gameSettings == null) return;
         gameSettings.sanitize();
-        if (gameSettings.steerMode != GameSettings.STEER_MODE_BUTTONS
+        if (GameSettings.usesGyro(gameSettings.steerMode)
                 && gyroController != null && !gyroController.hasSensor()) {
             gameSettings.steerMode = GameSettings.STEER_MODE_BUTTONS;
             persist = true;
@@ -970,7 +970,7 @@ public class MainActivity extends Activity {
         if (gyroController == null || gameSettings == null) return;
         final boolean needSensor = activityResumed
                 && gyroController.hasSensor()
-                && gameSettings.steerMode != GameSettings.STEER_MODE_BUTTONS
+                && GameSettings.usesGyro(gameSettings.steerMode)
                 && (gameState == STATE_PLAYING || settings.isSettingsOpen());
         if (needSensor) {
             gyroController.start(getDisplaySurfaceRotation());
@@ -1027,7 +1027,7 @@ public class MainActivity extends Activity {
             }
         }
         if (pauseCalibrateBtn != null && gameSettings != null) {
-            final boolean showCal = gameSettings.steerMode != GameSettings.STEER_MODE_BUTTONS
+            final boolean showCal = GameSettings.usesGyro(gameSettings.steerMode)
                     && gyroController != null && gyroController.hasSensor();
             pauseCalibrateBtn.setVisibility(showCal ? View.VISIBLE : View.GONE);
         }
@@ -1076,6 +1076,7 @@ public class MainActivity extends Activity {
         }
         rootLayout.addView(hud.hudView);
         raceControls = new RaceControlsView(this, new RaceControlsView.Listener() {
+            @Override public void onCancel() { clearControls(); pushControlsIfChanged(true); }
             @Override public void onControlsChanged() { pushControlsIfChanged(false); }
             @Override public void onPauseRequested() { togglePause(); }
             @Override public void onAutoThrottleChanged(boolean enabled) {
@@ -1679,7 +1680,7 @@ public class MainActivity extends Activity {
         keyLeft = keyRight = keyGas = keyBoost = keyBrake = keyDrift = false;
         sentSteer = sentThrottle = Float.NaN;
         sentBrake = sentBoost = sentDrift = false;
-        nativeSetControls(0f, 0f, false, false, false); // release immediately, including pause/cancel/focus loss
+        nativeSetControls(0f, 0f, false, false, false, false, true); // release immediately, including pause/cancel/focus loss
         clearingControls = false;
     }
 
@@ -1691,15 +1692,18 @@ public class MainActivity extends Activity {
                 ? gyroController.getSteering()
                 : 0f;
         final int steerMode = gameSettings != null ? gameSettings.steerMode : GameSettings.STEER_MODE_BUTTONS;
-        final float steer = GyroSteeringMath.combineSteering(steerMode, touchSteer, keySteer, gyroSteer);
+        final float steer = keyLeft || keyRight ? keySteer : GyroSteeringMath.combineSteering(
+                steerMode, touchSteer, 0f, raceControls.steeringHeld() ? 0f : gyroSteer);
         final boolean brake = raceControls.braking() || keyBrake;
         final boolean boost = !brake && (raceControls.boosting() || keyBoost);
         final boolean drift = !brake && (raceControls.drifting() || keyDrift);
         final float throttle = brake ? 0f : (keyGas || boost ? 1f : raceControls.throttle());
-        if (!force && steer == sentSteer && throttle == sentThrottle
+        boolean automatic = throttle > 0f && !keyGas && !boost && !raceControls.gasHeld();
+        if (!force && sentAutomatic == automatic && steer == sentSteer && throttle == sentThrottle
                 && brake == sentBrake && boost == sentBoost && drift == sentDrift) return;
         sentSteer = steer; sentThrottle = throttle; sentBrake = brake; sentBoost = boost; sentDrift = drift;
-        nativeSetControls(steer, throttle, brake, boost, drift);
+        sentAutomatic = automatic;
+        nativeSetControls(steer, throttle, brake, boost, drift, automatic, false);
     }
 
     @SuppressLint("GestureBackNavigation") // API 26-32 compatibility; API 33+ uses registered callback

@@ -67,7 +67,7 @@ void Game::setupGrid() {
 void Game::updateRace(float dt) {
     bool racing = countdown <= 0.f;
     if (!racing) {
-        const RaceInput input = RaceInput::unpack(controls.load());
+        const RaceInput input = controls.sample();
         int ci = int(ceilf(countdown));
         if (ci != lastCountdownInt && ci >= 1 && ci <= 3) {
             lastCountdownInt = ci;
@@ -83,7 +83,7 @@ void Game::updateRace(float dt) {
             }
         }
         Car& pl = cars[playerIdx];
-        pl.rpm = RaceMech::stepCountdownLaunchRpm(pl.rpm, input.throttle, input.brake, dt);
+        pl.rpm = RaceMech::stepCountdownLaunchRpm(pl.rpm, RaceMech::launchThrottle(input.throttle, input.automatic, countdown), input.brake, dt);
         if (countdown <= 0.f) {
             countdown = 0.f;
             events |= EV_GO;
@@ -119,7 +119,7 @@ void Game::updateRace(float dt) {
 }
 
 void Game::stepRacePhysics(float dt) {
-    const RaceInput input = RaceInput::unpack(controls.load());
+    const RaceInput input = controls.sample();
     raceTime += dt;
     // elimination timer
     if (mode == MODE_ELIM) {
@@ -137,7 +137,7 @@ void Game::stepRacePhysics(float dt) {
     pl.driftInput = input.drift && !input.brake && !pl.finished;
 
     if (!pl.finished) {
-        if (input.boost && !input.brake) {
+        if (input.boost && !input.brake && pl.speed >= 0.f) {
             if (!pl.boosting && pl.boostCharge >= 0.94f) {
                 // Full-tank QQ-Speed big nitro burst: latches automatically with explosive surge!
                 pl.boosting = true;
@@ -151,6 +151,7 @@ void Game::stepRacePhysics(float dt) {
                 // Partial nitro while held with snappy ignition surge
                 pl.boosting = true;
                 pl.bigNitro = false;
+                pl.nitroLatchTimer = 0.12f;
                 pl.boostSurgeTimer = 0.28f;
                 pl.boostTime = 0.f;
                 chaseCam.shake = std::max(chaseCam.shake, 0.07f);
@@ -189,7 +190,10 @@ void Game::stepRacePhysics(float dt) {
         c.padCooldown = std::max(0.f, c.padCooldown - dt);
         c.launchBoostTimer = std::max(0.f, c.launchBoostTimer - dt);
         c.boostSurgeTimer = std::max(0.f, c.boostSurgeTimer - dt);
-        if (c.brake > 0.1f) c.launchBoostTimer = 0.f;
+        c.crashCooldown = std::max(0.f, c.crashCooldown - dt);
+        if (c.brake > 0.1f) {
+            c.launchBoostTimer = c.padBoostTimer = c.boostSurgeTimer = 0.f;
+        }
 
         if (c.ai) driveAI(c, dt, false);
 
@@ -240,7 +244,7 @@ void Game::stepRacePhysics(float dt) {
         // Boost-pad check (applies to both player and AI)
         int padIdx = RaceMech::checkBoostPadTrigger(
                 c.s, c.lat, c.prevS, track.length, boostPads, c.padCooldown);
-        if (padIdx >= 0) {
+        if (padIdx >= 0 && c.brake <= 0.1f && c.speed > 0.f) {
             c.padBoostTimer = 1.25f;
             c.padCooldown = 1.0f;
             c.boostSurgeTimer = std::max(c.boostSurgeTimer, 0.26f);
@@ -359,7 +363,8 @@ void Game::integrate(Car& c, float dt, bool attract, const RaceMech::DriftStepOu
     const bool hasPad = c.padBoostTimer > 0.f;
     const bool hasLaunch = c.launchBoostTimer > 0.f;
     c.prevSpeed = c.speed;
-    c.speed = RaceMech::stepLongitudinalSpeed(
+    const bool stopped = !c.ai && RaceMech::waitingForReverse(c.speed, c.brake, c.reverseHold, dt);
+    c.speed = stopped ? 0.f : RaceMech::stepLongitudinalSpeed(
             c.speed, c.throttle, c.brake, int(sp.drive),
             sp.power, sp.topSpeed, sp.brakeG, sp.boostMul,
             c.pace, surfaceGrip,
@@ -413,8 +418,9 @@ void Game::integrate(Car& c, float dt, bool attract, const RaceMech::DriftStepOu
             int sparkCount = !c.ai ? (wall.impactSpeed > 6.f ? 18 : 10) : 5;
             spawnWallSparks(sx, 0.45f, sz, segPt.nx * sign, segPt.nz * sign, c.vx, c.vz, sparkCount);
         }
-        if (wall.impactSpeed > 2.8f && !c.ai) {
-            chaseCam.shake = std::max(chaseCam.shake, clampf(wall.impactSpeed * 0.022f, 0.06f, 0.24f));
+        if (wall.impactSpeed > 2.8f && !c.ai && c.crashCooldown <= 0.f) {
+            c.crashCooldown = 0.22f;
+            if (wall.hardHit) events |= EV_HARD_HIT;
             c.crashFlash = clampf(wall.impactSpeed * 0.09f, 0.25f, 0.95f);
             events |= EV_CRASH;
         }

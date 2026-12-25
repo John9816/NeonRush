@@ -31,6 +31,7 @@ void Game::buildTrack(int idx) {
 }
 
 void Game::start(int m, int t) { raceStep.reset();
+    events.store(0);
     mode = m;
     t = CarCustom::clampInt(t, 0, TRACK_COUNT - 1);
     if (t != trackIdx || staticMesh.empty()) buildTrack(t);

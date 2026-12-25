@@ -53,22 +53,22 @@ static inline float sDelta(float from, float to, float length) {
 // 1. Drift & Nitro Charging + Mini-Boost (QQ 飞车式漂移与小喷/连漂)
 // ---------------------------------------------------------------------------
 struct DriftConfig {
-    float minEntrySpeed = 14.0f;       // m/s (~50 km/h) needed to initiate drift
-    float minMaintainSpeed = 9.0f;     // m/s (~32 km/h) below which drift ends
-    float minEntrySteer = 0.15f;       // |steer| threshold to enter drift (easy & snappy)
+    float minEntrySpeed = 12.0f;       // m/s (~43 km/h) needed to initiate drift
+    float minMaintainSpeed = 8.0f;     // m/s (~29 km/h) below which drift ends
+    float minEntrySteer = 0.13f;       // |steer| threshold to enter drift (easy & snappy)
     float maxVisualAngle = 0.49f;      // max chassis slip yaw offset (rad, ~28.1 deg)
-    float minMiniBoostTime = 0.30f;    // forgiving minimum drift seconds to earn a mini-boost
+    float minMiniBoostTime = 0.25f;    // forgiving minimum drift seconds to earn a mini-boost
     float miniBoostMinDur = 0.72f;     // shortest mini-boost duration (s)
     float miniBoostMaxDur = 1.10f;     // longest mini-boost duration (s)
-    float carryGraceTime = 0.45f;      // grace seconds preserving unbanked drift charge across brief dips
-    float baseChargePerSec = 0.22f;    // base nitro gain/s while drifting
-    float angleChargeBonus = 0.23f;    // extra nitro gain/s at full drift angle
+    float carryGraceTime = 0.8f;      // grace seconds preserving unbanked drift charge across brief dips
+    float baseChargePerSec = 0.24f;    // base nitro gain/s while drifting
+    float angleChargeBonus = 0.25f;    // extra nitro gain/s at full drift angle
     float maxDurationMult = 1.55f;     // multiplier cap for sustained drifts
     float passiveRechargeScale = 0.12f;// drastic reduction of passive auto-recharge
-    float driftDragMul = 0.058f;       // mild speed scrub during drift (preserves corner momentum)
+    float driftDragMul = 0.05f;       // mild speed scrub during drift (preserves corner momentum)
     float driftTurnBoost = 1.68f;      // tight turning radius multiplier at full inward lock
-    float driftCurveNeutral = 1.12f;   // steady corner arc multiplier with neutral stick
-    float driftCurveOut = 0.34f;       // widened arc multiplier at full counter-steer (never flips)
+    float driftCurveNeutral = 1.04f;   // steady corner arc multiplier with neutral stick
+    float driftCurveOut = 0.22f;       // widened arc multiplier at full counter-steer (never flips)
 };
 
 struct DriftState {
@@ -148,7 +148,7 @@ inline DriftStepOutput stepDrift(DriftState& st,
         const float speedFactor = clampf((speed - cfg.minMaintainSpeed) / 34.f, 0.30f, 1.f);
         const float targetAngle = dirF * cfg.maxVisualAngle * depth * (0.76f + 0.24f * speedFactor);
 
-        st.angle += (targetAngle - st.angle) * (1.f - std::exp(-dt * 11.5f));
+        st.angle += (targetAngle - st.angle) * (1.f - std::exp(-dt * 15.f));
         st.duration += dt;
         st.intensity = clampf(std::fabs(st.angle) / cfg.maxVisualAngle, 0.f, 1.f);
 
@@ -166,10 +166,10 @@ inline DriftStepOutput stepDrift(DriftState& st,
 
         // Nitro gain: faster with deeper drift angle & sustained drift chain
         const float durMult = std::min(cfg.maxDurationMult, 1.f + st.duration * 0.24f);
-        out.chargeGain = (cfg.baseChargePerSec + cfg.angleChargeBonus * st.intensity) * durMult * dt;
+        out.chargeGain = (boosting ? 0.45f : 1.f) * (cfg.baseChargePerSec + cfg.angleChargeBonus * st.intensity) * durMult * dt;
     } else {
         // Released drift -> check forgiving QQ-Speed mini-boost reward!
-        if (wasDrifting && !braking && prevDuration >= cfg.minMiniBoostTime
+        if (wasDrifting && !braking && !driftHeld && prevDuration + 1e-6f >= cfg.minMiniBoostTime
                 && speed >= cfg.minMaintainSpeed * 0.75f) {
             const float dur = clampf(cfg.miniBoostMinDur + (prevDuration - cfg.minMiniBoostTime) * 0.28f,
                                      cfg.miniBoostMinDur, cfg.miniBoostMaxDur);
@@ -177,14 +177,14 @@ inline DriftStepOutput stepDrift(DriftState& st,
             out.triggeredMiniBoost = true;
             st.carryDuration = 0.f;
             st.carryTimer = 0.f;
-        } else if (wasDrifting && !braking && prevDuration > 0.04f && speed >= cfg.minMaintainSpeed) {
+        } else if (wasDrifting && !braking && prevDuration > 0.025f && speed >= cfg.minMaintainSpeed * 0.7f) {
             // Preserve unbanked drift progress briefly across micro-slips (never doubles payouts)
             st.carryDuration = prevDuration;
             st.carryTimer = cfg.carryGraceTime;
         }
         st.dir = 0;
         st.duration = 0.f;
-        st.angle *= std::exp(-dt * 13.5f);
+        st.angle *= std::exp(-dt * 17.f);
         if (std::fabs(st.angle) < 0.002f) st.angle = 0.f;
         st.intensity = clampf(std::fabs(st.angle) / cfg.maxVisualAngle, 0.f, 1.f);
 
@@ -207,23 +207,23 @@ struct HandlingConfig {
 
     // Steering rack (asymmetric linear rates: instant press, fast cross-over, crisp non-jitter return)
     float steerDeadzone = 0.02f;
-    float steerLoadLow = 12.5f;      // units/s loading at low speed
-    float steerLoadHigh = 8.0f;      // units/s loading at top speed
-    float steerCrossRate = 24.0f;    // units/s counter-steering across centre
-    float steerReturnRate = 15.0f;   // units/s returning to centre on release
+    float steerLoadLow = 14.0f;      // units/s loading at low speed
+    float steerLoadHigh = 7.5f;      // units/s loading at top speed
+    float steerCrossRate = 28.0f;    // units/s counter-steering across centre
+    float steerReturnRate = 18.0f;   // units/s returning to centre on release
     float steerReturnSoftBand = 0.10f; // smooth settling band near 0 to prevent twitch
 
     // Speed-decayed yaw authority (rad/s)
     float maxYawBase = 2.15f;        // rad/s base agility
     float yawSpeedDecay = 0.0155f;   // decay per m/s (calm at 250+ km/h, nimble in corners)
     float lowSpeedYawRamp = 6.5f;    // m/s for full steering authority
-    float yawTrackRate = 22.0f;      // 1/s crisp yaw response (eliminates double-lag)
-    float driftYawTrackRate = 19.0f; // 1/s smooth drift yaw response
+    float yawTrackRate = 26.0f;      // 1/s crisp yaw response (eliminates double-lag)
+    float driftYawTrackRate = 23.0f; // 1/s smooth drift yaw response
 
     // Drivetrain, braking, reverse & boosts
     float powerScale = 1.48f;        // punchy arcade acceleration ("推背感")
-    float brakeScale = 1.85f;        // decisive arcade braking
-    float reverseAccel = 11.5f;      // m/s^2 reverse gear acceleration
+    float brakeScale = 1.95f;        // decisive arcade braking
+    float reverseAccel = 12.5f;      // m/s^2 reverse gear acceleration
     float maxReverseSpeed = 14.0f;   // m/s (~50 km/h max reverse)
     float coastDecel = 3.2f;         // m/s^2 natural coast slowdown
     float miniBoostAccel = 10.5f;    // m/s^2 drift mini-boost burst
@@ -301,7 +301,8 @@ inline SteerYawResult stepSteerAndYaw(float curSteer,
     const float rateSensScale = lerpf(0.80f, 1.26f, (sens - 0.60f) / 0.90f);
     const float target = applySteerDeadzone(steerInput, cfg.steerDeadzone);
     const float absSpeed = std::fabs(speed);
-    const float speedT = clampf(absSpeed / 75.f, 0.f, 1.f);
+    const float u = clampf(absSpeed / 75.f, 0.f, 1.f);
+    const float speedT = u * u * (3.f - 2.f * u);
 
     float rackRate;
     if (std::fabs(target) < 1e-4f) {
@@ -339,7 +340,8 @@ inline SteerYawResult stepSteerAndYaw(float curSteer,
         }
     }
 
-    const float trackRate = drift.drifting ? cfg.driftYawTrackRate : cfg.yawTrackRate;
+    const bool unwind = std::fabs(target) < 1e-4f || curYawRate * yawTarget < 0.f;
+    const float trackRate = drift.drifting ? cfg.driftYawTrackRate : (unwind ? 34.f : cfg.yawTrackRate);
     res.yawRate = lerpf(curYawRate, yawTarget, 1.f - std::exp(-dt * trackRate));
     if (std::fabs(yawTarget) < 1e-4f && std::fabs(res.yawRate) < 0.003f) {
         res.yawRate = 0.f;
@@ -353,6 +355,15 @@ inline SteerYawResult stepSteerAndYaw(float curSteer,
     }
     res.wheelSteerAngle = visSteer;
     return res;
+}
+
+inline bool waitingForReverse(float speed, float brake, float& held, float dt) {
+    if (brake <= 0.05f || speed > 0.45f || speed < 0.f) {
+        held = 0.f;
+        return false;
+    }
+    held += dt;
+    return held < 0.16f;
 }
 
 // Longitudinal drivetrain step with punchy acceleration, decisive braking, reverse gear, and explosive boost.
@@ -405,7 +416,7 @@ inline float stepLongitudinalSpeed(float speed,
             const float revNorm = clampf(-speed / cfg.maxReverseSpeed, 0.f, 1.f);
             accel -= cfg.reverseAccel * brake * (1.f - 0.65f * revNorm);
         }
-    } else if (speed < -0.15f) {
+    } else if (speed < 0.f) {
         // Currently reversing
         if (effectiveThrottle > 0.05f) {
             // Gas pressed while reversing -> brake quickly back to forward
@@ -435,7 +446,7 @@ inline float stepLongitudinalSpeed(float speed,
                 }
             }
             accel += driveAccel * clampf(surfaceGrip, 0.72f, 1.15f);
-        } else if (speed > 0.05f) {
+        } else if (speed > 0.f) {
             accel -= cfg.coastDecel;
         }
 
@@ -617,7 +628,7 @@ inline ChaseCameraPose stepChaseCamera(ChaseCameraState& st,
         // 1. Bearing follows car heading (slightly trailing in drift so side profile shows)
         const float targetBearing = carHeading - driftAngle * (drifting ? 0.14f : 0.f);
         const float bearErr = wrapPi(targetBearing - st.heading);
-        const float bearRate = drifting ? 7.8f : 10.5f;
+        const float bearRate = drifting ? 10.f : 14.f;
         float bearStep = bearErr * (1.f - std::exp(-dt * bearRate));
         // Rate limit bearing swing so collisions never whip the camera (max ~170 deg/s)
         const float maxBearStep = 3.0f * dt;
@@ -631,14 +642,14 @@ inline ChaseCameraPose stepChaseCamera(ChaseCameraState& st,
 
         // 2. Corner look-ahead: peek into upcoming road bend + current steering direction!
         // Note: in NeonRush +Z-forward / +X-left coords, positive curvature & positive steer both mean LEFT (+yaw).
-        const float curvLead = clampf(upcomingCurv * 6.5f, -0.16f, 0.16f) * clampf(absSpeed / 18.f, 0.f, 1.f);
+        const float curvLead = clampf(upcomingCurv * 7.2f, -0.16f, 0.16f) * clampf(absSpeed / 18.f, 0.f, 1.f);
         const float steerLead = steer * 0.065f * clampf(absSpeed / 16.f, 0.f, 1.f);
         const float driftLead = driftAngle * 0.24f;
         const float wantLook = clampf(curvLead + steerLead + driftLead, -0.26f, 0.26f);
-        st.lookAhead = lerpf(st.lookAhead, wantLook, 1.f - std::exp(-dt * 6.5f));
+        st.lookAhead = lerpf(st.lookAhead, wantLook, 1.f - std::exp(-dt * 9.f));
 
         // 3. Drift lateral swing (to the outside of the slide for clean 3/4 drift composition)
-        const float wantDriftLat = -driftAngle * 1.55f;
+        const float wantDriftLat = -driftAngle * 1.8f;
         st.driftLat = lerpf(st.driftLat, wantDriftLat, 1.f - std::exp(-dt * 7.5f));
 
         // 4. Arm distance & height (dolly-zoom IN slightly on boost so car stays heroic while world stretches!)
@@ -655,14 +666,14 @@ inline ChaseCameraPose stepChaseCamera(ChaseCameraState& st,
         st.height = lerpf(st.height, wantHeight, 1.f - std::exp(-dt * 7.0f));
 
         // 5. Speed FOV + Boost surge FOV - Braking tighten
-        float boostFov = (boosting ? (bigNitro ? 11.5f : 7.5f) : 0.f)
+        float boostFov = (boosting ? (bigNitro ? 12.f : 8.f) : 0.f)
                 + (hasPadBoost ? 6.5f : 0.f)
                 + (hasMiniBoost ? 5.5f : 0.f)
                 + surgeK * 2.5f;
         boostFov = std::min(boostFov, 15.0f);
         const float brakeFov = (brake > 0.1f && speed > 5.f) ? -2.5f : 0.f;
         const float wantFov = clampf(55.f + speedFrac * 13.5f + boostFov + brakeFov, 50.f, 84.f);
-        st.fov = lerpf(st.fov, wantFov, 1.f - std::exp(-dt * 6.5f));
+        st.fov = lerpf(st.fov, wantFov, 1.f - std::exp(-dt * (wantFov > st.fov ? 10.f : 6.f)));
 
         const float wantPitch = -0.112f - clampf(absSpeed / 360.f, 0.f, 0.032f);
         st.pitch = lerpf(st.pitch, wantPitch, 1.f - std::exp(-dt * 7.0f));
@@ -971,9 +982,9 @@ struct LaunchConfig {
     float idleRpm = 0.16f;
     float riseRate = 0.62f;           // RPM units/s while holding throttle during countdown
     float fallRate = 0.85f;           // RPM units/s while releasing throttle
-    float sweetMinRpm = 0.60f;        // lower bound of green perfect-launch sweet spot
-    float sweetMaxRpm = 0.86f;        // upper bound of green perfect-launch sweet spot
-    float goodMinRpm = 0.34f;         // lower bound of good-launch zone
+    float sweetMinRpm = 0.56f;        // lower bound of green perfect-launch sweet spot
+    float sweetMaxRpm = 0.9f;        // upper bound of green perfect-launch sweet spot
+    float goodMinRpm = 0.3f;         // lower bound of good-launch zone
     float perfectDuration = 1.05f;    // seconds of explosive launch boost
     float goodDuration = 0.55f;       // seconds of mild launch boost
     float perfectNitroBonus = 0.18f;  // extra nitro tank reward
@@ -986,8 +997,12 @@ struct LaunchResult {
     float nitroBonus = 0.f;
 };
 
-// Advances countdown launch RPM gauge. Pressing gas ~1.0-1.4s before GO lands in [0.60, 0.86].
-// Holding from 3.0s climbs into red over-rev (>0.86), rewarding feathering or timed press.
+// Advances countdown launch RPM gauge. Pressing gas ~0.65-1.19s before GO lands in [0.56, 0.90].
+// Holding from 3.0s climbs into red over-rev (>0.90), rewarding feathering or timed press.
+inline float launchThrottle(float throttle, bool automatic, float countdown) {
+    return automatic && countdown > 0.50f ? 0.f : throttle;
+}
+
 inline float stepCountdownLaunchRpm(float curRpm,
                                     float throttle,
                                     bool brake,

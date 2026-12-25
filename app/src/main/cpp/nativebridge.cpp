@@ -89,9 +89,10 @@ JNIEXPORT void JNICALL Java_com_neonrush_game_MainActivity_nativeFrame(JNIEnv*, 
     g.frame(dt);
 }
 
-JNIEXPORT void JNICALL Java_com_neonrush_game_MainActivity_nativeSetControls(JNIEnv*, jclass, jfloat steer, jfloat throttle, jboolean brake, jboolean boost, jboolean drift) {
+JNIEXPORT void JNICALL Java_com_neonrush_game_MainActivity_nativeSetControls(JNIEnv*, jclass, jfloat steer, jfloat throttle, jboolean brake, jboolean boost, jboolean drift, jboolean automatic, jboolean reset) {
     auto& g = runtime().game;
-    g.controls.store(RaceInput::pack(steer, throttle, brake, boost, drift));
+    if (reset) g.controls.store(0);
+    else g.controls.publish(RaceInput::pack(steer, throttle, brake, boost, drift, automatic));
 }
 JNIEXPORT void JNICALL Java_com_neonrush_game_MainActivity_nativeSetSteerSensitivity(JNIEnv*, jclass, jfloat sensitivity) {
     auto& g = runtime().game;

@@ -820,7 +820,7 @@ public class HudView extends View {
 
     // ------------------------------------------------------------ bottom-center: steering-wheel & gyro tilt gauge
     private void drawSteeringIndicator(Canvas c, float w, float h) {
-        final boolean gyroActive = (steerMode != GameSettings.STEER_MODE_BUTTONS);
+        final boolean gyroActive = (GameSettings.usesGyro(steerMode));
         // Position cleanly in lower-center gap between left controls and speedometer
         final float wheelR = Math.min(h * (gyroActive ? 0.088f : 0.068f), w * 0.056f);
         final float cx = leftHandMode ? (w * 0.44f) : (w * 0.415f);
@@ -1084,7 +1084,7 @@ public class HudView extends View {
                     h * 0.027f, inSweet ? GREEN : WHITE);
 
             // Gyro calibration reminder during countdown when gyro/hybrid mode is active
-            if (steerMode != GameSettings.STEER_MODE_BUTTONS) {
+            if (GameSettings.usesGyro(steerMode)) {
                 textCenter(c, centerPaint, "陀螺仪就绪 · 保持舒适握姿或点上方「校准」设中立",
                         cx, barT + barH + h * 0.068f, h * 0.025f, CYAN);
             }

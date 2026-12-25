@@ -34,7 +34,7 @@ final class SettingsController {
     private SeekBar settingsBgmSeek;
     private TextView settingsBgmVal;
     private final Button[] ctrlSizeButtons = new Button[3];
-    private final Button[] steerModeButtons = new Button[3];
+    private final Button[] steerModeButtons = new Button[GameSettings.STEER_MODE_LABELS.length];
     private LinearLayout settingsGyroPanel;
     private TextView settingsGyroStatusView;
     private SeekBar settingsGyroSensSeek;
@@ -200,7 +200,7 @@ final class SettingsController {
         for (int i = 0; i < GameSettings.STEER_MODE_LABELS.length; i++) {
             final int modeIdx = i;
             final Button b = host.makeButton(GameSettings.STEER_MODE_LABELS[i], false, v -> {
-                if (modeIdx != GameSettings.STEER_MODE_BUTTONS
+                if (GameSettings.usesGyro(modeIdx)
                         && host.gyroController != null && !host.gyroController.hasSensor()) {
                     Toast.makeText(host, "当前设备未检测到陀螺仪/重力传感器，已保持按键操控", Toast.LENGTH_SHORT).show();
                     host.gameSettings.steerMode = GameSettings.STEER_MODE_BUTTONS;
@@ -369,13 +369,13 @@ final class SettingsController {
         settingsSteerSensSeek = new SeekBar(host);
         settingsSteerSensSeek.setContentDescription("转向灵敏度");
         settingsSteerSensSeek.setMinimumHeight(host.dpi(48));
-        settingsSteerSensSeek.setMax(90); // 0..90 -> 60%..150%
+        settingsSteerSensSeek.setMax(180); // 0.5% steps
         settingsSteerSensSeek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             private boolean dragging;
             @Override public void onProgressChanged(SeekBar sb, int progress, boolean fromUser) {
                 if (fromUser && host.gameSettings != null) {
-                    host.gameSettings.steerSensitivity = (60 + progress) / 100f;
-                    settingsSteerSensVal.setText((60 + progress) + "%");
+                    host.gameSettings.steerSensitivity = (120 + progress) / 200f;
+                    settingsSteerSensVal.setText(steerPercent(progress));
                     nativeSetSteerSensitivity(host.gameSettings.steerSensitivity);
                     if (!dragging) commitSlider();
                 }
@@ -392,7 +392,7 @@ final class SettingsController {
 
         settingsSteerSensVal = host.makeText("100%", 12f, COLOR_WHITE, Typeface.MONOSPACE);
         settingsSteerSensVal.setGravity(Gravity.END);
-        sensRow.addView(settingsSteerSensVal, new LinearLayout.LayoutParams(host.dpi(48), ViewGroup.LayoutParams.WRAP_CONTENT));
+        sensRow.addView(settingsSteerSensVal, new LinearLayout.LayoutParams(host.dpi(64), ViewGroup.LayoutParams.WRAP_CONTENT));
         final LinearLayout.LayoutParams sensRowLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         sensRowLp.topMargin = host.dpi(8);
@@ -479,6 +479,10 @@ final class SettingsController {
         host.audio.applySettings(s.sfxEnabled, s.sfxVolume, s.bgmEnabled, s.bgmVolume);
     }
 
+    private static String steerPercent(int step) {
+        return (60 + step / 2) + (step % 2 == 0 ? "%" : ".5%");
+    }
+
     private void applyGyro() {
         GameSettings s = host.gameSettings;
         host.gyroController.setParams(s.gyroSensitivity, s.gyroDeadzoneDeg, s.gyroNeutralDeg);
@@ -547,10 +551,10 @@ final class SettingsController {
             final boolean sel = (i == host.gameSettings.steerMode);
             steerModeButtons[i].setBackground(host.buttonBackground(sel));
             steerModeButtons[i].setTextColor(sel ? COLOR_WHITE : COLOR_GREY);
-            steerModeButtons[i].setAlpha((i != GameSettings.STEER_MODE_BUTTONS && !hasSensor) ? 0.45f : 1f);
+            steerModeButtons[i].setAlpha((GameSettings.usesGyro(i) && !hasSensor) ? 0.45f : 1f);
         }
         if (settingsGyroPanel != null) {
-            final boolean gyroSelected = host.gameSettings.steerMode != GameSettings.STEER_MODE_BUTTONS;
+            final boolean gyroSelected = GameSettings.usesGyro(host.gameSettings.steerMode);
             settingsGyroPanel.setVisibility(gyroSelected ? View.VISIBLE : View.GONE);
         }
         updateGyroSettingsLiveLabel();
@@ -573,10 +577,10 @@ final class SettingsController {
             ctrlSizeButtons[i].setTextColor(sel ? COLOR_WHITE : COLOR_GREY);
         }
         if (settingsSteerSensSeek != null) {
-            final int pct = Math.round(host.gameSettings.steerSensitivity * 100f);
-            final int p = Math.max(0, Math.min(90, pct - 60));
+            final int pct = Math.round(host.gameSettings.steerSensitivity * 200f);
+            final int p = Math.max(0, Math.min(180, pct - 120));
             if (settingsSteerSensSeek.getProgress() != p) settingsSteerSensSeek.setProgress(p);
-            if (settingsSteerSensVal != null) settingsSteerSensVal.setText((60 + p) + "%");
+            if (settingsSteerSensVal != null) settingsSteerSensVal.setText(steerPercent(p));
         }
         if (settingsAutoThrottleToggle != null && host.prefs != null) {
             final boolean autoOn = host.prefs.getBoolean(KEY_AUTO_THROTTLE, false);

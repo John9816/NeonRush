@@ -41,6 +41,28 @@ public final class TouchControlState {
     private final int[] ptrBoundBtn = new int[MAX_POINTERS];
     private final int[] ptrActiveBtn = new int[MAX_POINTERS];
     private int ptrCount = 0;
+    private boolean analog;
+    private final float[] axes = new float[MAX_POINTERS];
+    private float axis;
+
+    public void setAnalog(boolean enabled) {
+        if (analog != enabled) clearAll();
+        analog = enabled;
+    }
+
+    private float slide(float x) {
+        float center = (rects[BTN_LEFT][2] + rects[BTN_RIGHT][0]) * 0.5f;
+        float radius = Math.max(1f, (rects[BTN_RIGHT][2] - rects[BTN_LEFT][0]) * 0.4f);
+        float u = Math.abs(x - center) / radius;
+        return Math.copySign(Math.max(0f, Math.min(1f, (u - 0.06f) / 0.94f)), x - center);
+    }
+
+    public boolean steeringHeld() { return held[BTN_LEFT] || held[BTN_RIGHT]; }
+
+    public boolean visibleHit(float x, float y) {
+        for (int b = 0; b < BTN_COUNT; b++) if (isInsideRect(b, x, y, 0)) return true;
+        return false;
+    }
 
     // Accessibility / keyboard pulse overrides (bitmask of 1 << btn)
     private int pulseMask = 0;
@@ -75,12 +97,20 @@ public final class TouchControlState {
      * or BTN_NONE if the touch did not hit any driving control.
      */
     public int onPointerDown(int pointerId, float x, float y) {
-        removePointer(pointerId);
+        if (removePointer(pointerId)) recomputeHeld();
+        if (ptrCount == MAX_POINTERS) return BTN_NONE;
+        int exact = hitActionButton(x, y, 0);
+        if (exact != BTN_NONE) {
+            addPointer(pointerId, ROLE_ACTION, exact, exact);
+            recomputeHeld();
+            return exact;
+        }
 
         // 1. Check steering slide-zone (LEFT, RIGHT, or the horizontal bridge between them)
         if (isInsideSteerDownZone(x, y)) {
             int btn = resolveSteerSide(x);
             addPointer(pointerId, ROLE_STEER, btn, btn);
+            axes[ptrCount - 1] = slide(x);
             recomputeHeld();
             return btn;
         }
@@ -110,15 +140,18 @@ public final class TouchControlState {
         if (ptrRole[idx] == ROLE_STEER) {
             if (isInsideSteerSlideZone(x, y)) {
                 nextBtn = resolveSteerSide(x);
+                axes[idx] = slide(x);
             } else {
                 nextBtn = BTN_NONE;
             }
         } else if (ptrRole[idx] == ROLE_ACTION) {
             int bound = ptrBoundBtn[idx];
+            int hit = hitActionButton(x, y, 0);
+            if (hit != BTN_NONE) ptrBoundBtn[idx] = bound = hit;
             nextBtn = isInsideRect(bound, x, y, actionMoveSlop) ? bound : BTN_NONE;
         }
 
-        if (nextBtn == prevBtn) return false;
+        if (nextBtn == prevBtn && !analog) return false;
         ptrActiveBtn[idx] = nextBtn;
         return recomputeHeld();
     }
@@ -156,6 +189,7 @@ public final class TouchControlState {
     }
 
     public float steering() {
+        if (analog && (pulseMask & 3) == 0) return axis;
         return (held[BTN_RIGHT] ? 1f : 0f) - (held[BTN_LEFT] ? 1f : 0f);
     }
 
@@ -253,6 +287,7 @@ public final class TouchControlState {
         if (idx < 0) return false;
         int last = ptrCount - 1;
         if (idx != last) {
+            axes[idx] = axes[last];
             ptrIds[idx] = ptrIds[last];
             ptrRole[idx] = ptrRole[last];
             ptrBoundBtn[idx] = ptrBoundBtn[last];
@@ -263,7 +298,17 @@ public final class TouchControlState {
     }
 
     private boolean recomputeHeld() {
-        boolean changed = false;
+        float previous = axis;
+        axis = 0f;
+        if (analog) {
+            for (int i = 0; i < ptrCount; i++) {
+                if (ptrRole[i] == ROLE_STEER && ptrActiveBtn[i] != BTN_NONE) {
+                    axis = axes[i];
+                    break;
+                }
+            }
+        }
+        boolean changed = axis != previous;
         for (int b = 0; b < BTN_COUNT; b++) {
             boolean now = (pulseMask & (1 << b)) != 0;
             if (!now) {

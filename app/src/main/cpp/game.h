@@ -42,6 +42,7 @@ enum Events {
     EV_GO = 256,
     EV_LAUNCH_GOOD = 512,
     EV_LAUNCH_PERFECT = 1024,
+    EV_HARD_HIT = 2048,
 };
 
 inline constexpr float PI = 3.14159265358979f;
@@ -73,6 +74,7 @@ struct Car {
     float throttle = 1;      // 0..1
     float brake = 0;         // 0..1
     float speed = 0;         // forward speed m/s
+    float reverseHold = 0.f, crashCooldown = 0.f;
     float slip = 0;          // 0..1 (tyre slip, for audio / smoke)
     bool offTrack = false;
     // race
@@ -206,7 +208,7 @@ struct Game {
     int skidCursor = 0;
 
     // controls (UI thread)
-    std::atomic<uint32_t> controls{0};
+    RaceControls controls;
     std::atomic<float> steerSensitivity{1.0f};
     std::atomic<float> observedHeading{0}, observedSteer{0};
     std::atomic<int> events{0};

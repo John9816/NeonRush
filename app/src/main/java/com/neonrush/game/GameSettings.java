@@ -31,7 +31,11 @@ public final class GameSettings {
     public static final int STEER_MODE_BUTTONS = GyroSteeringMath.MODE_BUTTONS;
     public static final int STEER_MODE_GYRO = GyroSteeringMath.MODE_GYRO;
     public static final int STEER_MODE_HYBRID = GyroSteeringMath.MODE_HYBRID;
-    public static final String[] STEER_MODE_LABELS = {"按键", "陀螺仪", "按键+陀螺仪"};
+    public static final int STEER_MODE_SLIDE = 3;
+    public static boolean usesGyro(int mode) {
+        return mode == STEER_MODE_GYRO || mode == STEER_MODE_HYBRID;
+    }
+    public static final String[] STEER_MODE_LABELS = {"按键", "陀螺仪", "按键+陀螺仪", "滑动"};
 
     public static final float GYRO_SENS_MIN = GyroSteeringMath.SENS_MIN;
     public static final float GYRO_SENS_MAX = GyroSteeringMath.SENS_MAX;
@@ -81,7 +85,7 @@ public final class GameSettings {
         bgmVolume = clampFloat(bgmVolume, 0f, 1f);
         controlSize = clampInt(controlSize, CTRL_SIZE_NORMAL, CTRL_SIZE_XLARGE);
         steerSensitivity = clampFloat(steerSensitivity, STEER_SENS_MIN, STEER_SENS_MAX);
-        steerMode = clampInt(steerMode, STEER_MODE_BUTTONS, STEER_MODE_HYBRID);
+        steerMode = clampInt(steerMode, STEER_MODE_BUTTONS, STEER_MODE_SLIDE);
         gyroSensitivity = clampFloat(gyroSensitivity, GYRO_SENS_MIN, GYRO_SENS_MAX);
         gyroDeadzoneDeg = clampFloat(gyroDeadzoneDeg, GYRO_DEADZONE_MIN, GYRO_DEADZONE_MAX);
         gyroNeutralDeg = clampFloat(gyroNeutralDeg, -GYRO_NEUTRAL_CLAMP, GYRO_NEUTRAL_CLAMP);
