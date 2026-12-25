@@ -59,6 +59,7 @@ uniform float uReflectQuality;
 uniform float uShowroomMode;
 uniform vec2 uMirror;
 uniform float uBodyStyle;
+uniform vec3 uDriving; // brake, signed indicator pulse, rain
 uniform vec4 uDetailFlags; // x: detailRole, y: lightsOn (0..1.65)
 const float PI=3.14159265;
 vec3 srgbToLin(vec3 c){return pow(max(c,vec3(0.0001)),vec3(2.2));}
@@ -68,7 +69,7 @@ float sdBox2(vec2 p, vec2 b){vec2 d=abs(p)-b;return length(max(d,0.0))+min(max(d
 // Analytic procedural neon-city + sky environment probe (race mode).
 vec3 evalNeonEnv(vec3 R, float rough, float quality){
     vec3 skyLin=srgbToLin(uSky);
-    vec3 horLin=srgbToLin(uHorizon);
+    vec3 horLin=mix(srgbToLin(uHorizon),vec3(0.24,0.27,0.34),0.38);
     float ry=R.y;
     vec3 upper=mix(horLin*1.15, skyLin*1.25, smoothstep(0.0, 0.72, max(ry, 0.0)));
     float rSun=max(dot(R, normalize(uSun)), 0.0);
@@ -88,6 +89,11 @@ vec3 evalNeonEnv(vec3 R, float rough, float quality){
     vec3 groundHor=mix(vec3(0.055, 0.068, 0.115), horLin*0.22, 0.35);
     vec3 groundDeep=vec3(0.022, 0.028, 0.052);
     vec3 lower=mix(groundHor, groundDeep, smoothstep(0.0, 0.45, max(-ry, 0.0)));
+    // Horizon light rails and their broader wet-road return.
+    float strip=abs(ry-0.16-0.04*R.z);
+    float rail=(1.0-smoothstep(0.008,0.023+rough*0.24,strip))*smoothstep(0.34,0.82,abs(R.x));
+    upper+=vec3(1.7,1.8,2.0)*rail*quality*(1.0-rough);
+    lower+=vec3(0.12,0.18,0.25)*quality*exp(-abs(ry+0.16)*9.0)*(0.35+uDriving.z);
     float soft=0.028+rough*0.48;
     float below=smoothstep(-soft, soft, -ry);
     return mix(upper, lower, below);
@@ -137,6 +143,12 @@ vec3 evalShowroomEnv(vec3 R, float rough, float quality){
     return mix(upper, lower, smoothstep(-soft, soft, -ry));
 }
 
+// Bounded arithmetic for devices with only mediump fragment precision.
+float grain(vec3 p){
+    p=fract(p*vec3(0.103,0.113,0.137));
+    p+=dot(p,p.yzx+3.1);
+    return fract((p.x+p.y)*p.z);
+}
 vec3 acesFilmic(vec3 x){
     return clamp((x*(2.51*x+0.03))/(x*(2.43*x+0.59)+0.14), 0.0, 1.0);
 }
@@ -236,26 +248,26 @@ void main(){
         float gap=0.0;
         float gapGrad=0.0;
         float dDF=abs(z-zDF);
-        float sDF=(1.0-smoothstep(0.004,0.011,dDF))*sideMask*doorY;
+        float sDF=(1.0-smoothstep(0.0015,0.005,dDF))*sideMask*doorY;
         gap=max(gap,sDF);
         gapGrad+=sign(z-zDF)*sDF;
 
         if(isFerrari){
             // Ferrari 2-door rear shutline
             float dDR=abs(z-zDR);
-            float sDR=(1.0-smoothstep(0.004,0.011,dDR))*sideMask*doorY;
+            float sDR=(1.0-smoothstep(0.0015,0.005,dDR))*sideMask*doorY;
             gap=max(gap,sDR);
         }else{
             // 4-door center B-pillar seam + rear door shutline
             float dDM=abs(z-zDM);
-            float sDM=(1.0-smoothstep(0.004,0.011,dDM))*sideMask*doorY;
+            float sDM=(1.0-smoothstep(0.0015,0.005,dDM))*sideMask*doorY;
             float dDR=abs(z-zDR);
-            float sDR=(1.0-smoothstep(0.004,0.011,dDR))*sideMask*smoothstep(ySill+0.08,ySill+0.16,y)*(1.0-smoothstep(yBelt-0.02,yBelt+0.02,y));
+            float sDR=(1.0-smoothstep(0.0015,0.005,dDR))*sideMask*smoothstep(ySill+0.08,ySill+0.16,y)*(1.0-smoothstep(yBelt-0.02,yBelt+0.02,y));
             gap=max(gap,max(sDM,sDR));
             gapGrad+=sign(z-zDM)*sDM;
         }
         // Lower door sill shutline
-        float sSill=(1.0-smoothstep(0.004,0.011,abs(y-ySill)))*sideMask*doorZ;
+        float sSill=(1.0-smoothstep(0.0015,0.005,abs(y-ySill)))*sideMask*doorZ;
         gap=max(gap,sSill);
 
         // Hood / frunk shutlines (top surface forward of A-pillar)
@@ -264,8 +276,8 @@ void main(){
         float zHoodMax=isSu7?2.04:(isLynk?2.06:(isFerrari?1.98:(isM3?2.16:2.14)));
         float topMask=smoothstep(0.32,0.65,LN.y);
         float hoodZ=smoothstep(zHoodMin,zHoodMin+0.06,z)*(1.0-smoothstep(zHoodMax-0.04,zHoodMax+0.02,z));
-        float sHoodSide=(1.0-smoothstep(0.004,0.012,abs(ax-hoodW)))*topMask*hoodZ;
-        float sHoodFront=(1.0-smoothstep(0.004,0.012,abs(z-zHoodMax)))*topMask*step(ax,hoodW+0.02);
+        float sHoodSide=(1.0-smoothstep(0.0015,0.005,abs(ax-hoodW)))*topMask*hoodZ;
+        float sHoodFront=(1.0-smoothstep(0.0015,0.005,abs(z-zHoodMax)))*topMask*step(ax,hoodW+0.02);
         gap=max(gap,max(sHoodSide,sHoodFront));
 
         // Trunk / hatchback / engine deck shutlines
@@ -273,10 +285,10 @@ void main(){
         float zTrkMax=isSu7?-1.68:(isLynk?-1.42:(isFerrari?-0.52:(isM3?-1.72:-1.28)));
         float zTrkMin=isSu7?-2.18:(isLynk?-2.12:(isFerrari?-1.92:(isM3?-2.20:-2.22)));
         float trkZ=smoothstep(zTrkMin,zTrkMin+0.04,z)*(1.0-smoothstep(zTrkMax-0.04,zTrkMax+0.02,z));
-        float sTrkSide=(1.0-smoothstep(0.004,0.012,abs(ax-trunkW)))*topMask*trkZ;
+        float sTrkSide=(1.0-smoothstep(0.0015,0.005,abs(ax-trunkW)))*topMask*trkZ;
         gap=max(gap,sTrkSide);
 
-        panelAO*=mix(1.0,0.12,gap);
+        panelAO*=mix(1.0,0.34,gap);
         procBump+=vec2(gapGrad*0.44, sSill*0.36);
 
         // 2) Flush / Recessed Door Handles (follows doors when opening!)
@@ -286,6 +298,7 @@ void main(){
         float dHF=sdBox2(vec2(z-hZF,y-hY),vec2(0.088,0.020));
         float dHR=sdBox2(vec2(z-hZR,y-hY),vec2(0.082,0.020));
         float dH=min(dHF,dHR);
+        if(isSu7 || isM3 || isMY) dH=1.0; // handles already modeled
         float handlePocket=(1.0-smoothstep(0.000,0.010,dH))*sideMask;
         float handleBar=(1.0-smoothstep(-0.010,-0.002,dH))*sideMask;
         panelAO*=mix(1.0,0.16,handlePocket*(1.0-handleBar));
@@ -301,7 +314,7 @@ void main(){
         // 3) Charge Port / Fuel Filler Door Contour on rear quarter panel
         float cZ=isSu7?-1.56:(isLynk?-1.58:(isFerrari?-1.50:(isM3?-1.76:-1.74)));
         float cY=isSu7?0.76:(isLynk?0.98:(isFerrari?0.80:(isM3?0.86:0.98)));
-        float chargeSide=isLynk?sideMask:(sideMask*step(0.60,vLocal.x));
+        float chargeSide=(isM3 || isMY)?0.0:sideMask*step(0.60,vLocal.x);
         float dCharge=abs(sdBox2(vec2(z-cZ,y-cY),vec2(0.085,0.065)));
         float chargeSeam=(1.0-smoothstep(0.003,0.009,dCharge))*chargeSide;
         panelAO*=mix(1.0,0.16,chargeSeam);
@@ -311,7 +324,7 @@ void main(){
         float mirY1=isSu7?0.97:(isLynk?1.24:(isFerrari?0.94:(isM3?1.04:1.20)));
         float mirZ0=isSu7?0.34:(isLynk?0.46:(isFerrari?0.32:(isM3?0.52:0.50)));
         float mirZ1=isSu7?0.74:(isLynk?0.90:(isFerrari?0.78:(isM3?0.80:0.76)));
-        if(ax>0.80 && LN.z<-0.52 && y>mirY0 && y<mirY1 && z>mirZ0 && z<mirZ1){
+        if(ax>0.86 && LN.z<-0.52 && y>mirY0 && y<mirY1 && z>mirZ0 && z<mirZ1){
             base=vec3(0.88,0.92,0.96);
             metal=0.98;
             rough=0.04;
@@ -336,7 +349,7 @@ void main(){
         float winZ1=isSu7?0.76:(isLynk?0.82:(isFerrari?0.56:(isM3?0.86:0.84)));
         float chromeMask=(1.0-smoothstep(0.008,0.016,abs(y-beltChromeY)))*sideMask
                         *smoothstep(winZ0,winZ0+0.08,z)*(1.0-smoothstep(winZ1-0.08,winZ1,z));
-        if(chromeMask>0.05){
+        if(chromeMask>0.05 && !isM3 && !isMY){
             if(isMY){
                 base=mix(base,vec3(0.024,0.027,0.032),chromeMask);
                 metal=mix(metal,0.22,chromeMask);
@@ -357,7 +370,10 @@ void main(){
         float y=vLocal.y;
         float z=vLocal.z;
         // Deepen satin-black aero trim so it pops cleanly against glossy paint & bright chrome
-        base*=0.84;
+        float stipple=grain(floor(vLocal.xyz*128.0))-0.5;
+        base*=0.84+stipple*0.07;
+        rough+=stipple*0.09;
+        metal=min(metal,0.12);
         rough=clamp(rough,0.44,0.68);
         if(uBodyStyle<0.5){
             // SU7: lower front bumper honeycomb mesh & rear diffuser vertical ribs
@@ -418,7 +434,7 @@ void main(){
     // ---- Brushed Alloy Wheel Rim Metallic Depth (role == 3) ----
     if(role>2.5 && role<3.5){
         metal=max(metal,0.88);
-        rough=clamp(rough,0.13,0.26);
+        rough=clamp(rough,0.16,0.27)+0.05*(1.0-tex.g);
         coatVal=max(coatVal,0.52);
         // Subtle radial machined depth darkening toward recessed lug barrel
         float rimRad=length((uv-vec2(0.5))*2.0);
@@ -429,8 +445,8 @@ void main(){
     // ---- Cross-Drilled Steel Brake Rotor & Painted Caliper (role == 7, 8) ----
     if(role>6.5 && role<7.5){
         metal=0.90;
-        rough=0.22;
-        coatVal=0.24;
+        rough=mix(0.43,0.21,tex.g);
+        coatVal=0.08;
     }else if(role>7.5 && role<8.5){
         metal=0.34;
         rough=0.20;
@@ -472,13 +488,48 @@ void main(){
         }
     }
 
+    if(role>3.5 && role<4.5){
+        metal=0.0; coatVal=0.0; rough=0.85-0.18*tex.g;
+    }
+    float blink=step(0.05,uDriving.y*vLocal.x);
+    if(role>9.5){
+        base=vec3(0.26,0.065,0.006);
+        emission=vec3(3.0,0.72,0.015)*blink;
+    }else if(role>4.5 && role<5.5){
+        bool tail=uDetailFlags.z>0.5;
+        float mainLamp=step(tail?0.65:0.50,vLocal.y);
+        if(tail) mainLamp*=step(vLocal.z,-1.5);
+        if(tail && uBodyStyle<0.5 && vLocal.z>-1.5) base=vec3(0.018);
+        if(tail && uBodyStyle>1.5 && uBodyStyle<2.5)
+            mainLamp*=step(length(vec2(abs(vLocal.x)-0.764,vLocal.y-0.817)),0.089);
+        if(tail){
+            emission*=mainLamp*(1.0+2.6*uDriving.x);
+            emission.r+=mainLamp*uDriving.x*(0.14+0.72*tex.r);
+        }else{
+            float drl=1.0-smoothstep(0.018,0.052,abs(uv.y-0.78+0.15*uv.x));
+            emission+=vec3(0.62,0.8,1.0)*drl*mainLamp*uDetailFlags.y;
+        }
+        float indicator=blink*mainLamp*smoothstep(0.56,0.67,abs(vLocal.x))
+                        *(1.0-smoothstep(0.06,0.12,abs(uv.y-0.56)));
+        emission=mix(emission,vec3(3.2,0.72,0.012),indicator);
+    }
     vec3 N=normalize(vNor);
-    if(!gl_FrontFacing) N=-N;
+    if(dot(N,-vPos)<0.0) N=-N; // reflected transforms reverse winding
     vec3 T=vTan.xyz-N*dot(N,vTan.xyz);
     float tLen=length(T);
     T=tLen>0.001?T/tLen:normalize(abs(N.y)<0.9?cross(N,vec3(0.0,1.0,0.0)):cross(N,vec3(1.0,0.0,0.0)));
-    vec3 B=cross(N,T)*(vTan.w*uMirror.x);
+    vec3 B=cross(N,T)*(sign(vTan.w)*uMirror.x);
     vec3 mapped=texture2D(uNormal,uv).xyz*2.0-1.0;
+    float closeUp=1.0-smoothstep(2.0,8.0,length(vPos));
+    float drop=0.0;
+    if(mode>1.5 && mode<3.5 && uDriving.z>0.5 && uReflectQuality>0.35 && closeUp>0.0){
+        vec2 st=vec2(vLocal.x+vLocal.z, vLocal.y+0.45*vLocal.z)*38.0;
+        float seed=grain(vec3(floor(st),1.0));
+        vec2 offset=fract(st)-0.5+vec2(seed-0.5,fract(seed*7.0)-0.5)*0.46;
+        offset.y*=0.82;
+        drop=(1.0-smoothstep(0.06,0.21,length(offset)))*smoothstep(0.46,0.76,seed)*closeUp;
+        procBump+=offset*drop*3.2;
+    }
     mapped.xy=mapped.xy*uNormalScale+procBump;
     N=normalize(mat3(T,B,N)*mapped);
     vec3 V=normalize(-vPos);
@@ -495,10 +546,28 @@ void main(){
         float neonMask=clamp(rimGlow*0.90+(belt+sill)*0.65+ridge*0.40,0.0,1.35);
         emission+=p2Lin*neonMask*1.55;
     }
+    float bend=clamp(abs(vTan.w)-1.0,0.0,1.0);
+    float lacquer=0.045+0.105*bend;
+    float paintFlake=0.0;
+    if(role>0.5 && role<1.5 && uWrapStyle<2.5 && metal<0.92 && coatVal>0.5){
+        metal=clamp(metal,0.32,0.57);
+        rough=0.235+0.09*bend;
+        coatVal*=1.0-0.19*bend;
+        base*=mix(0.74,1.0,nv);
+        if(closeUp>0.0 && uReflectQuality>0.35){
+            float fleck=grain(floor(vLocal.xyz*185.0));
+            vec3 key=uShowroomMode>0.5?vec3(0.46,0.80,0.44):normalize(uSun);
+            float glint=pow(max(0.0,dot(N,normalize(key+V))),12.0);
+            paintFlake=smoothstep(0.90,0.99,fleck)*glint*closeUp*0.13;
+        }
+    }
     vec3 F0=mix(vec3(0.04),base,metal);
     float fGraze=fresnel5(1.0-nv);
     vec3 fresnel=F0+(1.0-F0)*fGraze;
     vec3 R=reflect(-V,N);
+    float chassis=mix(0.38,1.0,smoothstep(0.02,0.46,vLocal.y));
+    float cavity=1.0-0.46*max(-LN.y,0.0)*(1.0-smoothstep(0.15,0.86,vLocal.y));
+    if(role>0.5 && role<9.5 && uTint<2.5) panelAO*=chassis*cavity;
     float ao=mix(1.0,orm.r,uMaterial.w)*panelAO;
     vec3 c=vec3(0.0);
 
@@ -530,12 +599,6 @@ void main(){
         vec3 ambient=base*(1.0-metal)*mix(vec3(0.08, 0.10, 0.14), vec3(0.26, 0.30, 0.38), 0.5+0.5*N.y);
         vec3 reflected=evalShowroomEnv(R, rough, uReflectQuality);
         float envScale=mix(0.74, 1.24, uReflectQuality);
-        // Subtle metallic basecoat flop (richer saturation at normal incidence, brighter crisp sheen at grazing rim)
-        if(role>0.5 && role<1.5 && uWrapStyle<2.5){
-            float flop=mix(0.84, 1.12, pow(nv, 0.65));
-            base*=flop;
-            ambient*=flop;
-        }
         c=(spot1+spot2+wallFill+ambient+reflected*fresnel*(1.0-0.62*rough)*envScale)*ao+emission;
 
         if(rough>0.65 && metal<0.08 && coatVal<0.05){
@@ -546,12 +609,13 @@ void main(){
         if(coatVal>0.01){
             float srCoat=clamp(coatVal*1.16, 0.0, 1.0);
             // Layer 1: deep satin metallic under-reflection; Layer 2: razor-sharp mirror lacquer clearcoat
-            vec3 coatEnvSharp=evalShowroomEnv(R, 0.036, uReflectQuality);
+            vec3 coatEnvSharp=evalShowroomEnv(R, lacquer, uReflectQuality);
             vec3 coatEnvBroad=evalShowroomEnv(R, 0.18, uReflectQuality);
             vec3 coatEnv=mix(coatEnvBroad, coatEnvSharp, mix(0.68, 0.94, fGraze));
             float envLuma=dot(coatEnv, vec3(0.2126, 0.7152, 0.0722));
             vec3 coatRefl=mix(vec3(envLuma), coatEnv, mix(0.56, 0.94, fGraze));
             float fCoat=0.048+0.952*fGraze;
+            c*=1.0-0.65*fCoat*coatVal;
             c+=coatRefl*fCoat*srCoat*mix(0.68, 1.16, uReflectQuality)*panelAO;
             float cRough=0.052;
             float ca2=cRough*cRough*cRough*cRough;
@@ -583,11 +647,13 @@ void main(){
         vec3 ambient=base*(1.0-metal)*mix(vec3(0.24,0.26,0.38),skyLin,0.48+0.28*N.y);
         float envScale=mix(0.52, 1.12, uReflectQuality);
         c=(direct+fill+ambient+reflected*fresnel*(1.0-0.60*rough)*envScale)*ao+emission;
+
         if(coatVal>0.01){
-            vec3 coatEnv=evalNeonEnv(R, 0.06, uReflectQuality);
+            vec3 coatEnv=evalNeonEnv(R, lacquer, uReflectQuality);
             float envLuma=dot(coatEnv, vec3(0.2126, 0.7152, 0.0722));
             vec3 coatRefl=mix(vec3(envLuma), coatEnv, mix(0.50, 0.90, fGraze));
             float fCoat=0.044+0.956*fGraze;
+            c*=1.0-0.65*fCoat*coatVal;
             c+=coatRefl*fCoat*coatVal*mix(0.52, 0.96, uReflectQuality)*panelAO;
             float cRough=0.078;
             float ca2=cRough*cRough*cRough*cRough;
@@ -604,6 +670,7 @@ void main(){
         }
     }
 
+    c+=mix(base,vec3(1.0),0.55)*paintFlake*ao;
     float alpha=1.0;
     if(mode>1.5 && mode<2.5){
         float f=0.045+0.955*fGraze;
@@ -625,9 +692,9 @@ void main(){
             vec3 glassTint=uShowroomMode>0.5
                 ? vec3(0.010,0.020,0.030)*mix(vec3(0.42), max(uBase.rgb, vec3(0.20)), 0.35)
                 : vec3(0.018,0.034,0.050)*max(uBase.rgb,vec3(0.24));
-            c=mix(glassTint, gEnv*(uShowroomMode>0.5 ? 1.26 : 1.32), f*0.84+0.14)+vec3(1.25,1.32,1.42)*gGlint*0.80+emission;
-            float baseA=uBase.a*0.92;
-            alpha=clamp(baseA+(1.0-baseA)*f*0.78+gGlint*0.22,0.34,0.95);
+            c=mix(glassTint, gEnv*(uShowroomMode>0.5 ? 1.26 : 1.32), f*0.79+0.055)+vec3(1.25,1.32,1.42)*gGlint*0.26+emission;
+            float baseA=uBase.a*(uBase.a<0.6?0.78:0.96);
+            alpha=clamp(baseA+(1.0-baseA)*f*0.78+gGlint*0.22,0.18,0.95);
         }
     }else if(mode>3.5){
         alpha=clamp(tex4.a*uBase.a,0.0,1.0);
@@ -638,8 +705,16 @@ void main(){
         c*=exp(-reflH*0.38);
     }
 
-    float exposure=uShowroomMode>0.5 ? 0.96 : 1.08;
-    float satBoost=uShowroomMode>0.5 ? 1.07 : 1.16;
+    if(mode>1.5 && mode<3.5){
+        c+=vec3(0.13,0.17,0.21)*(drop+fGraze*0.55);
+        if(abs(vLocal.x)>0.84 && vLocal.z>0.28 && vLocal.z<0.95 && LN.z< -0.4){
+            c=mix(c,uShowroomMode>0.5 ? evalShowroomEnv(R,0.06,uReflectQuality) : evalNeonEnv(R,0.06,uReflectQuality),0.72);
+            alpha=0.96;
+        }
+    }
+    c*=mix(vec3(0.98,1.0,1.035),vec3(1.045,1.01,0.975),uShowroomMode);
+    float exposure=uShowroomMode>0.5 ? 0.94 : mix(0.98,0.84,uDriving.z);
+    float satBoost=uShowroomMode>0.5 ? 1.02 : 1.04;
     c=acesFilmic(c*exposure);
     c=pow(max(c,vec3(0.0001)),vec3(1.0/2.2));
     float luma=dot(c,vec3(0.299,0.587,0.114));
@@ -945,6 +1020,7 @@ void CarAsset::cacheUniforms() {
     u.showroomMode = loc("uShowroomMode");
     u.mirror = loc("uMirror");
     u.bodyStyle = loc("uBodyStyle");
+    u.driving = loc("uDriving");
     u.detailFlags = loc("uDetailFlags");
     const char* samplerNames[] = { "uBaseTex", "uORM", "uNormal", "uEmissiveTex", "uCoatTex" };
     for (int i = 0; i < 5; i++) u.samplers[i] = loc(samplerNames[i]);
@@ -988,8 +1064,8 @@ bool CarAsset::load(AAssetManager* assets) {
         { "Mesh1Mtl", nullptr, nullptr, nullptr },
         { "Mesh62Mtl", "Mesh61Mtl", "Mesh68Mtl", nullptr },
         { "Mesh19Mtl", "Mesh17Mtl", nullptr, nullptr },
+        { nullptr, nullptr },
         { "Mesh2Mtl", nullptr },
-        { "Mesh4Mtl", nullptr },
         { "Mesh16Mtl", "Mesh25Mtl", nullptr, nullptr },
         { "Mesh24Mtl", nullptr, nullptr },
         nullptr,
@@ -1013,8 +1089,8 @@ bool CarAsset::load(AAssetManager* assets) {
         "models/Ferrari458-race.glb", "Ferrari458-race",
         { "Rosso__natural_clearcoat", "Intake__shaded_return" },
         { "Paris__anthracite", "Paris__diamond_cut", "Giallo__wheel_enamel", "Decal__rim_black" },
-        { "Tires", "P_Zero__vulcanised_rubber", "Rubber__Pirelli", "Rubber__P_Zero" },
-        { "LED_bianco", "Bi-Xenon__glass", "Projector_Glass", "Turn_Signal_LED" },
+        { nullptr, "P_Zero__vulcanised_rubber", "Rubber__Pirelli", "Rubber__P_Zero" },
+        { "LED_bianco", "Bi-Xenon__glass", "Projector_Glass", nullptr },
         { "Rosso_LED", "LED_core", "Taillight_Glass", nullptr },
         { "CCM__disc", nullptr },
         { "Paris__red_calipers", nullptr },
@@ -1099,8 +1175,8 @@ bool CarAsset::ensureFerrariPreview(AAssetManager* assets) {
         "models/Ferrari458-preview.glb", "Ferrari458-preview",
         { "Rosso__natural_clearcoat", "Intake__shaded_return" },
         { "Paris__anthracite", "Paris__diamond_cut", "Giallo__wheel_enamel", "Decal__rim_black" },
-        { "Tires", "P_Zero__vulcanised_rubber", "Rubber__Pirelli", "Rubber__P_Zero" },
-        { "LED_bianco", "Bi-Xenon__glass", "Projector_Glass", "Turn_Signal_LED" },
+        { nullptr, "P_Zero__vulcanised_rubber", "Rubber__Pirelli", "Rubber__P_Zero" },
+        { "LED_bianco", "Bi-Xenon__glass", "Projector_Glass", nullptr },
         { "Rosso_LED", "LED_core", "Taillight_Glass", nullptr },
         { "CCM__disc", nullptr },
         { "Paris__red_calipers", nullptr },
@@ -1311,6 +1387,7 @@ bool CarAsset::loadVehicleProfile(AAssetManager* assets, const LoadProfile& prof
             const bool isAccentDecal = material->name &&
                 (!std::strcmp(material->name, "Giallo__wheel_enamel") ||
                  !std::strcmp(material->name, "Decal__rim_black"));
+            if (isAccentDecal) part.detailRole = DetailRole::General;
             if (isHeroCar && !isAccentDecal && rimBaseTex && rimNormTex) {
                 part.textures[0] = rimBaseTex;
                 part.textures[2] = rimNormTex;
@@ -1364,11 +1441,7 @@ bool CarAsset::loadVehicleProfile(AAssetManager* assets, const LoadProfile& prof
             part.metallic = 0.28f;
             part.roughness = 0.24f;
             part.clearcoat = 0.80f;
-            if (profile.kind == ModelKind::XiaomiSU7) {
-                // SU7 sport performance red caliper finish
-                part.textures[0] = whiteTex;
-                part.base[0] = 0.72f; part.base[1] = 0.06f; part.base[2] = 0.08f; part.base[3] = 1.f;
-            } else if (profile.kind == ModelKind::LynkCo08) {
+            if (profile.kind == ModelKind::LynkCo08) {
                 part.base[0] = 0.78f; part.base[1] = 0.08f; part.base[2] = 0.10f; part.base[3] = 1.f;
             }
         }
@@ -1423,6 +1496,25 @@ bool CarAsset::loadVehicleProfile(AAssetManager* assets, const LoadProfile& prof
             }
         }
 
+        // SU7's Mesh4 carries the original embossed sidewall texture.
+        const char* name = material->name ? material->name : "";
+        if (profile.kind == ModelKind::XiaomiSU7 && !std::strcmp(name, "Mesh4Mtl")) {
+            part.detailRole = DetailRole::Tire;
+            part.metallic = 0.f;
+            part.roughness = 0.81f;
+        }
+        if (!std::strcmp(name, "Turn_Signal_LED") || !std::strcmp(name, "Amber_repeater"))
+            part.detailRole = DetailRole::Indicator;
+        if (!std::strcmp(name, "01__Wheel_cap")) part.isRim = true;
+        if (profile.kind == ModelKind::TeslaModelY && !std::strcmp(name, "RimMtl")) {
+            part.base[0] = 0.115f; part.base[1] = 0.128f; part.base[2] = 0.15f;
+        }
+        // Reprojected UVs cannot sample the source mesh's packed ORM atlas.
+        if (part.useProcLampUV || part.textures[0] == rimBaseTex ||
+            part.textures[0] == tireBaseTex || part.textures[0] == brakeBaseTex) {
+            part.textures[1] = whiteTex;
+            part.hasAO = false;
+        }
         part.alphaCutoff = material->alpha_cutoff;
         if (part.useProcLampUV) {
             // Procedural lamp cavity parts render opaque with smoked lens clearcoat over internal LEDs
@@ -1477,6 +1569,15 @@ bool CarAsset::loadVehicleProfile(AAssetManager* assets, const LoadProfile& prof
                 slot = it->second;
             }
 
+            // The original simplified SUV cabin boxes protrude through the
+            // sloping windows. Match only their known top corners, leaving the
+            // hood and cargo liners in the same primitive untouched.
+            const bool lynk = profile.kind == ModelKind::LynkCo08;
+            const bool modelY = profile.kind == ModelKind::TeslaModelY;
+            const char* mat = primitive.material ? primitive.material->name : nullptr;
+            const bool cabin = grp == PartGroup::Body && mat &&
+                ((lynk && !std::strcmp(mat, "TrimBlackMtl")) ||
+                 (modelY && !std::strcmp(mat, "InteriorDarkMtl")));
             PartBuilder& pb = builders[slot];
             size_t baseVert = pb.vertices.size() / 12;
             pb.vertices.reserve((baseVert + count) * 12);
@@ -1494,6 +1595,12 @@ bool CarAsset::loadVehicleProfile(AAssetManager* assets, const LoadProfile& prof
                 float px = (wp[0] - centerX) * scale * zSign;
                 float py = (wp[1] - lo[1]) * scale;
                 float pz = (wp[2] - centerZ) * scale * zSign;
+                if (cabin && fabsf(fabsf(px)-(lynk?0.68f:0.66f)) < 0.001f &&
+                    fabsf(py-(lynk?1.32f:1.24f)) < 0.001f &&
+                    fabsf(pz-(pz<0.f ? (lynk?-1.12f:-1.25f) : (lynk?0.85f:0.92f))) < 0.001f) {
+                    py = lynk ? 0.94f : 0.91f;
+                    px *= 0.94f;
+                }
                 float nx = wn[0] * zSign, ny = wn[1], nz = wn[2] * zSign;
                 float tx = wt[0] * zSign, ty = wt[1], tz = wt[2] * zSign;
                 pb.plo[0] = std::min(pb.plo[0], px); pb.phi[0] = std::max(pb.phi[0], px);
@@ -1508,6 +1615,39 @@ bool CarAsset::loadVehicleProfile(AAssetManager* assets, const LoadProfile& prof
         }
     }
 
+    if (profile.kind == ModelKind::LynkCo08 || profile.kind == ModelKind::TeslaModelY) {
+        // Tapered, reclined seat backs and headrests in a single static batch.
+        PartBuilder seats;
+        seats.part = initPartFromMaterial(nullptr, PartGroup::Body);
+        seats.part.base[0] = 0.035f; seats.part.base[1] = 0.041f; seats.part.base[2] = 0.05f;
+        seats.part.metallic = 0.f;
+        seats.part.roughness = 0.78f;
+        auto cushion = [&](float x, float y, float z, float w, float h, float depth) {
+            for (int j = 0; j < 8; ++j) {
+                for (int i = 0; i < 12; ++i) {
+                    for (int corner : {0, 2, 1, 1, 2, 3}) {
+                        float a = PI_F * (i + (corner & 1)) / 6.f;
+                        float b = PI_F * ((j + (corner >> 1)) / 8.f - 0.5f);
+                        float t = sinf(b), radius = sqrtf(std::max(0.f,cosf(b)));
+                        float nx = cosf(a)*radius/w, ny = t*t*t/h, nz = sinf(a)*radius/depth;
+                        ny += 0.18f*nz;
+                        float inv = 1.f/sqrtf(nx*nx+ny*ny+nz*nz);
+                        seats.vertices.insert(seats.vertices.end(), {
+                            x+w*cosf(a)*radius*(1.f-0.09f*t), y+h*t, z+depth*sinf(a)*radius-0.18f*h*t,
+                            nx*inv,ny*inv,nz*inv,0.f,0.f,1.f,0.f,0.f,1.f});
+                    }
+                }
+            }
+        };
+        for (float x : {-0.36f,0.36f}) {
+            for (float z : {-0.91f,-0.05f}) {
+                const float y = (profile.kind == ModelKind::LynkCo08 ? 1.03f : 1.00f) - (z< -0.5f ? 0.05f : 0.f);
+                cushion(x,y,z,0.226f,0.20f,0.093f);
+                cushion(x,y+0.245f,z-0.033f,0.131f,0.104f,0.076f);
+            }
+        }
+        builders.push_back(std::move(seats));
+    }
     const CarCustom::VehicleMounts mounts = CarCustom::vehicleMounts(bodyIndexFromKind(profile.kind));
     auto wheelCenterForVert = [&](PartGroup grp, float px, float py, float pz, float wc[3]) {
         int idx = -1;
@@ -1583,17 +1723,9 @@ bool CarAsset::loadVehicleProfile(AAssetManager* assets, const LoadProfile& prof
             regenTangents = true;
         } else if (pb.part.useProcLampUV && pb.part.isTaillight) {
             if (profile.kind == ModelKind::Ferrari458) {
-                // Twin circular round taillights: project each side into centered [0..1]^2 circle
-                float minAX = 1e9f, maxAX = -1e9f, minY = 1e9f, maxY = -1e9f;
-                for (size_t i = 0; i < vCount; i++) {
-                    float* v = pb.vertices.data() + i * 12;
-                    float ax = fabsf(v[0]);
-                    minAX = std::min(minAX, ax); maxAX = std::max(maxAX, ax);
-                    minY = std::min(minY, v[1]); maxY = std::max(maxY, v[1]);
-                }
-                const float cAX = (minAX + maxAX) * 0.5f;
-                const float cY = (minY + maxY) * 0.5f;
-                const float rad = std::max(0.05f, std::max(maxAX - minAX, maxY - minY) * 0.52f);
+                // The shared lens material also covers side reflectors. Fit the
+                // two LED circles to the actual emitters across both LODs.
+                const float cAX = 0.764f, cY = 0.817f, rad = 0.076f;
                 for (size_t i = 0; i < vCount; i++) {
                     float* v = pb.vertices.data() + i * 12;
                     v[6] = clampf(0.5f + (fabsf(v[0]) - cAX) / (2.f * rad), 0.f, 1.f);
@@ -1623,11 +1755,13 @@ bool CarAsset::loadVehicleProfile(AAssetManager* assets, const LoadProfile& prof
             } else {
                 // SU7 Star-Ring & Lynk 08 Energy-Crystal full-width rear bar
                 const float spanX = std::max(0.20f, pb.phi[0] - pb.plo[0]);
-                const float spanY = std::max(0.05f, pb.phi[1] - pb.plo[1]);
+                const bool su7 = profile.kind == ModelKind::XiaomiSU7;
+                const float lampBottom = su7 ? 0.69f : 0.967f;
+                const float spanY = su7 ? 0.11f : 0.107f;
                 for (size_t i = 0; i < vCount; i++) {
                     float* v = pb.vertices.data() + i * 12;
                     v[6] = clampf((v[0] - pb.plo[0]) / spanX, 0.f, 1.f);
-                    v[7] = clampf((v[1] - pb.plo[1]) / spanY, 0.f, 1.f);
+                    v[7] = clampf((v[1] - lampBottom) / spanY, 0.f, 1.f);
                 }
             }
             regenTangents = true;
@@ -1643,12 +1777,17 @@ bool CarAsset::loadVehicleProfile(AAssetManager* assets, const LoadProfile& prof
                 float dx = v[0] - wc[0], dy = v[1] - wc[1], dz = v[2] - wc[2];
                 float ang = (atan2f(dy, dz) + PI_F) / (2.f * PI_F);
                 float r = sqrtf(dy * dy + dz * dz);
-                if (fabsf(v[3]) < 0.62f) {
-                    v[6] = clampf(0.5f + dx / (2.f * halfW), 0.02f, 0.98f);
-                    v[7] = clampf(ang * 0.48f + 0.01f, 0.01f, 0.49f);
+                // Keep all three corners on the same atlas island. Unwrap
+                // around the first corner before interpolating across the seam.
+                const float* tri = v - (i % 3) * 12;
+                float start = (atan2f(tri[1]-wc[1], tri[2]-wc[2]) + PI_F) / (2.f*PI_F);
+                ang -= roundf(ang - start);
+                if (fabsf(tri[3])+fabsf(tri[15])+fabsf(tri[27]) < 1.86f) {
+                    v[6] = ang;
+                    v[7] = clampf(0.25f + dx / (4.f * halfW), 0.01f, 0.49f);
                 } else {
                     float rn = clampf((r - rimR) / std::max(0.03f, tireR - rimR), 0.f, 1.f);
-                    v[6] = clampf(ang, 0.f, 1.f);
+                    v[6] = wc[0] > 0.f ? 1.f - ang : ang;
                     v[7] = clampf(0.51f + rn * 0.48f, 0.51f, 0.99f);
                 }
             }
@@ -1681,6 +1820,56 @@ bool CarAsset::loadVehicleProfile(AAssetManager* assets, const LoadProfile& prof
             generateTangents(pb.vertices.data(), vCount);
         }
 
+        // Some simplified panels have duplicate vertices at UV islands. Weld
+        // only compatible shading normals within a part, never across shutlines.
+        if (pb.part.detailRole == DetailRole::BodyPaint) {
+            struct Cluster { float reference[3], sum[3]; };
+            std::unordered_multimap<uint64_t, Cluster> clusters;
+            std::vector<Cluster*> smoothing(vCount);
+            for (size_t i = 0; i < vCount; ++i) {
+                const float* v = pb.vertices.data() + i*12;
+                uint64_t key = 0;
+                for (int k = 0; k < 3; ++k)
+                    key = (key << 16) | uint16_t(lroundf(v[k]*10000.f));
+                const float* n = v + 3;
+                auto range = clusters.equal_range(key);
+                for (auto it = range.first; it != range.second; ++it) {
+                    const float* axis = it->second.reference;
+                    if (axis[0]*n[0]+axis[1]*n[1]+axis[2]*n[2] > 0.966f) {
+                        smoothing[i] = &it->second;
+                        break;
+                    }
+                }
+                if (!smoothing[i])
+                    smoothing[i] = &clusters.emplace(key, Cluster{{n[0],n[1],n[2]}, {}})->second;
+                for (int k = 0; k < 3; ++k) smoothing[i]->sum[k] += n[k];
+            }
+            for (size_t i = 0; i < vCount; ++i) {
+                const float* n = smoothing[i]->sum;
+                float len = sqrtf(n[0]*n[0]+n[1]*n[1]+n[2]*n[2]);
+                if (len > 1e-6f)
+                    for (int k = 0; k < 3; ++k) pb.vertices[i*12+3+k] = n[k]/len;
+            }
+        }
+        // Preserve split normals at hard edges. Estimate continuous curvature
+        // only along triangle edges, packing magnitude alongside tangent sign.
+        if (pb.part.detailRole == DetailRole::BodyPaint) {
+            for (size_t i = 0; i < vCount; i += 3) {
+                float* tri = pb.vertices.data() + i * 12;
+                float turn = 0.f, span = 0.f;
+                for (int j = 0; j < 3; ++j) {
+                    const float* a = tri + j * 12;
+                    const float* b = tri + ((j + 1) % 3) * 12;
+                    for (int k = 0; k < 3; ++k) {
+                        turn += (a[k+3]-b[k+3]) * (a[k+3]-b[k+3]);
+                        span += (a[k]-b[k]) * (a[k]-b[k]);
+                    }
+                }
+                float bend = sqrtf(turn / (span + 0.0001f));
+                for (int j = 0; j < 3; ++j)
+                    tri[j*12+11] = copysignf(1.f + bend / (bend + 4.f), tri[j*12+11]);
+            }
+        }
         pb.part.count = GLsizei(vCount);
         for (int c = 0; c < 3; c++) pb.part.center[c] = (pb.plo[c] + pb.phi[c]) * 0.5f;
         glGenBuffers(1, &pb.part.vbo);
@@ -1899,6 +2088,7 @@ void CarAsset::loadSpoilers(AAssetManager* assets) {
                     part.roughness = 0.20f;
                     part.clearcoat = 0.85f;
                 } else {
+                    part.detailRole = DetailRole::Carbon;
                     part.base[0] = 0.06f; part.base[1] = 0.065f; part.base[2] = 0.075f; part.base[3] = 1.f;
                     part.metallic = 0.35f;
                     part.roughness = 0.30f;
@@ -2153,7 +2343,7 @@ void CarAsset::drawPartList(const std::vector<Part>& list, const Mat4& root, int
         float tintMode = float(int(p.paintMode));
         float metallic = p.metallic;
         float roughness = p.roughness;
-        if (p.isRim && tintOriginalRim) {
+        if (p.detailRole == DetailRole::Rim && tintOriginalRim) {
             tintMode = float(int(PaintMode::WheelTint));
             metallic = std::max(metallic, 0.80f);
             roughness = std::min(roughness, 0.28f);
@@ -2178,7 +2368,7 @@ void CarAsset::drawPartList(const std::vector<Part>& list, const Mat4& root, int
         glUniform1f(u.tint, tintMode);
         glUniform2f(u.alphaMode, float(int(p.alphaStyle)), p.alphaCutoff);
         if (u.detailFlags >= 0) {
-            glUniform4f(u.detailFlags, float(int(p.detailRole)), lightsState, 0.f, 0.f);
+            glUniform4f(u.detailFlags, float(int(p.detailRole)), lightsState, p.isTaillight ? 1.f : 0.f, 0.f);
         }
         for (int i = 0; i < 5; i++) {
             glActiveTexture(GL_TEXTURE0 + i);
@@ -2212,7 +2402,7 @@ void CarAsset::drawPlate(const Mat4& root, const CarCustom::VehicleMounts& mount
     if (u.detailFlags >= 0) glUniform4f(u.detailFlags, 0.f, 1.f, 0.f, 0.f);
 
     glUniform4f(u.base, 0.04f, 0.06f, 0.10f, 1.f);
-    glUniform3f(u.emissive, 0.08f, 0.42f, 0.65f);
+    glUniform3f(u.emissive, 0.005f, 0.008f, 0.012f);
     glUniform4f(u.material, 0.4f, 0.3f, 0.2f, 0.f);
     for (int i = 0; i < 5; i++) {
         glActiveTexture(GL_TEXTURE0 + i);
@@ -2226,8 +2416,8 @@ void CarAsset::drawPlate(const Mat4& root, const CarCustom::VehicleMounts& mount
     glVertexAttribPointer(3, 4, GL_FLOAT, GL_FALSE, 48, (const void*)32);
     glDrawArrays(GL_TRIANGLES, 0, 6);
 
-    glUniform4f(u.base, 0.35f, 0.35f, 0.35f, 1.f);
-    glUniform3f(u.emissive, 0.90f, 0.90f, 0.90f);
+    glUniform4f(u.base, 0.85f, 0.85f, 0.85f, 1.f);
+    glUniform3f(u.emissive, 0.24f, 0.24f, 0.24f);
     glUniform4f(u.material, 0.10f, 0.35f, 0.25f, 0.f);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, plateTex);
@@ -2263,7 +2453,7 @@ void CarAsset::draw(const Renderer& r, const Mat4& root, const CarCustom::Config
                     float mirrorPlaneY,
                     float spoilerPopScale,
                     float wheelPopScale,
-                    float wheelSteer) const {
+                    float wheelSteer, float brake, float signal, bool rain) const {
     if (!ready()) return;
     const CarCustom::Config cfg = CarCustom::sanitize(rawCfg);
     const MeshBundle* bundle = resolveBundle(cfg.bodyModel, usePreviewModel);
@@ -2292,6 +2482,7 @@ void CarAsset::draw(const Renderer& r, const Mat4& root, const CarCustom::Config
 
     glUniformMatrix4fv(u.vp, 1, GL_FALSE, r.viewProj.m);
     glUniform3fv(u.cam, 1, r.camPos);
+    glUniform3f(u.driving, clampf(brake, 0.f, 1.f), signal, rain ? 1.f : 0.f);
     glUniform3fv(u.sun, 1, r.sunDir);
     glUniform3f(u.sky, r.skyMid.r, r.skyMid.g, r.skyMid.b);
     glUniform3f(u.horizon, r.skyHorizon.r, r.skyHorizon.g, r.skyHorizon.b);
@@ -2396,7 +2587,7 @@ void CarAsset::draw(const Renderer& r, const Mat4& root, const CarCustom::Config
             glUniform1f(u.tint, float(int(p.paintMode)));
             glUniform2f(u.alphaMode, float(int(p.alphaStyle)), p.alphaCutoff);
             if (u.detailFlags >= 0) {
-                glUniform4f(u.detailFlags, float(int(p.detailRole)), lightsState, 0.f, 0.f);
+                glUniform4f(u.detailFlags, float(int(p.detailRole)), lightsState, p.isTaillight ? 1.f : 0.f, 0.f);
             }
             for (int i = 0; i < 5; i++) {
                 glActiveTexture(GL_TEXTURE0 + i);
@@ -2416,9 +2607,10 @@ void CarAsset::draw(const Renderer& r, const Mat4& root, const CarCustom::Config
             const float lx = bundle->parts[i].center[0];
             const float ly = bundle->parts[i].center[1];
             const float lz = bundle->parts[i].center[2];
-            const float wx = root.m[0] * lx + root.m[4] * ly + root.m[8] * lz + root.m[12];
-            const float wy = root.m[1] * lx + root.m[5] * ly + root.m[9] * lz + root.m[13];
-            const float wz = root.m[2] * lx + root.m[6] * ly + root.m[10] * lz + root.m[14];
+            const Mat4 pose = groupMatrix(bundle->parts[i].group, root, mounts, inter, wheelSpin, interact, wheelSteer);
+            const float wx = pose.m[0] * lx + pose.m[4] * ly + pose.m[8] * lz + pose.m[12];
+            const float wy = pose.m[1] * lx + pose.m[5] * ly + pose.m[9] * lz + pose.m[13];
+            const float wz = pose.m[2] * lx + pose.m[6] * ly + pose.m[10] * lz + pose.m[14];
             const float dx = wx - r.camPos[0], dy = wy - r.camPos[1], dz = wz - r.camPos[2];
             if (count < 64) {
                 order[count++] = { i, dx * dx + dy * dy + dz * dz };

@@ -48,7 +48,8 @@ public:
               float mirrorPlaneY = -100.f,
               float spoilerPopScale = 1.f,
               float wheelPopScale = 1.f,
-              float wheelSteer = 0.f) const;
+              float wheelSteer = 0.f, float brake = 0.f,
+              float signal = 0.f, bool rain = false) const;
 
     // Convenience overload for default/AI vehicles (solid paint, stock rims, rolling wheels).
     void draw(const Renderer& renderer, const Mat4& root, int bodyModel, Color paint,
@@ -79,7 +80,7 @@ private:
         Carbon = 6,
         BrakeDisc = 7,
         Caliper = 8,
-        ChromeTrim = 9
+        ChromeTrim = 9, Indicator = 10
     };
 
     struct Part {
@@ -122,7 +123,7 @@ private:
         GLint base = -1, emissive = -1, material = -1;
         GLint uv = -1, normalScale = -1, tint = -1, alphaMode = -1;
         GLint reflectQuality = -1, showroomMode = -1, mirror = -1;
-        GLint bodyStyle = -1, detailFlags = -1;
+        GLint bodyStyle = -1, detailFlags = -1, driving = -1;
         GLint samplers[5] = { -1, -1, -1, -1, -1 };
     };
 

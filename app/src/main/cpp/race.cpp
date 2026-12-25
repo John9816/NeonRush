@@ -60,7 +60,7 @@ void Game::setupGrid() {
         c.progress = s - track.length;
     }
     for (int i = 0; i < n; i++) {
-        cars[i].visY = groundY(cars[i].x, cars[i].z);
+        cars[i].visY = 0.f; // grid sits on the asphalt, above the recessed terrain
     }
     RaceMech::resetChaseCamera(chaseCam, cars[playerIdx].heading);
     updatePositions();
@@ -224,7 +224,7 @@ void Game::stepRacePhysics(float dt) {
         }
 
         integrate(c, dt, false, driftOut);
-        c.wheelSpin += (c.speed / 0.33f) * dt;
+        c.wheelTravel += c.speed * dt;
         if (i == playerIdx && !c.finished) {
             const float spKmh = fabsf(c.speed) * 3.6f;
             if (spKmh > playerMaxSpeedKmh) playerMaxSpeedKmh = spKmh;
@@ -512,7 +512,9 @@ void Game::integrate(Car& c, float dt, bool attract, const RaceMech::DriftStepOu
     const float curbSink = (fabsf(c.lat) > halfW - 0.15f)
             ? -0.015f * clampf((fabsf(c.lat) - (halfW - 0.15f)) / 1.0f, 0.f, 1.f)
             : 0.f;
-    const float targetVisY = groundY(c.x, c.z) + curbSink;
+    // Terrain sits 6 cm below the road. Follow the actual rendered plane.
+    const float targetVisY = curbSink + smoothstepf(halfW + 1.f, halfW + 6.f, fabsf(c.lat))
+                                       * groundY(c.x, c.z);
     c.visY = lerpf(c.visY, targetVisY, 1.f - expf(-dt * 16.f));
 
     // Outward roll: +rotZ leans roof toward -X (right) when turning left (+yaw / +steer / +drift.angle)

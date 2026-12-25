@@ -264,7 +264,7 @@ void Game::render() {
         Mat4 root;
         CarCustom::Config cfg;
         float wheelSpin;
-        float wheelSteer;
+        float wheelSteer, brake, signal;
         bool isPlayer;
         float distance;
     };
@@ -298,15 +298,54 @@ void Game::render() {
         }
 
         if (useDetailed) {
-            detailedCars[detailedCount++] = { root, drawCfg, c.wheelSpin, c.wheelSteer, isPl, distance };
+            const float pulse = fmodf(raceTime, 0.72f) < 0.36f ? 1.f : 0.f;
+            const float signal = fabsf(c.wheelSteer) > 0.16f && !c.drift.drifting && fabsf(c.speed) > 1.f
+                ? copysignf(pulse, c.wheelSteer) : 0.f;
+            detailedCars[detailedCount++] = { root, drawCfg, c.wheelTravel / CarCustom::vehicleMounts(drawCfg.bodyModel).wheelRadius, c.wheelSteer,
+                                              c.brake, signal, isPl, distance };
         } else {
-            buildCarMesh(r.mesh, root, c.paint, c.accent, c.style, true);
+            // Match distant silhouettes to the GLB's measured height and length.
+            static constexpr float heights[] = {1.29f, 1.57f, 1.195f, 1.396f, 1.563f};
+            const int shape = drawCfg.bodyModel == CarCustom::BODY_FERRARI458 ? 1 : 0;
+            const float sy = heights[drawCfg.bodyModel] / carDims(shape).roofH;
+            Mat4 proxy = Mat4::mul(root, Mat4::scale(0.94f, sy, 4.50f/4.64f));
+            buildCarMesh(r.mesh, proxy, col(drawCfg.paintRgb), c.accent, shape, true);
         }
 
-        // Soft translucent ground shadow ellipse flat on the road (controlled by quality tier)
+        const Mat4 road = Mat4::mul(Mat4::translate(c.x, y, c.z), Mat4::rotY(visYaw));
         if (qBudget.enableShadows) {
-            Mat4 shadowRoot = Mat4::mul(Mat4::translate(c.x, y, c.z), Mat4::rotY(visYaw));
-            buildCarShadow(r.alphaFxMesh, shadowRoot);
+            buildCarShadow(r.alphaFxMesh, road);
+            if (useDetailed) {
+                const auto mounts = CarCustom::vehicleMounts(drawCfg.bodyModel);
+                for (const auto& w : mounts.wheelPos)
+                    Workshop::addFeatheredOval(r.alphaFxMesh, road, w[0], 0.023f, w[2],
+                                               0.22f, mounts.wheelRadius, 0.91f, 12);
+            }
+        }
+        if (useDetailed && qualityTier > 0 && distance < 38.f*38.f) {
+            const auto lamps = CarCustom::vehicleInteract(drawCfg.bodyModel);
+            const float wet = weather == 2 ? 1.f : 0.f;
+            // Stretch reflected lamp footprints along the road, clear of body roll.
+            auto pool = [&](float x, float z, float width, float length, Color color) {
+                float center[3];
+                transformPoint(road, x, 0.026f, z, center);
+                const Color edge = colA(color, 0.f);
+                for (int j = 0; j < 12; ++j) {
+                    r.fxMesh.vert(center[0],center[1],center[2],0,1,0,color);
+                    for (int k : {j,j+1}) {
+                        float a = PI_F * k / 6.f, p[3];
+                        transformPoint(road,x+width*cosf(a),0.026f,z+length*sinf(a),p);
+                        r.fxMesh.vert(p[0],p[1],p[2],0,1,0,edge);
+                    }
+                }
+            };
+            for (int side = 0; side < 2; ++side) {
+                const auto& head = lamps.headlightPos[side];
+                const auto& tail = lamps.taillightPos[side];
+                pool(head[0],head[2]+1.6f,0.84f,1.9f+wet,col(0xB9DAFF,0.075f+0.12f*wet));
+                pool(tail[0],tail[2]-0.45f,0.34f,0.74f+wet,col(0xFF2010,0.06f+0.14f*wet+0.2f*c.brake));
+            }
+            if (wet > 0.f) pool(0.f,-2.16f,1.06f,0.96f,col(drawCfg.paintRgb,0.10f));
         }
 
         const CarAsset::ModelKind kind = useDetailed ? carAsset.resolvedKind(drawCfg.bodyModel) : CarAsset::ModelKind::None;
@@ -337,12 +376,12 @@ void Game::render() {
             }
             buildNitroFlame(r.fxMesh, root, c.speed, time, i, kind, pal, flameScale);
         }
-        if (c.brake > 0.1f) {
-            buildBrakeGlow(r.fxMesh, root, c.brake, kind);
+        if (!useDetailed && c.brake > 0.1f) {
+            buildProxyBrakeGlow(r.fxMesh, root, c.brake);
         }
         // Soft camera-facing headlight & taillight halo billboards on nearby detailed cars in race mode
         if (useDetailed && distance < 52.f * 52.f) {
-            buildLampGlowBillboards(r.fxMesh, root, drawCfg.bodyModel, rx, ry, rz, ux, uy, uz, false, 0.72f);
+            buildLampGlowBillboards(r.fxMesh, root, drawCfg.bodyModel, rx, ry, rz, ux, uy, uz, false, 0.72f, c.brake);
         }
     }
     if (staticMeshDirty) {
@@ -355,14 +394,16 @@ void Game::render() {
     for (int i = 0; i < detailedCount; i++) {
         carAsset.draw(r, detailedCars[i].root, detailedCars[i].cfg, detailedCars[i].wheelSpin,
                       detailedCars[i].isPlayer, false, nullptr, false, qBudget.reflectionQuality,
-                      false, 1.f, -100.f, 1.f, 1.f, detailedCars[i].wheelSteer);
+                      false, 1.f, -100.f, 1.f, 1.f, detailedCars[i].wheelSteer,
+                      detailedCars[i].brake, detailedCars[i].signal, weather == 2);
     }
     r.drawAlphaFx();
     std::sort(detailedCars, detailedCars + detailedCount, [](const CarDraw& a, const CarDraw& b) { return a.distance > b.distance; });
     for (int i = 0; i < detailedCount; i++) {
         carAsset.draw(r, detailedCars[i].root, detailedCars[i].cfg, detailedCars[i].wheelSpin,
                       detailedCars[i].isPlayer, true, nullptr, false, qBudget.reflectionQuality,
-                      false, 1.f, -100.f, 1.f, 1.f, detailedCars[i].wheelSteer);
+                      false, 1.f, -100.f, 1.f, 1.f, detailedCars[i].wheelSteer,
+                      detailedCars[i].brake, detailedCars[i].signal, weather == 2);
     }
     r.drawFx();
     r.resolveAaPass(qBudget.aaMode);
@@ -591,13 +632,13 @@ void Game::addGlowBillboard(MeshBatch& fx, const float center[3],
 
 void Game::buildLampGlowBillboards(MeshBatch& fx, const Mat4& root, int bodyModel,
                                     float rx, float ry, float rz, float ux, float uy, float uz,
-                                    bool includeBeamsAndPools, float strength) {
+                                    bool includeBeamsAndPools, float strength, float brake) {
     const CarCustom::VehicleInteract inter = CarCustom::vehicleInteract(bodyModel);
     const float st = clampf(strength, 0.2f, 2.0f);
     const Color headCore = col(0xF6FBFF, 0.56f * st);
     const Color headHalo = col(0x72D9D2, 0.22f * st);
-    const Color tailCore = col(0xB85A62, 0.52f * st);
-    const Color tailHalo = col(0x7D3D45, 0.20f * st);
+    const Color tailCore = col(0xFF3723, (0.32f + 0.42f*brake) * st);
+    const Color tailHalo = col(0xE02419, (0.13f + 0.24f*brake) * st);
     const Color beamCol = col(0xC8D9D8, 0.09f * st);
     const Color poolCol = col(0xC8D9D8, 0.14f * st);
     const Color poolOuter = col(0x72D9D2, 0.06f * st);
@@ -870,7 +911,8 @@ void Game::buildNitroFlame(MeshBatch& fx, const Mat4& root, float speed, float t
         nozzleX = m.exhaustX; nozzleY = m.exhaustY; nozzleZ = m.exhaustZ;
     }
     const int segs = 6;
-    for (int side = -1; side <= 1; side += 2) {
+    const int nozzleStep = kind == CarAsset::ModelKind::Ferrari458 ? 1 : 2;
+    for (int side = -1; side <= 1; side += nozzleStep) {
         const float nx = float(side) * nozzleX;
         const float phase = float(carIdx) * 2.13f + float(side) * 1.47f;
         const float flick = 0.80f + 0.18f * sinf(t * 58.f + phase) + 0.10f * cosf(t * 97.f + phase * 1.7f);
@@ -916,115 +958,9 @@ void Game::buildNitroFlame(MeshBatch& fx, const Mat4& root, float speed, float t
     }
 }
 
-void Game::buildBrakeGlow(MeshBatch& fx, const Mat4& root, float brake, CarAsset::ModelKind kind) {
-    const float k = clampf(brake, 0.f, 1.f);
-    const Color core = col(0xB85A62, 0.72f * k);
-    const Color halo = col(0x7D3D45, 0.28f * k);
-    if (kind == CarAsset::ModelKind::XiaomiSU7) {
-        float A[3], B[3], C[3], D[3];
-        const float barY = 0.718f;
-        transformPoint(root, -0.38f, barY - 0.022f, -2.248f, A);
-        transformPoint(root,  0.38f, barY - 0.022f, -2.248f, B);
-        transformPoint(root,  0.38f, barY + 0.022f, -2.248f, C);
-        transformPoint(root, -0.38f, barY + 0.022f, -2.248f, D);
-        fx.quad3(A, B, C, D, core);
-
-        transformPoint(root, -0.42f, barY - 0.055f, -2.268f, A);
-        transformPoint(root,  0.42f, barY - 0.055f, -2.268f, B);
-        transformPoint(root,  0.42f, barY + 0.055f, -2.268f, C);
-        transformPoint(root, -0.42f, barY + 0.055f, -2.268f, D);
-        fx.quad3(A, B, C, D, halo);
-
-        const float sideY = 0.740f;
-        for (int side = -1; side <= 1; side += 2) {
-            const float s = float(side);
-            const float xIn = s * 0.38f, xOut = s * 0.72f;
-            const float zIn = -2.220f, zOut = -2.125f;
-            transformPoint(root, xIn,  sideY - 0.048f, zIn,  A);
-            transformPoint(root, xOut, sideY - 0.048f, zOut, B);
-            transformPoint(root, xOut, sideY + 0.048f, zOut, C);
-            transformPoint(root, xIn,  sideY + 0.048f, zIn,  D);
-            fx.quad3(A, B, C, D, core);
-
-            const float hxIn = s * 0.32f, hxOut = s * 0.78f;
-            transformPoint(root, hxIn,  sideY - 0.095f, zIn  - 0.025f, A);
-            transformPoint(root, hxOut, sideY - 0.095f, zOut - 0.025f, B);
-            transformPoint(root, hxOut, sideY + 0.095f, zOut - 0.025f, C);
-            transformPoint(root, hxIn,  sideY + 0.095f, zIn  - 0.025f, D);
-            fx.quad3(A, B, C, D, halo);
-        }
-        return;
-    }
-    if (kind == CarAsset::ModelKind::Ferrari458) {
-        // Ferrari 458 iconic twin circular LED taillights at (±0.77, 0.82, -2.06)
-        float A[3], B[3], C[3], D[3];
-        for (int side = -1; side <= 1; side += 2) {
-            const float lx = float(side) * 0.77f;
-            const float ly = 0.82f;
-            const float lz = -2.08f;
-            transformPoint(root, lx - 0.085f, ly - 0.085f, lz, A);
-            transformPoint(root, lx + 0.085f, ly - 0.085f, lz, B);
-            transformPoint(root, lx + 0.085f, ly + 0.085f, lz, C);
-            transformPoint(root, lx - 0.085f, ly + 0.085f, lz, D);
-            fx.quad3(A, B, C, D, core);
-
-            transformPoint(root, lx - 0.16f, ly - 0.16f, lz - 0.025f, A);
-            transformPoint(root, lx + 0.16f, ly - 0.16f, lz - 0.025f, B);
-            transformPoint(root, lx + 0.16f, ly + 0.16f, lz - 0.025f, C);
-            transformPoint(root, lx - 0.16f, ly + 0.16f, lz - 0.025f, D);
-            fx.quad3(A, B, C, D, halo);
-        }
-        return;
-    }
-    if (kind == CarAsset::ModelKind::LynkCo08) {
-        // Lynk & Co 08 full-width energy-crystal taillight bar at Y~1.01m, Z=-2.21m
-        float A[3], B[3], C[3], D[3];
-        const float barY = 1.010f;
-        transformPoint(root, -0.62f, barY - 0.028f, -2.212f, A);
-        transformPoint(root,  0.62f, barY - 0.028f, -2.212f, B);
-        transformPoint(root,  0.62f, barY + 0.028f, -2.212f, C);
-        transformPoint(root, -0.62f, barY + 0.028f, -2.212f, D);
-        fx.quad3(A, B, C, D, core);
-
-        transformPoint(root, -0.68f, barY - 0.068f, -2.235f, A);
-        transformPoint(root,  0.68f, barY - 0.068f, -2.235f, B);
-        transformPoint(root,  0.68f, barY + 0.068f, -2.235f, C);
-        transformPoint(root, -0.68f, barY + 0.068f, -2.235f, D);
-        fx.quad3(A, B, C, D, halo);
-
-        for (int side = -1; side <= 1; side += 2) {
-            const float s = float(side);
-            transformPoint(root, s * 0.62f, barY - 0.032f, -2.195f, A);
-            transformPoint(root, s * 0.80f, barY - 0.032f, -1.980f, B);
-            transformPoint(root, s * 0.80f, barY + 0.032f, -1.980f, C);
-            transformPoint(root, s * 0.62f, barY + 0.032f, -2.195f, D);
-            fx.quad3(A, B, C, D, core);
-        }
-        return;
-    }
-    if (kind == CarAsset::ModelKind::TeslaModel3 || kind == CarAsset::ModelKind::TeslaModelY) {
-        // Tesla Model 3 & Model Y iconic C-shaped left/right LED taillights
-        const bool isY = (kind == CarAsset::ModelKind::TeslaModelY);
-        const float ly = isY ? 0.995f : 0.888f;
-        const float lz = isY ? -2.145f : -2.125f;
-        const float lx = isY ? 0.56f : 0.54f;
-        float A[3], B[3], C[3], D[3];
-        for (int side = -1; side <= 1; side += 2) {
-            const float s = float(side);
-            transformPoint(root, s * (lx - 0.16f), ly - 0.055f, lz, A);
-            transformPoint(root, s * (lx + 0.14f), ly - 0.055f, lz + 0.09f, B);
-            transformPoint(root, s * (lx + 0.14f), ly + 0.055f, lz + 0.09f, C);
-            transformPoint(root, s * (lx - 0.16f), ly + 0.055f, lz, D);
-            fx.quad3(A, B, C, D, core);
-
-            transformPoint(root, s * (lx - 0.22f), ly - 0.115f, lz - 0.025f, A);
-            transformPoint(root, s * (lx + 0.20f), ly - 0.115f, lz + 0.065f, B);
-            transformPoint(root, s * (lx + 0.20f), ly + 0.115f, lz + 0.065f, C);
-            transformPoint(root, s * (lx - 0.22f), ly + 0.115f, lz - 0.025f, D);
-            fx.quad3(A, B, C, D, halo);
-        }
-        return;
-    }
+void Game::buildProxyBrakeGlow(MeshBatch& fx, const Mat4& root, float brake) {
+    const Color core = col(0xFF3723, 0.72f * brake);
+    const Color halo = col(0xE02419, 0.28f * brake);
     const float zCore = -2.29f, zHalo = -2.32f;
     const float ly = 0.66f;
     for (int side = -1; side <= 1; side += 2) {

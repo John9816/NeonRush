@@ -406,6 +406,22 @@ static void testProceduralTextures() {
     auto rim = ProcTex::generateRimBrushedTextures(128);
     auto brake = ProcTex::generateBrakeDiscTextures(128);
     verifyNormalMap(tire.normal);
+    // Circumference wraps along U on both islands. A rain groove stays
+    // dark all the way around, and the two sidewall inscriptions agree.
+    auto rubber = [&](int x, int y) { return tire.base.data[4 * (y * 256 + x) + 1]; };
+    for (int x = 0; x < 256; ++x) {
+        assert(rubber(x, 29) < 14);
+        assert(rubber(x, 64) > rubber(x, 29) + 8);  // allow shallow transverse sipes
+    }
+    int raised = 0;
+    for (int x = 32; x < 95; ++x) {
+        for (int y = 185; y < 207; ++y) {
+            bool letter = rubber(x,y) > 42;
+            assert(letter == (rubber(x+128,y) > 42));
+            raised += letter;
+        }
+    }
+    assert(raised > 250 && raised < 850);
     verifyNormalMap(rim.normal);
     verifyNormalMap(brake.normal);
 

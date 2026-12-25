@@ -1,6 +1,7 @@
 #pragma once
 
 #include <android/log.h>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <cstdio>
@@ -123,7 +124,7 @@ struct Car {
     float invuln = 0;
     float rpm = 0.2f;
     int gear = 1;
-    float wheelSpin = 0;
+    float wheelTravel = 0; // signed metres, converted to radians per model
     float wheelSteer = 0.f;  // visual front wheel yaw (rad)
     float bodyRoll = 0.f;    // damped outward chassis roll (rad)
     float bodyPitch = 0.f;   // damped longitudinal pitch dive/squat (rad)
@@ -350,7 +351,7 @@ struct Game {
     // plus optional volumetric headlight beams & ground light pools in the tuning shop.
     static void buildLampGlowBillboards(MeshBatch& fx, const Mat4& root, int bodyModel,
                                         float rx, float ry, float rz, float ux, float uy, float uz,
-                                        bool includeBeamsAndPools, float strength);
+                                        bool includeBeamsAndPools, float strength, float brake = 0.f);
 
     static void transformPoint(const Mat4& m, float lx, float ly, float lz, float out[3]);
 
@@ -380,7 +381,7 @@ struct Game {
                                 float flameScale = 1.0f);
 
     // Additive crimson taillight flare while braking (aligned per vehicle model).
-    static void buildBrakeGlow(MeshBatch& fx, const Mat4& root, float brake, CarAsset::ModelKind kind);
+    static void buildProxyBrakeGlow(MeshBatch& fx, const Mat4& root, float brake);
 
     // Vivid peripheral radial speed streaks at high velocity / nitro / pad boost / mini-boost.
     void drawSpeedLines(const Car& pl);

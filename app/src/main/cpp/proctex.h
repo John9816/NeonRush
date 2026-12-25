@@ -657,7 +657,7 @@ static inline TextureTriplet generateTaillightTextures(int bodyModel, int size =
 
 // ---------------------------------------------------------------------------
 // 3. Procedural Performance Tire Tread + Sidewall Atlas (512x512)
-//    Top half    (v in [0.0, 0.5]): cylindrical tread wrap (u = tire width, v*2 = circumference)
+//    Top half    (v in [0.0, 0.5]): cylindrical tread wrap (u = circumference, v*2 = tire width)
 //    Bottom half (v in [0.5, 1.0]): radial sidewall (u = angle 0..1, (v-0.5)*2 = radial r 0..1)
 // ---------------------------------------------------------------------------
 static inline TexturePair generateTireTextures(int size = 512) {
@@ -676,8 +676,8 @@ static inline TexturePair generateTireTextures(int size = 512) {
 
             if (v < 0.5f) {
                 // ---- TREAD HALF: 4 circumferential rain channels + angled V-grooves + shoulder sipes ----
-                float tw = u;          // across tread width [0..1]
-                float tc = v * 2.f;    // around circumference [0..1]
+                float tw = v * 2.f;          // across tread width [0..1]
+                float tc = u;    // around circumference [0..1]
                 float groove = 0.f;
 
                 // 4 deep circumferential rain channels
@@ -712,25 +712,18 @@ static inline TexturePair generateTireTextures(int size = 512) {
                 float arcB = smooth(0.56f, 0.60f, ang) * (1.f - smooth(0.86f, 0.90f, ang));
                 float letterZone = (arcA + arcB) * smooth(0.41f, 0.45f, rad) * (1.f - smooth(0.62f, 0.66f, rad));
 
-                // Deterministic crisp geometric glyph-like strokes (simulates raised sidewall tire typography)
-                float gx = fmodf(ang * 68.f, 1.f);
-                float gy = clamp01((rad - 0.43f) / 0.20f);
-                float cellId = floorf(ang * 68.f);
-                float h0 = hash2(cellId, 1.3f);
-                float h1 = hash2(cellId, 4.7f);
+                // 5x7 raised NEON RUSH lettering on opposite arcs, top row outwards.
+                static constexpr unsigned char letters[9][7] = {
+                    {17,25,25,21,19,19,17}, {31,16,16,30,16,16,31},
+                    {14,17,17,17,17,17,14}, {17,25,25,21,19,19,17}, {},
+                    {30,17,17,30,20,18,17}, {17,17,17,17,17,17,14},
+                    {15,16,16,14,1,1,30}, {17,17,17,31,17,17,17}
+                };
+                int column = int(floorf((fmodf(ang, 0.5f) - 0.127f) * 256.f));
+                int row = int(floorf((0.65f - rad) * 29.f));
                 float stroke = 0.f;
-                if (gx > 0.14f && gx < 0.86f) {
-                    float leftBar = 1.f - smooth(0.14f, 0.28f, gx);
-                    float rightBar = smooth(0.72f, 0.86f, gx);
-                    float topBar = smooth(0.74f, 0.88f, gy);
-                    float botBar = 1.f - smooth(0.12f, 0.26f, gy);
-                    float midBar = 1.f - smooth(0.08f, 0.18f, fabsf(gy - 0.50f));
-                    stroke = std::max(leftBar * (h0 > 0.25f ? 1.f : 0.f),
-                             std::max(rightBar * (h1 > 0.30f ? 1.f : 0.f),
-                             std::max(topBar * (h0 > 0.35f ? 1.f : 0.f),
-                             std::max(botBar * (h1 > 0.40f ? 1.f : 0.f),
-                                      midBar * (h0 + h1 > 0.95f ? 1.f : 0.f)))));
-                }
+                if (column >= 0 && column < 63 && column % 7 < 5 && row >= 0 && row < 7)
+                    stroke = float((letters[column / 7][row] >> (4 - column % 7)) & 1);
                 float emboss = letterZone * stroke;
 
                 // Fine radial serrated traction ribs between lettering arcs
