@@ -19,19 +19,39 @@ final class HudController {
     private float[] carBuf = new float[0];
 
     private boolean wasDriftingHaptic;
+    private int lastRacePosition = -1;
     private int lowFpsStreak;
-    private boolean lowFpsWarned;
+    private boolean performanceWarned;
+    private int thermalPolls;
+    private boolean mapReady;
+    private int sessionBest;
+    private int loadingPolls;
+
+    void resetRace() {
+        hudView.resetTransient();
+        mapReady = false;
+        lastRacePosition = -1;
+        sessionBest = 0;
+        lowFpsStreak = 0;
+        performanceWarned = false;
+        thermalPolls = 0;
+    }
+
     void pollOnce() {
         try {
             if (!host.initialLoadDismissed) {
                 if (nativeReady() && nativeFirstFrameReady()) {
+                    nativeSetBest(host.bestLap);
+                    nativeSetQuality(host.gameSettings.qualityTier);
                     host.initialLoadDismissed = true;
                     host.loadingProgress = 100;
                     if (host.loadingBar != null) host.loadingBar.setProgress(100);
                     host.hideLoadingOverlayDelayed(120L);
                 } else {
+                    if (++loadingPolls >= 300) host.showSlowLoad();
                     host.loadingProgress = Math.min(94, host.loadingProgress + (nativeReady() ? 6 : 3));
                     if (host.loadingBar != null) host.loadingBar.setProgress(host.loadingProgress);
+                    return;
                 }
             }
 
@@ -39,9 +59,18 @@ final class HudController {
             final int state = snapshot.state();
             if (state != host.gameState) host.setGameState(state);
 
-            if (!host.nativeCarApplied && nativeReady()) host.applyCarToNative();
+            if (!host.nativeCarApplied && nativeReady()) {
+                host.applyCarToNative();
+                host.pushCarInfo();
+            }
             if (!host.workshop.nativeWorkshopApplied && nativeReady()) host.workshop.applyWorkshopToNative(true);
-            host.pushCarInfo();
+            if (state != STATE_PLAYING && state != STATE_RESULT) {
+                if (host.audio != null) host.audio.setState(state);
+                lastRacePosition = -1;
+                wasDriftingHaptic = false;
+                lowFpsStreak = 0;
+                return;
+            }
 
             final float kmh = snapshot.speedKmh();
             final int gear = snapshot.gear();
@@ -67,6 +96,13 @@ final class HudController {
                     host.gameSettings != null ? host.gameSettings.gyroDeadzoneDeg : GameSettings.GYRO_DEADZONE_DEFAULT);
             host.raceControls.setCharge(boost);
             if (host.gameState == STATE_PLAYING) {
+                final int position = countdown > 0 || (boostState & HudView.BOOST_FINISHING) != 0 ? -1 : snapshot.position();
+                if (lastRacePosition > 0 && position > 0 && position != lastRacePosition
+                        && snapshot.mode() != 0) {
+                    hudView.showBoostCallout(position < lastRacePosition ? "完成超车！" : "被对手超越",
+                            position < lastRacePosition ? DesignTheme.CYAN : DesignTheme.AMBER);
+                }
+                lastRacePosition = position;
                 if (host.gyroController != null && host.gyroController.isActive()) {
                     host.gyroController.updateSurfaceRotation(host.getDisplaySurfaceRotation());
                 }
@@ -82,19 +118,22 @@ final class HudController {
                 }
                 wasDriftingHaptic = driftingNow;
 
-                if (!lowFpsWarned && host.gameSettings != null
-                        && host.gameSettings.qualityTier > GameSettings.QUALITY_LOW
-                        && countdown <= 0f && fps > 1f && fps < 24f) {
-                    lowFpsStreak++;
-                    if (lowFpsStreak >= 80) {
-                        lowFpsWarned = true;
-                        host.showLowFpsBanner();
+                if (!performanceWarned && host.gameSettings.qualityTier > GameSettings.QUALITY_LOW && countdown <= 0f) {
+                    lowFpsStreak = fps > 1f && fps < 24f ? lowFpsStreak + 1 : 0;
+                    boolean hot = false;
+                    if (android.os.Build.VERSION.SDK_INT >= 29 && ++thermalPolls >= 100) {
+                        thermalPolls = 0;
+                        android.os.PowerManager power = host.getSystemService(android.os.PowerManager.class);
+                        hot = power != null && power.getCurrentThermalStatus() >= android.os.PowerManager.THERMAL_STATUS_SEVERE;
                     }
-                } else {
-                    lowFpsStreak = 0;
+                    if (hot || lowFpsStreak >= 80) {
+                        performanceWarned = true;
+                        host.showPerformanceBanner(hot);
+                    }
                 }
             } else {
                 wasDriftingHaptic = false;
+                lastRacePosition = -1;
                 lowFpsStreak = 0;
             }
 
@@ -104,7 +143,13 @@ final class HudController {
                     hudView.flashCrash();
                     if (host.haptics != null) host.haptics.onCrash();
                 }
-                if ((events & EVENT_LAP) != 0) hudView.flashLap();
+                if ((events & EVENT_LAP) != 0) {
+                    int last = snapshot.lastLapMs();
+                    String message = RaceHistory.lapMessage(snapshot.mode(), snapshot.lap(), snapshot.totalLaps(),
+                            (events & EVENT_FINISH) != 0, last, sessionBest, host.bestLap);
+                    hudView.flashLap(message);
+                    sessionBest = snapshot.bestLapMs();
+                }
                 if ((events & EVENT_OFF_TRACK) != 0) hudView.flashOffTrack();
                 if ((events & EVENT_FINISH) != 0) {
                     if (host.haptics != null) host.haptics.onFinish();
@@ -147,11 +192,13 @@ final class HudController {
 
     /** Copies the minimap centreline and car dots into the HUD. */
     private void pushMinimap() {
-        final int points = nativeMinimapCount();
+        final int points = mapReady ? 0 : nativeMinimapCount();
         if (points > 0) {
             if (minimapBuf.length < points * 2) minimapBuf = new float[points * 2];
             nativeGetMinimap(minimapBuf);
             hudView.setMinimap(minimapBuf, points);
+            hudView.setBoostPads(nativeBoostPadMinimap());
+            mapReady = true;
         }
         final int cars = Math.min(MAX_CARS, Math.max(0, nativeCarCount()));
         if (cars > 0) {
@@ -164,10 +211,6 @@ final class HudController {
             hudView.setGhostPos(ghost[0], ghost[1]);
         } else {
             hudView.setGhostPos(-1f, -1f);
-        }
-        final float[] pads = nativeBoostPadMinimap();
-        if (pads != null) {
-            hudView.setBoostPads(pads);
         }
     }
 

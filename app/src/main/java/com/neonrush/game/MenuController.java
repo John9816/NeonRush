@@ -58,6 +58,9 @@ final class MenuController {
     private TextView menuVersionView;
     Button soundButton;
 
+    private final java.util.concurrent.ExecutorService images = java.util.concurrent.Executors.newSingleThreadExecutor();
+    private boolean backgroundRequested;
+    private int backdropTier = -1;
     FrameLayout menuOverlay;
     // ---- immersive live 3D split menu (Left ~60% Live Car | Right ~40% Vertical Menu) ----
     FrameLayout buildMenuOverlay() {
@@ -69,20 +72,10 @@ final class MenuController {
         final int screenHDp = Math.round(landPxH / density);
         final boolean compact = screenWDp <= 740 || screenHDp <= 390;
 
-        menuBgBitmap = decodeSampledAssetBitmap(
-                ASSET_MENU_BG,
-                Math.min(landPxW, 1280),
-                Math.min(landPxH, 853));
-
         menuOverlay = host.createOverlay(Color.TRANSPARENT);
-
-        if (menuBgBitmap != null) {
-            menuBgView = new ImageView(host);
-            menuBgView.setScaleType(ImageView.ScaleType.CENTER_CROP);
-            menuBgView.setImageBitmap(menuBgBitmap);
-            menuOverlay.addView(menuBgView, new FrameLayout.LayoutParams(
-                    FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
-        }
+        menuBgView = new ImageView(host);
+        menuBgView.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        menuOverlay.addView(menuBgView, new FrameLayout.LayoutParams(-1, -1));
 
         menuScrimView = new View(host);
         menuOverlay.addView(menuScrimView, new FrameLayout.LayoutParams(
@@ -146,18 +139,20 @@ final class MenuController {
         menuBestView.setSingleLine(true);
         menuBestView.setEllipsize(TextUtils.TruncateAt.END);
         menuBestView.setPadding(host.dpi(8), host.dpi(5), host.dpi(8), host.dpi(5));
-        final GradientDrawable bestBg = new GradientDrawable();
-        bestBg.setColor(DesignTheme.SURFACE);
-        bestBg.setCornerRadius(host.dp(8f));
-        bestBg.setStroke(Math.max(1, host.dpi(1)), DesignTheme.withAlpha(DesignTheme.AMBER, 100));
-        menuBestView.setBackground(bestBg);
+        menuBestView.setBackground(host.buttonBackground(false));
+        menuBestView.setMinHeight(host.dpi(48));
+        menuBestView.setMaxWidth(host.dpi(compact ? 138 : 190));
+        menuBestView.setGravity(Gravity.CENTER);
+        menuBestView.setFocusable(true);
+        host.bindAction(menuBestView, v -> host.showRecords());
         topBar.addView(menuBestView, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         final int utilH = host.dpi(48);
         final int utilGap = host.dpi(5);
 
-        soundButton = host.makeButton(host.soundEnabled ? "声音：开启" : "声音：关闭", false, v -> host.toggleSound());
+        soundButton = host.makeButton(host.soundEnabled ? "音效：开启" : "音效：关闭", false, v -> host.toggleSound());
+        soundButton.setMinWidth(0);
         soundButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, compact ? 11f : 12f);
         soundButton.setSingleLine(true);
         soundButton.setMinHeight(utilH);
@@ -169,6 +164,7 @@ final class MenuController {
         topBar.addView(soundButton, soundLp);
 
         final Button settingsBtn = host.makeButton("设置", false, v -> host.settings.openSettingsOverlay());
+        settingsBtn.setMinWidth(0);
         settingsBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, compact ? 11.5f : 12.5f);
         settingsBtn.setSingleLine(true);
         settingsBtn.setMinHeight(utilH);
@@ -180,6 +176,7 @@ final class MenuController {
         topBar.addView(settingsBtn, setLp);
 
         host.update.updateButton = host.makeButton("检查更新", false, v -> host.update.onManualCheckUpdateClicked());
+        host.update.updateButton.setMinWidth(0);
         host.update.updateButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, compact ? 11f : 12f);
         host.update.updateButton.setSingleLine(true);
         host.update.updateButton.setMinHeight(utilH);
@@ -207,9 +204,10 @@ final class MenuController {
         showcaseWindow.setClickable(true);
         showcaseWindow.setContentDescription("拖动环绕观赏实景展厅车辆");
         showcaseWindow.setOnTouchListener((v, ev) -> {
-            if (host.gameSettings != null && host.gameSettings.qualityTier == GameSettings.QUALITY_LOW) return false;
+            if (host.raceTransitionPending || host.gameSettings.qualityTier == GameSettings.QUALITY_LOW) return false;
             final int act = ev.getActionMasked();
             if (act == MotionEvent.ACTION_DOWN) {
+                host.playUiFeedback();
                 menuDragLastX = ev.getX();
                 menuDragLastY = ev.getY();
                 menuDragging = true;
@@ -285,7 +283,7 @@ final class MenuController {
         for (int i = 0; i < MODE_TITLES.length; i++) {
             final int index = i;
             final RowView row = new RowView(host, MODE_TITLES[i], null);
-            row.setOnClickListener(v -> selectMode(index));
+            host.bindAction(row, v -> selectMode(index));
             modeRows[i] = row;
             final LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, host.dpi(48), 1f);
             if (i > 0) lp.leftMargin = host.dpi(4);
@@ -313,13 +311,11 @@ final class MenuController {
         final int cardTargetW = Math.max(host.dpi(100), Math.round(landPxW * 0.14f));
         for (int i = 0; i < TRACK_TITLES.length; i++) {
             final int index = i;
-            trackCardBitmaps[i] = decodeSampledAssetBitmap(
-                    TRACK_CARD_ASSETS[i],
-                    Math.min(cardTargetW, 512),
+            final TrackCardView card = new TrackCardView(host, TRACK_TITLES[i], null);
+            loadImage(index, TRACK_CARD_ASSETS[i], Math.min(cardTargetW, 512),
                     Math.min(Math.max(cardHeightPx, 96), 256));
-            final TrackCardView card = new TrackCardView(host, TRACK_TITLES[i], trackCardBitmaps[i]);
             card.setContentDescription(TRACK_TITLES[i]);
-            card.setOnClickListener(v -> selectTrack(index));
+            host.bindAction(card, v -> selectTrack(index));
             trackCards[i] = card;
             final LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, cardHeightPx, 1f);
             if (i > 0) lp.leftMargin = host.dpi(4);
@@ -349,6 +345,7 @@ final class MenuController {
         final int arrowBtnW = host.dpi(48);
 
         carPrevButton = host.makeButton("\u25C0", false, v -> host.selectCar(host.selectedCar - 1));
+        carPrevButton.setContentDescription("上一辆车");
         carPrevButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f);
         carPrevButton.setPadding(0, 0, 0, 0);
         carPrevButton.setMinWidth(arrowBtnW);
@@ -374,6 +371,7 @@ final class MenuController {
         selector.addView(carMid, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         carNextButton = host.makeButton("\u25B6", false, v -> host.selectCar(host.selectedCar + 1));
+        carNextButton.setContentDescription("下一辆车");
         carNextButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f);
         carNextButton.setPadding(0, 0, 0, 0);
         carNextButton.setMinWidth(arrowBtnW);
@@ -477,7 +475,27 @@ final class MenuController {
         return Math.max(1, inSampleSize);
     }
 
+    private void loadImage(int index, String asset, int w, int h) {
+        images.execute(() -> {
+            Bitmap image = decodeSampledAssetBitmap(asset, w, h);
+            if (image == null) return; // Keep the labeled gradient placeholder.
+            host.runOnUiThread(() -> {
+                if (images.isShutdown()) {
+                    image.recycle();
+                } else if (index < 0) {
+                    menuBgBitmap = image;
+                    menuBgView.setImageBitmap(image);
+                } else {
+                    trackCardBitmaps[index] = image;
+                    trackCards[index].bitmap = image;
+                    trackCards[index].invalidate();
+                }
+            });
+        });
+    }
+
     void releaseMenuBitmaps() {
+        images.shutdownNow();
         if (menuBgView != null) {
             menuBgView.setImageDrawable(null);
             menuBgView = null;
@@ -507,7 +525,14 @@ final class MenuController {
 
     void updateMenuBackdropForQuality() {
         if (menuOverlay == null || host.gameSettings == null) return;
-        final boolean live3d = host.gameSettings.qualityTier > GameSettings.QUALITY_LOW;
+        if (backdropTier == host.gameSettings.qualityTier) return;
+        backdropTier = host.gameSettings.qualityTier;
+        final boolean live3d = backdropTier > GameSettings.QUALITY_LOW;
+        if (!live3d && !backgroundRequested) {
+            backgroundRequested = true;
+            DisplayMetrics dm = host.getResources().getDisplayMetrics();
+            loadImage(-1, ASSET_MENU_BG, Math.min(dm.widthPixels, 1280), Math.min(dm.heightPixels, 853));
+        }
         if (menuBgView != null) {
             menuBgView.setVisibility(live3d ? View.GONE : View.VISIBLE);
         }
@@ -533,7 +558,7 @@ final class MenuController {
     }
 
     void updateMenuBest() {
-        menuBestView.setText("最佳圈速  " + HudView.formatTime(host.bestLap));
+        menuBestView.setText(host.bestLap > 0 ? "个人成绩 · " + HudView.formatTime(host.bestLap) : "个人成绩 · 暂无纪录");
     }
 
     void refreshMenuVehicleBadge() {
@@ -558,7 +583,7 @@ final class MenuController {
         for (int i = 0; i < trackCards.length; i++) {
             trackCards[i].setCardSelected(i == host.selectedTrack);
         }
-        if (host.gameState == STATE_MENU && nativeReady()) {
+        if (host.gameState == STATE_MENU && host.initialLoadDismissed && nativeReady()) {
             try {
                 nativeMenuCameraNudge(host.selectedTrack);
             } catch (Throwable ignored) {
@@ -582,6 +607,9 @@ final class MenuController {
             super(context);
             setOrientation(LinearLayout.VERTICAL);
             setWillNotDraw(false);
+            setForeground(new android.graphics.drawable.RippleDrawable(
+                    android.content.res.ColorStateList.valueOf(0x55FFFFFF), null,
+                    new android.graphics.drawable.ColorDrawable(Color.WHITE)));
             setClickable(true);
             setFocusable(true);
             setMinimumHeight(host.dpi(48));
@@ -664,6 +692,9 @@ final class MenuController {
             super(context);
             this.bitmap = cardBitmap;
             setWillNotDraw(false);
+            setForeground(new android.graphics.drawable.RippleDrawable(
+                    android.content.res.ColorStateList.valueOf(0x55FFFFFF), null,
+                    new android.graphics.drawable.ColorDrawable(Color.WHITE)));
             setClickable(true);
             setFocusable(true);
 

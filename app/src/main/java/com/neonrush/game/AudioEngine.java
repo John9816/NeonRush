@@ -110,6 +110,7 @@ public final class AudioEngine {
     private volatile float bgmVolume = 0.45f;
     private volatile boolean lifecyclePaused = false;
     private volatile boolean running;
+    private volatile boolean uiTap;
     private volatile boolean sfxCrash;
     private volatile boolean sfxBoost;
     private volatile boolean sfxMiniBoost;
@@ -163,6 +164,7 @@ public final class AudioEngine {
     /** Stops the audio thread and releases the track. */
     public synchronized void stop() {
         running = false;
+        uiTap = false;
         Thread t = thread;
         thread = null;
         if (t != null) {
@@ -268,7 +270,12 @@ public final class AudioEngine {
      * 1 crash, 2 boost, 4 lap, 8 finish, 16 countdown tick,
      * 64 drift mini-boost, 128 boost pad, 256 GO launch.
      */
+    public void playUiTap() {
+        if (running && enabled && sfxVolume > 0 && !lifecyclePaused) uiTap = true;
+    }
+
     public void trigger(int eventBits) {
+        if (!enabled || !running) return;
         if ((eventBits & SFX_CRASH) != 0) sfxCrash = true;
         if ((eventBits & SFX_BOOST) != 0) sfxBoost = true;
         if ((eventBits & SFX_MINI_BOOST) != 0) sfxMiniBoost = true;
@@ -282,16 +289,16 @@ public final class AudioEngine {
     }
 
     /** Workshop mechanical part swap SFX (wrench click + crisp lock-in chime). */
-    public void playModEquip() { sfxModEquip = true; }
+    public void playModEquip() { if (running && enabled) sfxModEquip = true; }
 
     /** Workshop paint / wrap / light change SFX (short airbrush mist + shimmer). */
-    public void playModPaint() { sfxModPaint = true; }
+    public void playModPaint() { if (running && enabled) sfxModPaint = true; }
 
     /** Workshop save confirmation chord. */
-    public void playModSave() { sfxModSave = true; }
+    public void playModSave() { if (running && enabled) sfxModSave = true; }
 
     /** Smooth camera glide / race launch transition whoosh. */
-    public void playCameraWhoosh() { sfxWhoosh = true; }
+    public void playCameraWhoosh() { if (running && enabled) sfxWhoosh = true; }
 
     // ------------------------------------------------------------ track setup
     private boolean openTrack() {
@@ -452,7 +459,14 @@ public final class AudioEngine {
         final float windAmpStep = 0.03f;
         final float driftAmpStep = 0.08f;
 
+        int tapLeft = 0;
+        final int tapLength = SAMPLE_RATE / 28;
+        float sfxGain = 0f;
         while (running) {
+            if (uiTap) {
+                uiTap = false;
+                tapLeft = tapLength;
+            }
             // ---- pick up SFX requests ----
             if (sfxCrash) {
                 sfxCrash = false;
@@ -593,7 +607,7 @@ public final class AudioEngine {
             final double driftInc2 = (1080.0 + 480.0 * drf + 210.0 * sp) / SAMPLE_RATE;
             final double driftVibInc = (14.0 + 18.0 * drf) / SAMPLE_RATE;
 
-            final float sfxGain = enabled ? sfxVolume : 0f;
+            final float targetGain = enabled ? sfxVolume : 0f;
             final boolean isPausedState = (state == 2);
             final boolean isWorkshopState = (state == 4);
             final float bgmTarget = (bgmEnabled && !isPausedState)
@@ -902,6 +916,12 @@ public final class AudioEngine {
                 }
 
                 // scale SFX & engine voices by independent sfxGain
+                if (tapLeft > 0) {
+                    int sample = tapLength - tapLeft--;
+                    float envelope = Math.min(1f, sample / 80f) * tapLeft / tapLength;
+                    s += 0.22f * envelope * envelope * (float) Math.sin(TWO_PI * 930 * sample / SAMPLE_RATE);
+                }
+                sfxGain += (targetGain - sfxGain) * 0.006f;
                 s *= sfxGain;
 
                 // ---- procedural scene-reactive neon-synthwave BGM voice ----

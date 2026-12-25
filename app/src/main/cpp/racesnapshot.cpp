@@ -44,7 +44,10 @@ int lastLapMs(const Game& g) {
 }
 
 int raceTimeMs(const Game& g) {
-    return int(std::max(0.f, g.raceTime) * 1000.f);
+    // The simulation keeps running during the finish celebration.
+    const Car& player = g.cars[g.playerIdx];
+    const float elapsed = player.finished ? player.finishTime : g.raceTime;
+    return int(std::max(0.f, elapsed) * 1000.f);
 }
 
 float countdown(const Game& g) {

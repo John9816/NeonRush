@@ -21,7 +21,8 @@ python3 -m unittest discover -s tests -p 'test_*.py'
 sources=app/src/main/java/com/neonrush/game
 "$javac_path" --release 17 -encoding UTF-8 -d "$out" \
     "$sources/GyroSteeringMath.java" "$sources/TouchControlState.java" "$sources/UpdateManifest.java" \
+    "$sources/RaceHistory.java" tests/RaceHistoryTest.java \
     tests/GyroSteeringMathTest.java tests/TouchControlStateTest.java tests/UpdateManifestTest.java
-for test in GyroSteeringMathTest TouchControlStateTest UpdateManifestTest; do
+for test in com.neonrush.game.RaceHistoryTest GyroSteeringMathTest TouchControlStateTest UpdateManifestTest; do
     "$java_path" -cp "$out" "$test"
 done

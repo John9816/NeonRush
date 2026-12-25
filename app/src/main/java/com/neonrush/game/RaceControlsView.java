@@ -5,7 +5,6 @@ import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.StateListDrawable;
 import android.view.Gravity;
-import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.View;
 import android.widget.Button;
@@ -23,7 +22,7 @@ public final class RaceControlsView extends FrameLayout {
         void onAutoThrottleChanged(boolean enabled);
         default void onSoundToggleRequested() {}
         default void onCalibrateRequested() {}
-        default void onButtonTactile() {}
+        default void onButtonFeedback() {}
     }
 
     private static final float REST_ALPHA = 0.80f;
@@ -45,7 +44,6 @@ public final class RaceControlsView extends FrameLayout {
 
     private boolean autoThrottle;
     private boolean soundEnabled = true;
-    private boolean hapticsEnabled = true;
     private int steerMode = GameSettings.STEER_MODE_BUTTONS;
     private int controlSize = GameSettings.CTRL_SIZE_NORMAL;
     private boolean leftHandMode = false;
@@ -66,21 +64,24 @@ public final class RaceControlsView extends FrameLayout {
         drift = hold(TouchControlState.BTN_DRIFT, "漂移", "漂移，按住配合转向漂移攒氮气，松开触发小喷", DesignTheme.CYAN_MUTED, 15f);
         boost = hold(TouchControlState.BTN_BOOST, "氮气", "氮气，按住喷射加速，满槽点击释放超级大喷", DesignTheme.CYAN, 14f);
         driveButtons = new HoldButton[] { left, right, gas, brake, drift, boost };
+        for (View button : driveButtons) button.setSoundEffectsEnabled(false);
 
         pause = button("Ⅱ 暂停", "暂停比赛", DesignTheme.TEXT_PRIMARY);
-        pause.setOnClickListener(v -> listener.onPauseRequested());
+        pause.setOnClickListener(v -> { triggerButtonFeedback(); listener.onPauseRequested(); });
         assist = button("自动油门 关", "切换自动油门", DesignTheme.TEXT_PRIMARY);
         assist.setOnClickListener(v -> {
+            triggerButtonFeedback();
             setAutoThrottle(!autoThrottle);
             listener.onAutoThrottleChanged(autoThrottle);
             listener.onControlsChanged();
         });
-        mute = button("声音 开", "切换音效开关", DesignTheme.CYAN);
-        mute.setOnClickListener(v -> listener.onSoundToggleRequested());
+        mute = button("音效 开", "切换音效开关", DesignTheme.CYAN);
+        mute.setOnClickListener(v -> { triggerButtonFeedback(); listener.onSoundToggleRequested(); });
         calibrate = button("校准", "以当前握持姿势校准陀螺仪中立", DesignTheme.CYAN);
-        calibrate.setOnClickListener(v -> listener.onCalibrateRequested());
+        calibrate.setOnClickListener(v -> { triggerButtonFeedback(); listener.onCalibrateRequested(); });
         calibrate.setVisibility(INVISIBLE);
         utilButtons = new Button[] { pause, assist, mute, calibrate };
+        for (View button : utilButtons) button.setSoundEffectsEnabled(false);
 
         hint = new TextView(context);
         hint.setText("◀ ▶ 支持滑动切向 · 漂移+转向集气 · 倒计时绿区弹射起步");
@@ -236,10 +237,6 @@ public final class RaceControlsView extends FrameLayout {
         listener.onControlsChanged();
     }
 
-    public void setHapticsEnabled(boolean enabled) {
-        this.hapticsEnabled = enabled;
-    }
-
     private void updateHintText() {
         if (steerMode == GameSettings.STEER_MODE_GYRO) {
             hint.setText("倾斜机身转向 · 点上方「校准」设为中立 · 倒计时绿区弹射起步");
@@ -363,7 +360,7 @@ public final class RaceControlsView extends FrameLayout {
                 int claimed = touchState.onPointerDown(ptrId, x, y);
                 if (claimed != TouchControlState.BTN_NONE) {
                     changed = true;
-                    triggerTactileFeedback();
+                    triggerButtonFeedback();
                 }
                 if (changed) {
                     syncButtonVisuals();
@@ -400,7 +397,7 @@ public final class RaceControlsView extends FrameLayout {
                     }
                 }
                 if (steerSwitched) {
-                    triggerTactileFeedback();
+                    triggerButtonFeedback();
                 }
                 if (changed) {
                     syncButtonVisuals();
@@ -482,10 +479,8 @@ public final class RaceControlsView extends FrameLayout {
         }
     }
 
-    private void triggerTactileFeedback() {
-        if (!hapticsEnabled) return;
-        performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
-        listener.onButtonTactile();
+    private void triggerButtonFeedback() {
+        listener.onButtonFeedback();
     }
 
     private void syncButtonVisuals() {
@@ -525,9 +520,9 @@ public final class RaceControlsView extends FrameLayout {
 
     public void setSoundEnabled(boolean enabled) {
         soundEnabled = enabled;
-        mute.setText(enabled ? "声音 开" : "声音 关");
+        mute.setText(enabled ? "音效 开" : "音效 关");
         mute.setTextColor(enabled ? DesignTheme.CYAN : 0xFF9AA3AD);
-        mute.setContentDescription(enabled ? "声音已开启，点击静音" : "声音已关闭，点击开启");
+        mute.setContentDescription(enabled ? "音效已开启，点击静音" : "音效已关闭，点击开启");
     }
 
     public void setCharge(float value) {
@@ -583,6 +578,7 @@ public final class RaceControlsView extends FrameLayout {
         /** Accessibility / keyboard click produces a bounded pulse, never a stuck pedal. */
         @Override
         public boolean performClick() {
+            triggerButtonFeedback();
             super.performClick();
             removeCallbacks(endPulse);
             touchState.setPulse(btnId, true);

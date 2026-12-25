@@ -30,6 +30,7 @@ import android.widget.TextView;
 final class WorkshopOverlay extends LinearLayout {
 
     interface Listener {
+        void onFeedback();
         void onPreviewChanged(WorkshopConfig draft, boolean plateChanged);
         void onPartModified(int tabCategory);
         void onOrbitDrag(float dxRad, float dyRad);
@@ -270,7 +271,7 @@ final class WorkshopOverlay extends LinearLayout {
             tab.setMinWidth(dpi(compact ? 64 : 74));
             tab.setMinimumWidth(dpi(compact ? 64 : 74));
             tab.setPadding(dpi(12), dpi(4), dpi(12), dpi(4));
-            tab.setOnClickListener(v -> selectTab(tabIdx));
+            bindAction(tab, v -> selectTab(tabIdx));
             tabButtons[i] = tab;
 
             final LayoutParams tLp = new LayoutParams(
@@ -368,6 +369,7 @@ final class WorkshopOverlay extends LinearLayout {
         final int action = event.getActionMasked();
         switch (action) {
             case MotionEvent.ACTION_DOWN -> {
+                listener.onFeedback();
                 lastTouchX = event.getX();
                 lastTouchY = event.getY();
                 dragging = true;
@@ -654,18 +656,21 @@ final class WorkshopOverlay extends LinearLayout {
                 .setMessage("支持中文、字母与数字，最多 8 个字符")
                 .setView(box)
                 .setPositiveButton("确定", (d, which) -> {
+                    listener.onFeedback();
                     final String text = input.getText() != null ? input.getText().toString() : "";
                     draft.plateText = WorkshopConfig.sanitizePlateText(text);
                     notifyDraftChanged(true);
                     listener.onImmersiveRestoreRequested();
                 })
-                .setNegativeButton("取消", (d, which) -> listener.onImmersiveRestoreRequested())
+                .setNegativeButton("取消", (d, which) -> { listener.onFeedback(); listener.onImmersiveRestoreRequested(); })
                 .setOnDismissListener(d -> {
                     plateDialog = null;
                     listener.onImmersiveRestoreRequested();
                 })
                 .create();
         plateDialog.show();
+        plateDialog.getButton(AlertDialog.BUTTON_POSITIVE).setSoundEffectsEnabled(false);
+        plateDialog.getButton(AlertDialog.BUTTON_NEGATIVE).setSoundEffectsEnabled(false);
     }
 
     private void dismissPlateDialog() {
@@ -687,6 +692,15 @@ final class WorkshopOverlay extends LinearLayout {
         optionStrip.addView(tv, lp);
     }
 
+    private void bindAction(View view, OnClickListener action) {
+        attachPressFeedback(view);
+        view.setSoundEffectsEnabled(false);
+        view.setOnClickListener(v -> {
+            listener.onFeedback();
+            action.onClick(v);
+        });
+    }
+
     private void addVerticalSeparator() {
         final View sep = new View(getContext());
         sep.setBackgroundColor(COLOR_BORDER);
@@ -703,7 +717,7 @@ final class WorkshopOverlay extends LinearLayout {
         card.setGravity(Gravity.CENTER);
         card.setClickable(true);
         card.setFocusable(true);
-        card.setOnClickListener(click);
+        bindAction(card, click);
         card.setMinimumWidth(dpi(compact ? 60 : 66));
         card.setMinimumHeight(dpi(compact ? 54 : 60));
         card.setPadding(dpi(7), dpi(5), dpi(7), dpi(5));
@@ -739,7 +753,7 @@ final class WorkshopOverlay extends LinearLayout {
         chip.setGravity(Gravity.CENTER);
         chip.setClickable(true);
         chip.setFocusable(true);
-        chip.setOnClickListener(click);
+        bindAction(chip, click);
         chip.setMinimumWidth(dpi(compact ? 64 : 74));
         chip.setMinimumHeight(dpi(compact ? 48 : 52));
         chip.setPadding(dpi(12), dpi(6), dpi(12), dpi(6));
@@ -801,8 +815,7 @@ final class WorkshopOverlay extends LinearLayout {
         b.setMinimumHeight(dpi(48));
         b.setPadding(dpi(6), dpi(4), dpi(6), dpi(4));
         styleInteractToggle(b, label, active, true);
-        attachPressFeedback(b);
-        b.setOnClickListener(click);
+        bindAction(b, click);
         return b;
     }
 
@@ -833,8 +846,7 @@ final class WorkshopOverlay extends LinearLayout {
         sld.addState(new int[]{android.R.attr.state_pressed}, pressed);
         sld.addState(new int[]{}, normal);
         b.setBackground(sld);
-        attachPressFeedback(b);
-        b.setOnClickListener(click);
+        bindAction(b, click);
         return b;
     }
 

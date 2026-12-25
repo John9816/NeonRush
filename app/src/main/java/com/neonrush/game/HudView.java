@@ -277,7 +277,11 @@ public class HudView extends View {
     }
 
     public void flashCrash() { crashFlash = 1f; }
-    public void flashLap() { lapFlash = 1f; }
+    private String lapMessage = "";
+    public void flashLap(String message) {
+        lapMessage = message;
+        lapFlash = message.isEmpty() ? 0f : 1f;
+    }
     public void flashOffTrack() { offTrackNanos = System.nanoTime(); }
 
     public void showBoostCallout(String label, int color) {
@@ -431,7 +435,7 @@ public class HudView extends View {
             text(c, numPaint, "/" + totalCars, x + posW + h * 0.010f, bigNumY - h * 0.008f, h * 0.044f, GREY);
 
             // Lap indicator cleanly placed on right/bottom of card
-            text(c, labelPaint, "第 " + lap + "/" + totalLaps + " 圈", x, b - h * 0.020f, h * 0.032f, WHITE);
+            text(c, labelPaint, mode == 2 ? "淘汰挑战" : "第 " + lap + "/" + totalLaps + " 圈", x, b - h * 0.020f, h * 0.032f, WHITE);
         }
     }
 
@@ -1111,8 +1115,8 @@ public class HudView extends View {
     private void drawLapFlash(Canvas c, float w, float h) {
         if (lapFlash <= 0.001f) return;
         final int alpha = (int) (255f * Math.min(1f, lapFlash * 1.6f));
-        textCenter(c, centerPaint, "第 " + lap + "/" + totalLaps + " 圈", w * 0.5f, h * 0.21f,
-                h * 0.062f, withAlpha(GOLD, alpha));
+        textCenter(c, centerPaint, lapMessage, w * 0.5f, Math.max(h * 0.21f, getResources().getDisplayMetrics().density * 70),
+                Math.min(h * 0.046f, w * 0.038f), withAlpha(GOLD, alpha));
     }
 
     private void drawCrashVignette(Canvas c, float w, float h) {

@@ -82,6 +82,8 @@ final class WorkshopController {
     /** Reads the model info (or fallback data) and refreshes the menu labels. */
     void build() {
         workshopOverlay = new WorkshopOverlay(host, new WorkshopOverlay.Listener() {
+            @Override public void onFeedback() { host.playUiFeedback(); }
+
             @Override
             public void onPreviewChanged(WorkshopConfig draft, boolean plateChanged) {
                 pushWorkshopToNative(draft, plateChanged);

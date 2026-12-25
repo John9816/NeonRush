@@ -112,23 +112,30 @@ final class SettingsController {
         settingsSfxToggle = host.makeButton("音效 开", false, v -> {
             host.gameSettings.sfxEnabled = !host.gameSettings.sfxEnabled;
             host.applySettingsEverywhere(true);
+            if (host.gameSettings.sfxEnabled) host.audio.playUiTap();
         });
         settingsSfxToggle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         settingsSfxToggle.setPadding(host.dpi(8), host.dpi(4), host.dpi(8), host.dpi(4));
         sfxRow.addView(settingsSfxToggle, new LinearLayout.LayoutParams(host.dpi(92), host.dpi(48)));
 
         settingsSfxSeek = new SeekBar(host);
+        settingsSfxSeek.setContentDescription("音效音量");
+        settingsSfxSeek.setMinimumHeight(host.dpi(48));
         settingsSfxSeek.setMax(100);
         settingsSfxSeek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            private boolean dragging;
             @Override public void onProgressChanged(SeekBar sb, int progress, boolean fromUser) {
                 if (fromUser && host.gameSettings != null) {
                     host.gameSettings.sfxVolume = progress / 100f;
-                    host.applySettingsEverywhere(false);
+                    settingsSfxVal.setText(progress + "%");
+                    applyAudio();
+                    if (!dragging) commitSlider();
                 }
             }
-            @Override public void onStartTrackingTouch(SeekBar sb) {}
+            @Override public void onStartTrackingTouch(SeekBar sb) { dragging = true; }
             @Override public void onStopTrackingTouch(SeekBar sb) {
-                if (host.gameSettings != null) host.gameSettings.save(host.prefs);
+                dragging = false;
+                commitSlider();
             }
         });
         final LinearLayout.LayoutParams sfxSeekLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
@@ -155,17 +162,23 @@ final class SettingsController {
         bgmRow.addView(settingsBgmToggle, new LinearLayout.LayoutParams(host.dpi(92), host.dpi(48)));
 
         settingsBgmSeek = new SeekBar(host);
+        settingsBgmSeek.setContentDescription("背景音乐音量");
+        settingsBgmSeek.setMinimumHeight(host.dpi(48));
         settingsBgmSeek.setMax(100);
         settingsBgmSeek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            private boolean dragging;
             @Override public void onProgressChanged(SeekBar sb, int progress, boolean fromUser) {
                 if (fromUser && host.gameSettings != null) {
                     host.gameSettings.bgmVolume = progress / 100f;
-                    host.applySettingsEverywhere(false);
+                    settingsBgmVal.setText(progress + "%");
+                    applyAudio();
+                    if (!dragging) commitSlider();
                 }
             }
-            @Override public void onStartTrackingTouch(SeekBar sb) {}
+            @Override public void onStartTrackingTouch(SeekBar sb) { dragging = true; }
             @Override public void onStopTrackingTouch(SeekBar sb) {
-                if (host.gameSettings != null) host.gameSettings.save(host.prefs);
+                dragging = false;
+                commitSlider();
             }
         });
         final LinearLayout.LayoutParams bgmSeekLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
@@ -227,17 +240,23 @@ final class SettingsController {
         gSensRow.addView(host.makeText("陀螺仪灵敏度", 12f, COLOR_WHITE, Typeface.DEFAULT_BOLD),
                 new LinearLayout.LayoutParams(host.dpi(96), ViewGroup.LayoutParams.WRAP_CONTENT));
         settingsGyroSensSeek = new SeekBar(host);
+        settingsGyroSensSeek.setContentDescription("陀螺仪灵敏度");
+        settingsGyroSensSeek.setMinimumHeight(host.dpi(48));
         settingsGyroSensSeek.setMax(150); // 0..150 -> 50%..200%
         settingsGyroSensSeek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            private boolean dragging;
             @Override public void onProgressChanged(SeekBar sb, int progress, boolean fromUser) {
                 if (fromUser && host.gameSettings != null) {
                     host.gameSettings.gyroSensitivity = (50 + progress) / 100f;
-                    host.applySettingsEverywhere(false);
+                    settingsGyroSensVal.setText((50 + progress) + "%");
+                    applyGyro();
+                    if (!dragging) commitSlider();
                 }
             }
-            @Override public void onStartTrackingTouch(SeekBar sb) {}
+            @Override public void onStartTrackingTouch(SeekBar sb) { dragging = true; }
             @Override public void onStopTrackingTouch(SeekBar sb) {
-                if (host.gameSettings != null) host.gameSettings.save(host.prefs);
+                dragging = false;
+                commitSlider();
             }
         });
         final LinearLayout.LayoutParams gSensSeekLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
@@ -258,17 +277,23 @@ final class SettingsController {
         gDzRow.addView(host.makeText("陀螺仪死区", 12f, COLOR_WHITE, Typeface.DEFAULT_BOLD),
                 new LinearLayout.LayoutParams(host.dpi(96), ViewGroup.LayoutParams.WRAP_CONTENT));
         settingsGyroDeadzoneSeek = new SeekBar(host);
+        settingsGyroDeadzoneSeek.setContentDescription("陀螺仪死区");
+        settingsGyroDeadzoneSeek.setMinimumHeight(host.dpi(48));
         settingsGyroDeadzoneSeek.setMax(18); // 0..18 -> 1.0°..10.0° (0.5° step)
         settingsGyroDeadzoneSeek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            private boolean dragging;
             @Override public void onProgressChanged(SeekBar sb, int progress, boolean fromUser) {
                 if (fromUser && host.gameSettings != null) {
                     host.gameSettings.gyroDeadzoneDeg = 1.0f + progress * 0.5f;
-                    host.applySettingsEverywhere(false);
+                    settingsGyroDeadzoneVal.setText(host.gameSettings.gyroDeadzoneDeg + "°");
+                    applyGyro();
+                    if (!dragging) commitSlider();
                 }
             }
-            @Override public void onStartTrackingTouch(SeekBar sb) {}
+            @Override public void onStartTrackingTouch(SeekBar sb) { dragging = true; }
             @Override public void onStopTrackingTouch(SeekBar sb) {
-                if (host.gameSettings != null) host.gameSettings.save(host.prefs);
+                dragging = false;
+                commitSlider();
             }
         });
         final LinearLayout.LayoutParams gDzSeekLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
@@ -342,17 +367,23 @@ final class SettingsController {
         sensRow.addView(sensLabel, new LinearLayout.LayoutParams(host.dpi(92), ViewGroup.LayoutParams.WRAP_CONTENT));
 
         settingsSteerSensSeek = new SeekBar(host);
+        settingsSteerSensSeek.setContentDescription("转向灵敏度");
+        settingsSteerSensSeek.setMinimumHeight(host.dpi(48));
         settingsSteerSensSeek.setMax(90); // 0..90 -> 60%..150%
         settingsSteerSensSeek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            private boolean dragging;
             @Override public void onProgressChanged(SeekBar sb, int progress, boolean fromUser) {
                 if (fromUser && host.gameSettings != null) {
                     host.gameSettings.steerSensitivity = (60 + progress) / 100f;
-                    host.applySettingsEverywhere(false);
+                    settingsSteerSensVal.setText((60 + progress) + "%");
+                    nativeSetSteerSensitivity(host.gameSettings.steerSensitivity);
+                    if (!dragging) commitSlider();
                 }
             }
-            @Override public void onStartTrackingTouch(SeekBar sb) {}
+            @Override public void onStartTrackingTouch(SeekBar sb) { dragging = true; }
             @Override public void onStopTrackingTouch(SeekBar sb) {
-                if (host.gameSettings != null) host.gameSettings.save(host.prefs);
+                dragging = false;
+                commitSlider();
             }
         });
         final LinearLayout.LayoutParams sensSeekLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
@@ -418,6 +449,13 @@ final class SettingsController {
         hapLp.topMargin = host.dpi(8);
         body.addView(settingsHapticsToggle, hapLp);
 
+        final Button tutorialReplay = host.makeButton("重看新手驾驶指南", false,
+                v -> host.showTutorialAgain());
+        final LinearLayout.LayoutParams tutorialLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, host.dpi(48));
+        tutorialLp.topMargin = host.dpi(8);
+        body.addView(tutorialReplay, tutorialLp);
+
         scroll.addView(body, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT));
         final LinearLayout.LayoutParams scrollLp = new LinearLayout.LayoutParams(
@@ -429,6 +467,22 @@ final class SettingsController {
                 panelW, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
         refreshSettingsOverlayUi();
         return settingsOverlay;
+    }
+
+    private void commitSlider() {
+        host.gameSettings.save(host.prefs);
+        host.playUiFeedback();
+    }
+
+    private void applyAudio() {
+        GameSettings s = host.gameSettings;
+        host.audio.applySettings(s.sfxEnabled, s.sfxVolume, s.bgmEnabled, s.bgmVolume);
+    }
+
+    private void applyGyro() {
+        GameSettings s = host.gameSettings;
+        host.gyroController.setParams(s.gyroSensitivity, s.gyroDeadzoneDeg, s.gyroNeutralDeg);
+        updateGyroSettingsLiveLabel();
     }
 
     void openSettingsOverlay() {

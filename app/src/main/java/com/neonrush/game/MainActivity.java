@@ -153,7 +153,7 @@ public class MainActivity extends Activity {
     static final int STATE_MENU = 0;
     static final int STATE_PLAYING = 1;
     private static final int STATE_PAUSED = 2;
-    private static final int STATE_RESULT = 3;
+    static final int STATE_RESULT = 3;
     private static final int STATE_WORKSHOP = 4;
 
     private static final int MODE_TIME_TRIAL = 0;
@@ -241,7 +241,14 @@ public class MainActivity extends Activity {
     private static final int CAR_MODEL_COUNT = 6;
 
     // ------------------------------------------------------------ views
+    private final RecordsController records = new RecordsController(this);
     private FrameLayout rootLayout;
+    private ScrollView resultScroll;
+    private Button tutorialGo, tutorialSkip;
+
+    void showRecords() {
+        if (gameState == STATE_MENU && !raceTransitionPending) records.show(rootLayout);
+    }
     private GLSurfaceView glView;
     RaceControlsView raceControls;
 
@@ -249,7 +256,9 @@ public class MainActivity extends Activity {
     private FrameLayout resultOverlay;
     private FrameLayout tutorialOverlay;
     private FrameLayout loadingOverlay;
+    private Button loadingRetry;
     private LinearLayout lowFpsBanner;
+    private TextView performanceMessage;
 
     ProgressBarView loadingBar;
     private TextView loadingTipView;
@@ -286,13 +295,19 @@ public class MainActivity extends Activity {
     private int carDisplayDrive = DRIVE_ELECTRIC;
     private String hudCarName = "";      // last name pushed to HUD / audio
     private int carInfoDrive = -1;      // last drive type pushed to HUD / audio (-1 = none)
-    int gameState = STATE_MENU;
+    volatile int gameState = STATE_MENU;
     AudioEngine audio;
     GyroSteeringController gyroController;
     HapticManager haptics;
-    private boolean activityResumed;
+    private volatile boolean activityResumed;
+    private volatile boolean windowFocused;
+    private volatile boolean destroyed;
+    private boolean freshRace;
+    // The native session also survives Activity recreation, including its result screen.
+    private static boolean resultRecorded;
+    private static int bestBeforeResult;
     boolean initialLoadDismissed;
-    int loadingProgress = 18;
+    int loadingProgress = 22;
     private boolean tutorialPendingStart;
     private Runnable pendingHideLoading;
 
@@ -356,13 +371,6 @@ public class MainActivity extends Activity {
         }
         applySettingsEverywhere(false);
 
-        // Push the stored best into native for the in-world display; repeated
-        // after nativeInit() in case the native side resets its state there.
-        nativeSetBest(bestLap);
-        nativeSetQuality(gameSettings.qualityTier);
-
-        handler.postDelayed(pollRunnable, POLL_MS);
-
         // 启动后异步静默检查一次更新（不阻塞菜单与渲染循环）
         update.updateManager.checkForUpdate(false);
 
@@ -378,6 +386,7 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         activityResumed = true;
+        handler.post(pollRunnable);
         frameTimeNanos = 0L;          // restart the dt clock
         if (glView != null) glView.onResume();
         if (audio != null) audio.setLifecyclePaused(false);
@@ -391,6 +400,7 @@ public class MainActivity extends Activity {
     @Override
     public void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
+        rootLayout.requestApplyInsets();
         if (gyroController != null) {
             gyroController.updateSurfaceRotation(getDisplaySurfaceRotation());
         }
@@ -408,6 +418,8 @@ public class MainActivity extends Activity {
     @Override
     protected void onPause() {
         super.onPause();
+        handler.removeCallbacks(pollRunnable);
+        if (settings.isSettingsOpen()) gameSettings.save(prefs);
         activityResumed = false;
         if (gyroController != null) gyroController.stop();
         if (haptics != null) haptics.cancel();
@@ -421,6 +433,7 @@ public class MainActivity extends Activity {
         }
         if (audio != null) audio.setLifecyclePaused(true);
         if (glView != null) glView.onPause();
+        if (raceTransitionPending) nativePause();
         clearControls();
     }
 
@@ -429,11 +442,9 @@ public class MainActivity extends Activity {
         activityResumed = false;
         if (gyroController != null) gyroController.stop();
         if (haptics != null) haptics.cancel();
-        handler.removeCallbacks(pollRunnable);
-        if (pendingHideLoading != null) {
-            handler.removeCallbacks(pendingHideLoading);
-            pendingHideLoading = null;
-        }
+        destroyed = true;
+        handler.removeCallbacksAndMessages(null);
+        pendingHideLoading = null;
         if (update.updateManager != null) {
             update.updateManager.destroy();
         }
@@ -447,6 +458,7 @@ public class MainActivity extends Activity {
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
+        windowFocused = hasFocus;
         if (hasFocus) setImmersive();
         if (!hasFocus && raceControls != null) {
             clearControls();
@@ -506,7 +518,7 @@ public class MainActivity extends Activity {
                 if (dt > MAX_FRAME_DT) dt = MAX_FRAME_DT;
 
                 nativeFrame(dt);
-                if (hud.hudView != null) hud.hudView.postInvalidateOnAnimation();
+                if (gameState == STATE_PLAYING && hud.hudView != null) hud.hudView.postInvalidateOnAnimation();
             } catch (Throwable ignored) {
             }
         }
@@ -516,7 +528,8 @@ public class MainActivity extends Activity {
     private final Runnable pollRunnable = new Runnable() {
         @Override
         public void run() {
-            hud.pollOnce();
+            if (!activityResumed) return;
+            if (!raceTransitionPending) hud.pollOnce();
             handler.postDelayed(this, POLL_MS);
         }
     };
@@ -544,8 +557,10 @@ public class MainActivity extends Activity {
             }
             case STATE_PLAYING -> {
                 // A fresh race (not a resume) starts with a clean HUD.
-                if (previous == STATE_MENU || previous == STATE_RESULT) {
-                    hud.hudView.resetTransient();
+                if (freshRace || previous == STATE_MENU || previous == STATE_RESULT) {
+                    freshRace = false;
+                    resultRecorded = false;
+                    hud.resetRace();
                     raceControls.showGuidance();
                 }
             }
@@ -597,6 +612,8 @@ public class MainActivity extends Activity {
                 .apply();
         // First-time onboarding tutorial (shown once, skippable)
         if (gameSettings != null && !gameSettings.tutorialSeen && tutorialOverlay != null) {
+            tutorialGo.setText("我知道了，开始狂飙");
+            tutorialSkip.setVisibility(View.VISIBLE);
             tutorialPendingStart = true;
             setOverlayVisibleAnimated(tutorialOverlay, true);
             return;
@@ -618,25 +635,57 @@ public class MainActivity extends Activity {
                 menu.menuOverlay.animate().alpha(0f).setDuration(220L).start();
             }
         }
-        final long pushInMs = liveFromMenu ? 290L : 40L;
         handler.postDelayed(() -> {
-            if (!update.isActivityAlive()) {
+            if (!update.isActivityAlive()) return;
+            if (update.forceUpdateRequired && update.latestAvailableManifest != null) {
                 raceTransitionPending = false;
+                if (liveFromMenu) nativeToMenu();
+                menu.menuOverlay.animate().cancel();
+                menu.menuOverlay.setAlpha(1f);
+                update.showUpdateAvailableDialog(update.latestAvailableManifest);
                 return;
             }
-            showLoadingOverlay("正在前往赛道 · " + TRACK_TITLES[clamp(track, 0, TRACK_TITLES.length - 1)], 65);
-            handler.postDelayed(() -> {
-                raceTransitionPending = false;
-                if (!update.isActivityAlive()) return;
+            showLoadingOverlay("正在前往赛道 · " + TRACK_TITLES[track], 65);
+            glView.queueEvent(() -> {
+                if (destroyed) return;
+                boolean started = false;
                 try {
                     nativeStart(mode, track);
-                    refreshState();
-                } catch (Throwable ignored) {
+                    started = nativeState() == STATE_PLAYING;
+                    if (started && (!activityResumed || !windowFocused)) nativePause();
+                } catch (RuntimeException | LinkageError error) {
+                    android.util.Log.e("NeonRush", "Race start failed", error);
                 }
-                if (loadingBar != null) loadingBar.setProgress(100);
-                hideLoadingOverlayDelayed(150L);
-            }, 110L);
-        }, pushInMs);
+                final boolean ok = started;
+                handler.post(() -> {
+                    if (!update.isActivityAlive()) return;
+                    raceTransitionPending = false;
+                    if (update.forceUpdateRequired && update.latestAvailableManifest != null) {
+                        nativeToMenu();
+                        refreshState();
+                        menu.menuOverlay.animate().cancel();
+                        menu.menuOverlay.setAlpha(1f);
+                        loadingOverlay.setVisibility(View.GONE);
+                        update.showUpdateAvailableDialog(update.latestAvailableManifest);
+                        return;
+                    }
+                    if (!ok) {
+                        if (liveFromMenu) nativeToMenu();
+                        menu.menuOverlay.animate().cancel();
+                        menu.menuOverlay.setAlpha(1f);
+                        loadingOverlay.setVisibility(View.GONE);
+                        Toast.makeText(this, "赛道加载失败，请重新开始比赛", Toast.LENGTH_LONG).show();
+                        return;
+                    }
+                    freshRace = true;
+                    resultRecorded = false;
+                    if (!activityResumed || !windowFocused) nativePause();
+                    refreshState();
+                    loadingBar.setProgress(100);
+                    hideLoadingOverlayDelayed(0L);
+                });
+            });
+        }, liveFromMenu ? 220L : 0L);
     }
 
     /** Restart / retry the current mode on the selected circuit. */
@@ -656,23 +705,40 @@ public class MainActivity extends Activity {
         final int last = snapshot.lastLapMs();
         final int total = snapshot.raceTimeMs();
 
-        final boolean newBest = best > 0 && (bestLap <= 0 || best < bestLap);
-        if (newBest) {
+        if (!resultRecorded) bestBeforeResult = bestLap;
+        final int previousBest = bestBeforeResult;
+        final boolean newBest = best > 0 && (previousBest <= 0 || best < previousBest);
+        if (newBest && !resultRecorded) {
             bestLap = best;
             prefs.edit().putInt(KEY_BEST, bestLap).apply();
         }
         nativeSetBest(bestLap);
 
         final boolean raceMode = mode != MODE_TIME_TRIAL;
-        resultTitle.setText(raceMode ? "比赛完成" : "计时挑战完成");
+        resultTitle.setText(newBest ? (previousBest > 0 ? "刷新个人纪录！" : "首个圈速纪录！")
+                : (raceMode ? "比赛完成" : "计时挑战完成"));
+        if (newBest) {
+            resultNewBest.setText(previousBest > 0 ? "比原纪录快 " + HudView.formatTime(previousBest - best)
+                    : "个人最佳圈速已记录");
+            resultTitle.animate().cancel();
+            resultTitle.setAlpha(0.3f);
+            resultTitle.animate().alpha(1f).setDuration(380).start();
+        }
         resultSubtitle.setVisibility(raceMode ? View.VISIBLE : View.GONE);
-        resultSubtitle.setText(position == 1 ? "冠军荣耀" : (position <= 3 ? "登上领奖台" : "已完赛"));
+        resultSubtitle.setText(mode == MODE_ELIMINATION && position > 1 ? "本轮已淘汰" : position == 1 ? "冠军荣耀" : (position <= 3 ? "登上领奖台" : "已完赛"));
         resultPos.setVisibility(raceMode ? View.VISIBLE : View.GONE);
         resultPos.setText("第 " + position + " 名");
 
         // Star rating + staggered rank/star pop-in animation
         final int stars = GameSettings.computeResultStars(mode, position, newBest, best);
+        if (!resultRecorded) {
+            records.record(new RaceHistory.Entry(System.currentTimeMillis(), mode, selectedTrack,
+                    position, total, best, stars));
+            resultRecorded = true;
+        }
+        resultScroll.scrollTo(0, 0);
         if (resultStars != null) {
+            resultStars.animate().cancel();
             final String starStr = (stars >= 3) ? "★ ★ ★" : (stars == 2 ? "★ ★ ☆" : "★ ☆ ☆");
             resultStars.setText(starStr);
             resultStars.setTextColor(stars >= 3 ? DesignTheme.AMBER : (stars == 2 ? COLOR_CYAN : COLOR_GREY));
@@ -688,7 +754,8 @@ public class MainActivity extends Activity {
         }
 
         resultTotal.setText("总用时  " + HudView.formatTime(total));
-        resultBest.setText("最佳圈速  " + HudView.formatTime(best));
+        resultBest.setText(best > 0 ? "最佳圈速  " + HudView.formatTime(best) : "未完成整圈 · 再来一局挑战圈速");
+        resultLast.setVisibility(last > 0 ? View.VISIBLE : View.GONE);
         resultLast.setText("上一圈  " + HudView.formatTime(last));
         resultNewBest.setVisibility(newBest ? View.VISIBLE : View.GONE);
 
@@ -751,8 +818,9 @@ public class MainActivity extends Activity {
 
     /** Pushes the Java-side selection into native once the engine is ready. */
     void applyCarToNative() {
-        if (nativeCarApplied || !nativeReady()) return;
+        if (nativeCarApplied || !initialLoadDismissed || !nativeReady()) return;
         nativeSelectCar(selectedCar);
+        refreshCarDisplay();
         nativeCarApplied = true;
     }
 
@@ -761,7 +829,7 @@ public class MainActivity extends Activity {
         final int drive;
         final String priceK;
         final String topKmh;
-        String info = nativeReady() ? nativeCarModelInfo(selectedCar) : null;
+        String info = initialLoadDismissed && nativeReady() ? nativeCarModelInfo(selectedCar) : null;
         if (info == null || info.isEmpty()) {
             name = CAR_NAMES[selectedCar];
             drive = CAR_DRIVES[selectedCar];
@@ -787,7 +855,7 @@ public class MainActivity extends Activity {
 
     /** Feeds the selected car to the HUD label and the engine audio. */
     void pushCarInfo() {
-        final boolean ready = nativeReady();
+        final boolean ready = initialLoadDismissed && nativeReady();
         final String nativeName = ready ? nativeCarName() : null;
         final String name = nativeName != null && !nativeName.isEmpty() ? nativeName : carDisplayName;
         final int drive = ready ? nativeCarDriveType() : carDisplayDrive;
@@ -834,6 +902,7 @@ public class MainActivity extends Activity {
             prefs.edit().putBoolean(KEY_SOUND, soundEnabled).apply();
         }
         applySettingsEverywhere(false);
+        if (soundEnabled && audio != null) audio.playUiTap();
     }
 
     void applySettingsEverywhere(boolean persist) {
@@ -849,12 +918,11 @@ public class MainActivity extends Activity {
         if (persist) {
             gameSettings.save(prefs);
         }
-        if (menu.soundButton != null) menu.soundButton.setText(soundEnabled ? "声音：开启" : "声音：关闭");
+        if (menu.soundButton != null) menu.soundButton.setText(soundEnabled ? "音效：开启" : "音效：关闭");
         if (raceControls != null) {
             raceControls.setSoundEnabled(soundEnabled);
             raceControls.applyLayoutSettings(gameSettings.controlSize, gameSettings.leftHandMode);
             raceControls.setSteerMode(gameSettings.steerMode);
-            raceControls.setHapticsEnabled(gameSettings.hapticsEnabled);
         }
         if (hud.hudView != null) {
             hud.hudView.setShowFps(gameSettings.showFps);
@@ -875,7 +943,7 @@ public class MainActivity extends Activity {
                     gameSettings.bgmEnabled, gameSettings.bgmVolume);
         }
         try {
-            nativeSetQuality(gameSettings.qualityTier);
+            if (initialLoadDismissed) nativeSetQuality(gameSettings.qualityTier);
             nativeSetSteerSensitivity(gameSettings.steerSensitivity);
         } catch (Throwable ignored) {
         }
@@ -926,7 +994,6 @@ public class MainActivity extends Activity {
         final float neutral = gyroController.calibrateNeutral();
         gameSettings.gyroNeutralDeg = neutral;
         gameSettings.save(prefs);
-        if (haptics != null) haptics.onButtonTap();
         settings.updateGyroSettingsLiveLabel();
         if (showToast) {
             Toast.makeText(this, "已将当前握持姿势设为中立", Toast.LENGTH_SHORT).show();
@@ -939,6 +1006,7 @@ public class MainActivity extends Activity {
     }
 
     private void updatePauseOverlayInfo() {
+        if (gameState != STATE_PAUSED) return;
         final RaceSnapshot snapshot = RaceSnapshot.readCurrent();
         if (pauseInfoView != null) {
             try {
@@ -949,7 +1017,8 @@ public class MainActivity extends Activity {
                 final int pos = snapshot.position();
                 final int totalCars = snapshot.totalCars();
                 final int timeMs = snapshot.raceTimeMs();
-                final String posPart = (m == MODE_TIME_TRIAL)
+                final String posPart = m == MODE_ELIMINATION ? "第 " + pos + " 名 · 剩余 " + totalCars + " 辆"
+                        : (m == MODE_TIME_TRIAL)
                         ? ("第 " + lap + "/" + totalLaps + " 圈")
                         : ("第 " + pos + "/" + totalCars + " 名 · 第 " + lap + "/" + totalLaps + " 圈");
                 pauseInfoView.setText(TRACK_TITLES[t] + " · " + MODE_TITLES[m] + " · "
@@ -964,13 +1033,11 @@ public class MainActivity extends Activity {
         }
     }
 
-    /** Switches main menu between live 3D left-showcase (均衡/高清) and static image (流畅). */
     // ------------------------------------------------------------ UI construction
     private void buildUi() {
         rootLayout = new FrameLayout(this);
         rootLayout.setLayoutParams(new ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        rootLayout.setBackgroundColor(COLOR_CARBON);
 
         hud.build();
         glView = new GLSurfaceView(this);
@@ -982,7 +1049,31 @@ public class MainActivity extends Activity {
         glView.setRenderer(renderer);
         glView.setRenderMode(GLSurfaceView.RENDERMODE_CONTINUOUSLY);
 
-        rootLayout.addView(glView);
+        FrameLayout scene = new FrameLayout(this);
+        scene.setBackgroundColor(COLOR_CARBON);
+        scene.addView(glView);
+        scene.addView(rootLayout);
+        if (Build.VERSION.SDK_INT >= 28) {
+            scene.setOnApplyWindowInsetsListener((view, insets) -> {
+                android.view.DisplayCutout cutout = insets.getDisplayCutout();
+                int left = cutout == null ? 0 : cutout.getSafeInsetLeft();
+                int top = cutout == null ? 0 : cutout.getSafeInsetTop();
+                int right = cutout == null ? 0 : cutout.getSafeInsetRight();
+                int bottom = cutout == null ? 0 : cutout.getSafeInsetBottom();
+                if (Build.VERSION.SDK_INT >= 29) {
+                    android.graphics.Insets gestures = insets.getMandatorySystemGestureInsets();
+                    bottom = Math.max(bottom, gestures.bottom);
+                    left = Math.max(left, gestures.left);
+                    right = Math.max(right, gestures.right);
+                }
+                FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) rootLayout.getLayoutParams();
+                if (lp.leftMargin != left || lp.topMargin != top || lp.rightMargin != right || lp.bottomMargin != bottom) {
+                    lp.setMargins(left, top, right, bottom);
+                    rootLayout.setLayoutParams(lp);
+                }
+                return insets;
+            });
+        }
         rootLayout.addView(hud.hudView);
         raceControls = new RaceControlsView(this, new RaceControlsView.Listener() {
             @Override public void onControlsChanged() { pushControlsIfChanged(false); }
@@ -993,8 +1084,8 @@ public class MainActivity extends Activity {
             }
             @Override public void onSoundToggleRequested() { toggleSound(); }
             @Override public void onCalibrateRequested() { calibrateGyroNeutral(true); }
-            @Override public void onButtonTactile() {
-                if (haptics != null) haptics.onButtonTap();
+            @Override public void onButtonFeedback() {
+                playUiFeedback();
             }
         });
         raceControls.setAutoThrottle(prefs.getBoolean(KEY_AUTO_THROTTLE, false));
@@ -1013,7 +1104,7 @@ public class MainActivity extends Activity {
         rootLayout.addView(buildLoadingOverlay());
         rootLayout.addView(update.buildUpdateOverlay());
 
-        setContentView(rootLayout);
+        setContentView(scene);
     }
 
     // ---- pause ------------------------------------------------------------
@@ -1034,7 +1125,7 @@ public class MainActivity extends Activity {
             refreshState();
         }), buttonLp(14));
 
-        panel.addView(makeButton("重新开始", false, v -> restartRace()), buttonLp(8));
+        panel.addView(makeButton("重新开始", false, v -> confirmLeaveRace(true)), buttonLp(8));
 
         pauseCalibrateBtn = makeButton("校准陀螺仪中立", false, v -> calibrateGyroNeutral(true));
         pauseCalibrateBtn.setVisibility(View.GONE);
@@ -1042,26 +1133,39 @@ public class MainActivity extends Activity {
 
         panel.addView(makeButton("游戏设置", false, v -> settings.openSettingsOverlay()), buttonLp(8));
 
-        panel.addView(makeButton("返回车库", false, v -> {
-            nativeToMenu();
-            refreshState();
-        }), buttonLp(8));
+        panel.addView(makeButton("返回车库", false, v -> confirmLeaveRace(false)), buttonLp(8));
 
-        pauseOverlay.addView(panel, panelLp());
+        ScrollView pauseScroll = new ScrollView(this);
+        pauseScroll.addView(panel);
+        pauseOverlay.addView(pauseScroll, panelLp());
         return pauseOverlay;
+    }
+
+    private void confirmLeaveRace(boolean restart) {
+        android.app.AlertDialog dialog = new android.app.AlertDialog.Builder(this)
+                .setTitle(restart ? "重新开始比赛？" : "返回车库？")
+                .setMessage("本局进度将丢失，已有纪录会保留。")
+                .setNegativeButton("取消", (d, which) -> playUiFeedback())
+                .setPositiveButton(restart ? "重新开始" : "返回车库", (d, which) -> {
+                    playUiFeedback();
+                    if (gameState != STATE_PAUSED) return;
+                    if (restart) restartRace();
+                    else { nativeToMenu(); refreshState(); }
+                }).show();
+        dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setSoundEffectsEnabled(false);
+        dialog.getButton(android.app.AlertDialog.BUTTON_NEGATIVE).setSoundEffectsEnabled(false);
     }
 
     // ---- result -----------------------------------------------------------
     private FrameLayout buildResultOverlay() {
         resultOverlay = createOverlay(COLOR_SCRIM);
         final DisplayMetrics dm = getResources().getDisplayMetrics();
-        final int maxPanelH = Math.max(dpi(260), dm.heightPixels - dpi(24));
         final int panelW = Math.min(dpi(470), Math.max(dpi(320), dm.widthPixels - dpi(40)));
 
         final LinearLayout panel = createPanel();
         panel.setPadding(dpi(24), dpi(16), dpi(24), dpi(16));
 
-        final ScrollView scroll = new ScrollView(this);
+        final ScrollView scroll = resultScroll = new ScrollView(this);
         scroll.setVerticalScrollBarEnabled(false);
         final LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
@@ -1118,27 +1222,35 @@ public class MainActivity extends Activity {
         buttons.setOrientation(LinearLayout.HORIZONTAL);
         buttons.setGravity(Gravity.CENTER_HORIZONTAL);
 
-        final Button retry = makeButton("再战一场", true, v -> restartRace());
-        buttons.addView(retry, new LinearLayout.LayoutParams(dpi(164), dpi(48)));
+        final Button retry = makeButton("再来一局", true, v -> restartRace());
+        buttons.addView(retry, new LinearLayout.LayoutParams(0, dpi(48), 1f));
 
         final Button menu = makeButton("返回车库", false, v -> {
             nativeToMenu();
             refreshState();
         });
-        final LinearLayout.LayoutParams menuLp = new LinearLayout.LayoutParams(dpi(164), dpi(48));
+        final LinearLayout.LayoutParams menuLp = new LinearLayout.LayoutParams(0, dpi(48), 1f);
         menuLp.leftMargin = dpi(14);
         buttons.addView(menu, menuLp);
 
         final LinearLayout.LayoutParams buttonsLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         buttonsLp.topMargin = dpi(14);
         panel.addView(buttons, buttonsLp);
 
         final FrameLayout.LayoutParams resPanelLp = new FrameLayout.LayoutParams(
                 panelW, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER);
-        panel.setMinimumWidth(panelW);
-        scroll.setLayoutParams(new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, Math.min(maxPanelH - dpi(96), dpi(265))));
+        resPanelLp.height = Math.min(dm.heightPixels, dpi(361));
+        resultOverlay.addOnLayoutChangeListener((v, l, t, right, bottom, ol, ot, or, ob) -> {
+            int height = Math.min(dpi(361), bottom - t);
+            int width = Math.min(dpi(470), right - l);
+            if (height > 0 && width > 0 && (resPanelLp.height != height || resPanelLp.width != width)) {
+                resPanelLp.height = height;
+                resPanelLp.width = width;
+                panel.setLayoutParams(resPanelLp);
+            }
+        });
+        scroll.setLayoutParams(new LinearLayout.LayoutParams(-1, 0, 1f));
         resultOverlay.addView(panel, resPanelLp);
         return resultOverlay;
     }
@@ -1196,10 +1308,10 @@ public class MainActivity extends Activity {
         btnRow.setOrientation(LinearLayout.HORIZONTAL);
         btnRow.setGravity(Gravity.CENTER);
 
-        final Button goBtn = makeButton("我知道了，开始狂飙", true, v -> dismissTutorialAndStart());
+        final Button goBtn = tutorialGo = makeButton("我知道了，开始狂飙", true, v -> dismissTutorialAndStart());
         btnRow.addView(goBtn, new LinearLayout.LayoutParams(dpi(196), dpi(48)));
 
-        final Button skipBtn = makeButton("跳过引导", false, v -> dismissTutorialAndStart());
+        final Button skipBtn = tutorialSkip = makeButton("跳过引导", false, v -> dismissTutorialAndStart());
         final LinearLayout.LayoutParams skLp = new LinearLayout.LayoutParams(dpi(110), dpi(48));
         skLp.leftMargin = dpi(12);
         btnRow.addView(skipBtn, skLp);
@@ -1210,13 +1322,15 @@ public class MainActivity extends Activity {
         btnRowLp.topMargin = dpi(16);
         panel.addView(btnRow, btnRowLp);
 
-        tutorialOverlay.addView(panel, new FrameLayout.LayoutParams(
+        ScrollView guideScroll = new ScrollView(this);
+        guideScroll.addView(panel);
+        tutorialOverlay.addView(guideScroll, new FrameLayout.LayoutParams(
                 w, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
         return tutorialOverlay;
     }
 
     private void dismissTutorialAndStart() {
-        if (gameSettings != null) {
+        if (tutorialPendingStart && gameSettings != null) {
             gameSettings.tutorialSeen = true;
             gameSettings.save(prefs);
         }
@@ -1225,6 +1339,14 @@ public class MainActivity extends Activity {
             tutorialPendingStart = false;
             launchRaceWithLoading(selectedMode, selectedTrack);
         }
+    }
+
+    void showTutorialAgain() {
+        if (tutorialOverlay == null) return;
+        tutorialPendingStart = false;
+        tutorialGo.setText("返回设置");
+        tutorialSkip.setVisibility(View.GONE);
+        setOverlayVisibleAnimated(tutorialOverlay, true);
     }
 
     // ---- loading screen overlay (带进度与中文提示) ----
@@ -1256,8 +1378,18 @@ public class MainActivity extends Activity {
         loadingTipView.setGravity(Gravity.CENTER);
         box.addView(loadingTipView, centerLp(12));
 
+        loadingRetry = makeButton("重新加载", true, v -> recreate());
+        loadingRetry.setVisibility(View.GONE);
+        box.addView(loadingRetry, centerLp(10));
         loadingOverlay.addView(box, panelLp());
         return loadingOverlay;
+    }
+
+    void showSlowLoad() {
+        if (loadingRetry.getVisibility() == View.VISIBLE) return;
+        loadingTitleView.setText("加载时间较长，仍在等待首帧");
+        loadingTipView.setText("可以继续等待，或重新加载游戏界面。");
+        loadingRetry.setVisibility(View.VISIBLE);
     }
 
     private void showLoadingOverlay(String statusText, int initialPercent) {
@@ -1266,6 +1398,7 @@ public class MainActivity extends Activity {
             handler.removeCallbacks(pendingHideLoading);
             pendingHideLoading = null;
         }
+        loadingRetry.setVisibility(View.GONE);
         if (loadingTitleView != null) loadingTitleView.setText(statusText);
         if (loadingBar != null) loadingBar.setProgress(initialPercent);
         if (loadingTipView != null) {
@@ -1283,6 +1416,7 @@ public class MainActivity extends Activity {
     }
 
     void hideLoadingOverlayDelayed(long delayMs) {
+        loadingRetry.setVisibility(View.GONE);
         if (loadingOverlay == null) return;
         if (pendingHideLoading != null) {
             handler.removeCallbacks(pendingHideLoading);
@@ -1313,8 +1447,8 @@ public class MainActivity extends Activity {
         lowFpsBanner.setBackground(bg);
         lowFpsBanner.setVisibility(View.GONE);
 
-        final TextView msg = makeText("检测到帧率偏低，可切换「流畅」画质", 12f, COLOR_AMBER, Typeface.DEFAULT_BOLD);
-        lowFpsBanner.addView(msg, wrapLp(0));
+        performanceMessage = makeText("", 12f, COLOR_AMBER, Typeface.DEFAULT_BOLD);
+        lowFpsBanner.addView(performanceMessage, new LinearLayout.LayoutParams(-2, -2, 1f));
 
         final Button switchBtn = makeButton("切流畅", true, v -> {
             if (gameSettings != null) {
@@ -1345,8 +1479,9 @@ public class MainActivity extends Activity {
         return lowFpsBanner;
     }
 
-    void showLowFpsBanner() {
+    void showPerformanceBanner(boolean hot) {
         if (lowFpsBanner == null || gameState != STATE_PLAYING) return;
+        performanceMessage.setText(hot ? "设备发热较高，建议切换流畅画质" : "帧率偏低，可切换流畅画质");
         setOverlayVisibleAnimated(lowFpsBanner, true);
     }
 
@@ -1451,14 +1586,37 @@ public class MainActivity extends Activity {
         tv.setTextColor(color);
         tv.setTypeface(Typeface.create(base, Typeface.BOLD));
         tv.setLetterSpacing(0.02f);
+        tv.setFontFeatureSettings("tnum");
         tv.setAllCaps(false);
         tv.setIncludeFontPadding(false);
         return tv;
     }
 
-    /** primary = vibrant electric neon fill; otherwise midnight panel with neon border + tactile press scale. */
+    void playUiFeedback() {
+        if (audio != null) audio.playUiTap();
+        if (haptics != null) haptics.onButtonTap();
+    }
+
+    void bindAction(View view, View.OnClickListener action) {
+        view.setSoundEffectsEnabled(false);
+        view.setOnClickListener(v -> {
+            if (raceTransitionPending) return;
+            playUiFeedback();
+            action.onClick(v);
+        });
+    }
+
     Button makeButton(String label, boolean primary, View.OnClickListener listener) {
-        final Button b = new Button(this);
+        final Button b = new Button(this) {
+            @Override public boolean performClick() {
+                if (!isEnabled() || raceTransitionPending) return false;
+                playUiFeedback();
+                return super.performClick();
+            }
+        };
+        b.setSoundEffectsEnabled(false);
+        b.setSingleLine(true);
+        b.setEllipsize(android.text.TextUtils.TruncateAt.END);
         b.setText(label);
         b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
         b.setTextColor(COLOR_WHITE);
@@ -1559,6 +1717,7 @@ public class MainActivity extends Activity {
                 case KeyEvent.KEYCODE_SHIFT_RIGHT:
                 case KeyEvent.KEYCODE_E: case KeyEvent.KEYCODE_N: case KeyEvent.KEYCODE_X:
                 case KeyEvent.KEYCODE_CTRL_LEFT: case KeyEvent.KEYCODE_CTRL_RIGHT:
+                    if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) playUiFeedback();
                     return event.getAction() == KeyEvent.ACTION_DOWN
                             ? onKeyDown(event.getKeyCode(), event) : onKeyUp(event.getKeyCode(), event);
                 default: break;
@@ -1603,7 +1762,10 @@ public class MainActivity extends Activity {
                 return true;
             case KeyEvent.KEYCODE_P:
             case KeyEvent.KEYCODE_MENU:
-                togglePause();
+                if (event.getRepeatCount() == 0) {
+                    playUiFeedback();
+                    togglePause();
+                }
                 return true;
             default:
                 return super.onKeyDown(keyCode, event);
@@ -1660,12 +1822,14 @@ public class MainActivity extends Activity {
             }
             return;
         }
-        if (settings.settingsOverlay != null && settings.settingsOverlay.getVisibility() == View.VISIBLE) {
-            settings.closeSettingsOverlay();
+        if (raceTransitionPending || records.close()) return;
+        if (tutorialOverlay.getVisibility() == View.VISIBLE) {
+            tutorialPendingStart = false;
+            setOverlayVisibleAnimated(tutorialOverlay, false);
             return;
         }
-        if (tutorialOverlay != null && tutorialOverlay.getVisibility() == View.VISIBLE) {
-            dismissTutorialAndStart();
+        if (settings.settingsOverlay != null && settings.settingsOverlay.getVisibility() == View.VISIBLE) {
+            settings.closeSettingsOverlay();
             return;
         }
         if (gameState == STATE_WORKSHOP || (workshop.workshopOverlay != null && workshop.workshopOverlay.isOpen())) {
@@ -1681,6 +1845,10 @@ public class MainActivity extends Activity {
                 nativeResume();
                 refreshState();
                 break;
+            case STATE_RESULT:
+                nativeToMenu();
+                refreshState();
+                break;
             default:
                 finish();
                 break;
@@ -1688,6 +1856,7 @@ public class MainActivity extends Activity {
     }
 
     private void togglePause() {
+        if (raceTransitionPending || settings.isSettingsOpen()) return;
         if (gameState == STATE_PLAYING) {
             nativePause();
             refreshState();
