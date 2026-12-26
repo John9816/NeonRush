@@ -13,7 +13,7 @@ Android 原生赛车原型：Java 全中文界面与多点触控，C++17 / OpenG
 - **画面提亮与场景增强**：整体提亮并提升霓虹夜色饱和度；新增弯道外侧发光箭头提示牌、无品牌中文霓虹广告牌（「极速」「弯道」「漂移」「狂飙」）、车底柔和半透明椭圆阴影及撞墙/碰车火花粒子（固定容量对象池、零每帧堆分配）。
 - **程序合成音效**：基于 `AudioTrack` 实时生成 16-bit PCM（无外部音频文件），包含随转速/动力类型变化的引擎声（含倒计时预踩油门）、风噪、漂移轮胎摩擦声、氮气大喷/漂移小喷/加速带声、倒计时滴声与 GO 和弦及撞墙声，默认开启并支持主菜单与比赛内随时开关。
 - 暂停、后台恢复、键盘组合操作；全中文菜单、车辆资料、HUD 与结算。
-- **三台写实车模进工坊 & 四轮滚动**：在小米 SU7、领克 08 基础上新增第三台超跑 **「法拉利 458」**（CC-BY-4.0 作者 uliana）；工坊预览按需懒加载高模（`Ferrari458-preview.glb`，302,728 面，含完整内饰与 V8 发动机），比赛使用轻量 LOD（`Ferrari458-race.glb`，93,780 面，去内饰并同时采用加深玻璃 alpha ≥ 0.78 + 暗色座舱内壳 `CabinShellMtl` 防透空）；AI 对手池混排 SU7 / 领克 08 / 法拉利 458；三车均经 `scripts/` 离线脚本切分 4 个独立滚动轮节点（卡钳固定），尾翼/轮毂/底盘灯/尾焰/车牌全适配。
+- **五车工坊** 1.7.0 更换小米 SU7 Ultra、法拉利 458 Italia 和特斯拉 Model 3，分离车轮与活动部件，重配材质、压缩贴图并生成工坊与比赛两档网格。领克 08 与 Model Y 保留几何，强化清漆、金属颗粒和黑色饰件。详见 [车辆来源与资源预算](VEHICLE_ASSETS.md)。
 - **渲染与光照基础（既有车漆与天空反射效果）**：新增解析式霓虹城市/天空环境反射（借鉴 MIT 授权 `kart-royale` 的地平线明暗分界 `horizon terminator` 与清漆保色度反射 `chroma-preserving lacquer` 思路），强化双层车漆清漆高光并采用 ACES Filmic 色调映射，支持按画质档缩放反射开销。
 - **工坊车辆交互**：支持开/关车门、开/关前引擎盖（法拉利为前备箱）、开/关后备箱（法拉利为后置 V8 透明玻璃引擎舱盖）、车灯开关（大灯发光 + 地面光斑/光束）、单指 360° 旋转与双指捏合缩放/按钮缩放；开合状态仅预览不存档，全部交互按钮 ≥48dp 且不遮挡底栏。
 - **产品级打磨与新赛道**：统一明亮高饱和霓虹卡通视觉语言；新增界面淡入过渡、按钮弹性按压反馈、结算页名次动画与三星评级、带进度条与中文提示的加载页、首次进比赛可跳过的新手引导、持久化设置页（画质三档流畅/均衡/高清、音效与程序合成 Synthwave BGM 独立开关与音量、按键大小与左右手布局、帧率显示、低帧率自动建议降档提示）及后台/来电/锁屏恢复与 GL 异常兜底；基于 **Kenney Racing Kit（CC0）** 10 个精选 3D 赛道道具新增第三条赛道 **「霓虹竞技场」**（含 6 处加速带、专属赛道预览卡片 `track-circuit.jpg`、完整 AI 路线与检查点）。
@@ -26,7 +26,7 @@ Android 原生赛车原型：Java 全中文界面与多点触控，C++17 / OpenG
 - **1.2.3 左右分屏实景首页 + 全车外观精致化 + 特斯拉 Model 3 / Model Y 完整接入**：
   - **首页左右分屏实景布局**：主菜单重构为顶部标题栏（品牌、当前版本、最佳圈速及声音/设置/检查更新按钮）、左侧约 60% 近景实景展车区（`MENU_DIST = 5.45m`、`FOV = 40°`、`proj.m[8] = 0.34` 离轴构图将车辆精准置于左侧 60% 展区，支持单指 360° 拖动观赏与左下展车徽标，水平渐变遮罩仅柔化右侧菜单底衬，左侧车辆零遮挡）与右侧约 40% 竖排半透明玻璃菜单（比赛模式、赛道卡片、性能座驾、开始比赛与汽车工坊按钮，横屏紧凑/标准全适配且全部交互按钮 ≥48dp，平滑保留开赛推镜与工坊无缝滑镜转场）。
   - **全车外观精致化与首页近景画质提升**：升级车漆金属随角异色（basecoat flop）与双层清漆（宽柔反光+锐利镜面清漆叠加）、玻璃高光闪烁与菲涅尔透射、镜面镀铬与哑光黑饰件对比分离、拉丝轮毂中心桶部遮蔽与打孔刹车盘/烤漆卡钳质感、灯罩聚碳酸酯菲涅尔反光及按各车轮距/胎径定制的三层羽化车底与轮胎接触阴影（比赛车辆同步升级双层羽化地面阴影）；首页/工坊单车近景在均衡与高清档统一启用高质量 FXAA+微锐化抗锯齿并提升展厅反射品质。
-  - **特斯拉 Model 3 & Model Y 完整接入（工坊五车可选）**：新增 **特斯拉 Model 3**（`TeslaModel3.glb`，1.98 MB / 92,077 面，CC-BY-4.0 作者 `wintrez`）与 **特斯拉 Model Y**（`TeslaModelY.glb`，1.90 MB / 90,917 面，CC-BY-4.0 作者 `tonielpro520`），经 `scripts/process_tesla.py` 离线统一 `Paint1Mtl` 车漆、分离 12–13 套 PBR 材质、切分 11 个独立交互/滚动节点（车身、四滚动轮且卡钳固定、四车门、前备箱、Model 3 后备箱 / Model Y 掀背尾门并附暗色内衬防露洞）；支持 12 款车漆/6 款车衣实时换色、专属矩阵 LED 大灯与 C 形 LED 尾灯程序化贴图与法线、全套尾翼/轮毂/底盘灯/尾焰/3D 车牌挂点（车牌随 Model 3/Y 尾门联动开合）、5 车 AI 对手池混排与首页实景展示，并完全兼容旧版 `ws_*` 存档。
+  - **特斯拉 Model 3 与 Model Y** 支持四门、前备箱、尾门、车漆、车衣和改装挂件，兼容旧版工坊存档。
 - 零依赖在线更新：启动异步静默检查 + 主菜单「检查更新」与当前版本号展示，支持版本对比、进度取消下载、SHA-256 完整性校验、自写只读 `ContentProvider` 唤起系统安装器及 Android 8+「安装未知应用」权限引导。
 - 应用图标与菜单视觉素材：已接入多分辨率启动图标（`ic_launcher` / `ic_launcher_round`）、主菜单背景图（`assets/images/menu-bg.jpg`，供流畅档静态菜单使用）及三条赛道卡片图（落日山谷 `track-sunset.jpg`、盘山公路 `track-mountain.jpg`、霓虹竞技场 `track-circuit.jpg`）。
 
@@ -113,10 +113,10 @@ adb shell am instrument -w com.neonrush.game.test/com.neonrush.game.RaceControlI
 
 第三方模型和库的来源、许可及限制见 [VEHICLE_ASSETS.md](VEHICLE_ASSETS.md) 和 `app/src/main/assets/THIRD_PARTY_NOTICES.txt`。
 
-- 小米 SU7 车模署名（CC-BY-4.0）：This work is based on "Xiaomi SU7" (https://sketchfab.com/3d-models/xiaomi-su7-ca2cda599f5341068c992c9f44551bf9) by GT Cars: Hyperspeed (https://sketchfab.com/Car2022) licensed under CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)
+- 小米 SU7 Ultra 车模署名（CC-BY-4.0）：This work is based on "2025 Xiaomi SU7 Ultra" (https://sketchfab.com/3d-models/2025-xiaomi-su7-ultra-7b5feac3e32940b1a66b9a46fbb7122e) by Dave Love SketchFab (https://sketchfab.com/Tyler_Dave) licensed under CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)
 - 领克 08 车模署名（CC-BY-4.0）：This work is based on "lynk and co 08" (https://sketchfab.com/3d-models/lynk-and-co-08-9a2877b50c004e66a6650ebbf1fc1afa) by MattDoesBlender (https://sketchfab.com/MattDoesBlender) licensed under CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)
-- 法拉利 458 车模署名（CC-BY-4.0）：This work is based on "Ferrari 458 Italia | Detailed PBR Car Model" (https://sketchfab.com/3d-models/ferrari-458-italia-detailed-pbr-car-model-635c66af95794db0bf956e15f2eba29e) by uliana (https://sketchfab.com/uliana-) licensed under CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)
-- 特斯拉 Model 3 车模署名（CC-BY-4.0）：This work is based on "Tesla M3 model" (https://sketchfab.com/3d-models/tesla-m3-model-3a602469d7874d1397efa67182198705) by wintrez (https://sketchfab.com/wintrez) licensed under CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)
+- 法拉利 458 车模署名（CC-BY-4.0）：This work is based on "2011 Ferrari 458 Italia" (https://sketchfab.com/3d-models/2011-ferrari-458-italia-bb6c7fa565c04ec59cd9d0e0a4d0098c) by Ddiaz Design (https://sketchfab.com/ddiaz-design) licensed under CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)
+- 特斯拉 Model 3 车模署名（CC-BY-4.0）：This work is based on "Tesla 2018 Model 3" (https://sketchfab.com/3d-models/tesla-2018-model-3-5ef9b845aaf44203b6d04e2c677e444f) by Ameer Studio (https://sketchfab.com/uchiha.321abc) licensed under CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)
 - 特斯拉 Model Y 车模署名（CC-BY-4.0）：This work is based on "2021 Tesla Model Y" (https://sketchfab.com/3d-models/2021-tesla-model-y-59e2ead369984b1a85c800ff6cf6789d) by tonielpro520 (https://sketchfab.com/tonielpro520) licensed under CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)
 - Kenney Racing Kit 赛道道具署名（CC0 1.0）："Racing Kit" by Kenney (https://kenney.nl/assets/racing-kit), CC0 1.0 Universal (https://creativecommons.org/publicdomain/zero/1.0/)
 - 程序化环境反射/清漆层着色器思路参考（MIT）：kart-royale, Copyright (c) 2026 Ryan Campbell, MIT License（完整声明见 `THIRD_PARTY_NOTICES.txt`）

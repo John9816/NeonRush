@@ -151,8 +151,8 @@ static void testVehicleMountsSanity() {
         // Spoiler sits on rear deck / roof within car length
         assert(m.spoilerPos[2] < -1.5f && m.spoilerPos[2] > -2.2f);
         assert(m.spoilerWidth > 1.0f && m.spoilerWidth < 1.65f);
-        // Rear license plate sits just proud of rear bumper (-2.25m)
-        assert(m.platePos[2] <= -2.25f && m.platePos[2] >= -2.28f);
+        // Plate recesses sit up to 9 cm inboard of the rear extremity
+        assert(m.platePos[2] <= -2.16f && m.platePos[2] >= -2.28f);
         assert(m.platePos[1] > 0.40f && m.platePos[1] < 0.75f);
         assert(m.plateHalfW > 0.18f && m.plateHalfH > 0.05f);
     }
@@ -168,7 +168,7 @@ static void testVehicleMountsSanity() {
     assert(ferrari.wheelPos[0][0] > su7.wheelPos[0][0]);
     assert(ferrari.exhaustX < su7.exhaustX);
     // Tesla Model Y SUV sits higher than Model 3 sedan with taller spoiler & tire radius
-    assert(modely.spoilerPos[1] > model3.spoilerPos[1] + 0.08f);
+    assert(modely.spoilerPos[1] > model3.spoilerPos[1] + 0.03f);
     assert(modely.wheelRadius > model3.wheelRadius);
     assert(model3.platePos[1] > 0.70f && modely.platePos[1] > 0.70f);
 }
@@ -176,8 +176,10 @@ static void testVehicleMountsSanity() {
 static void testVehicleInteractAndAnimation() {
     for (int body = 0; body < CarCustom::BODY_COUNT; body++) {
         const auto inter = CarCustom::vehicleInteract(body);
-        assert(inter.hasDoors && inter.hasHood && inter.hasTrunk);
-        assert(inter.hasRearDoors == (body != CarCustom::BODY_FERRARI458));
+        const bool su7 = body == CarCustom::BODY_SU7;
+        assert(inter.hasDoors);
+        assert(inter.hasHood == !su7 && inter.hasTrunk == !su7);
+        assert(inter.hasRearDoors == (!su7 && body != CarCustom::BODY_FERRARI458));
         // Symmetric left/right door hinge pivots (+X left, -X right)
         assert(inter.doorFLPivot[0] > 0.7f && fabsf(inter.doorFLPivot[0] + inter.doorFRPivot[0]) < 1e-4f);
         assert(inter.hoodPivot[2] > 0.7f && inter.trunkPivot[2] < -0.4f);

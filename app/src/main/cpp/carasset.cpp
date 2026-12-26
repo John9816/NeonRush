@@ -154,16 +154,16 @@ void main(){
 
     vec3 LN=normalize(vLocalNor);
 
+    bool isLynk=(uBodyStyle>=0.5 && uBodyStyle<1.5);
+    bool isMY=(uBodyStyle>=3.5);
     // ---- Body Paint Details (vLocal space -> moves cleanly with doors/hood/trunk!) ----
     if(role>0.5 && role<1.5){
         float ax=abs(vLocal.x);
         float y=vLocal.y;
         float z=vLocal.z;
         bool isSu7=(uBodyStyle<0.5);
-        bool isLynk=(uBodyStyle>=0.5 && uBodyStyle<1.5);
         bool isFerrari=(uBodyStyle>=1.5 && uBodyStyle<2.5);
         bool isM3=(uBodyStyle>=2.5 && uBodyStyle<3.5);
-        bool isMY=(uBodyStyle>=3.5);
 
         // 1) Calibrated Panel Gap Shutlines (doors, hood, trunk)
         float zDF=isSu7?0.810:(isLynk?0.905:(isFerrari?0.705:(isM3?0.960:0.880)));
@@ -273,13 +273,13 @@ void main(){
             coatVal=mix(coatVal,0.10,sm);
         }
 
-        // 6) Window-Frame Daylight-Opening Trim Strip (chrome on SU7/Lynk/Ferrari/M3, satin-black chrome-delete on Model Y)
+        // 6) Window-Frame Daylight-Opening Trim Strip (chrome on SU7/Lynk/Ferrari, satin-black chrome-delete on Model Y)
         float beltChromeY=isSu7?0.848:(isLynk?1.095:(isFerrari?0.865:(isM3?0.935:1.095)));
         float winZ0=isSu7?-1.22:(isLynk?-1.48:(isFerrari?-0.72:(isM3?-1.24:-1.25)));
         float winZ1=isSu7?0.76:(isLynk?0.82:(isFerrari?0.56:(isM3?0.86:0.84)));
         float chromeMask=(1.0-smoothstep(0.008,0.016,abs(y-beltChromeY)))*sideMask
                         *smoothstep(winZ0,winZ0+0.08,z)*(1.0-smoothstep(winZ1-0.08,winZ1,z));
-        if(chromeMask>0.05 && !isM3 && !isMY){
+        if(chromeMask>0.05 && !isM3){
             if(isMY){
                 base=mix(base,vec3(0.024,0.027,0.032),chromeMask);
                 metal=mix(metal,0.22,chromeMask);
@@ -300,11 +300,21 @@ void main(){
         float y=vLocal.y;
         float z=vLocal.z;
         // Deepen satin-black aero trim so it pops cleanly against glossy paint & bright chrome
-        float stipple=grain(floor(vLocal.xyz*128.0))-0.5;
+        vec3 grainPos=vLocal.xyz*128.0;
+        float resolvedTrim=1.0-smoothstep(.45,1.2,length(fwidth(grainPos)));
+        float stipple=(grain(floor(grainPos))-0.5)*resolvedTrim;
         base*=0.84+stipple*0.07;
         rough+=stipple*0.09;
         metal=min(metal,0.12);
         rough=clamp(rough,0.44,0.68);
+        // Separate textured rocker cladding from the glossier window surrounds.
+        if(isLynk || isMY){
+            float upper=smoothstep(.72,1.03,y);
+            rough=mix(.57+stipple*.15,isLynk?.21:.31,upper);
+            metal=mix(.06,isLynk?.48:.22,upper);
+            coatVal=upper*(isLynk?.72:.36);
+            procBump+=vec2(stipple,-stipple)*.12*(1.0-upper);
+        }
         if(uBodyStyle<0.5){
             // SU7: lower front bumper honeycomb mesh & rear diffuser vertical ribs
             if(z>1.68 && y<0.58 && LN.z>0.25){
@@ -476,7 +486,7 @@ void main(){
         vec4 z=texture(uFinish,vec3(q.xy,layer))-.502;
         vec3 slope=vec3(0,x.g,x.r)*w.x+vec3(y.r,0,y.g)*w.y+vec3(z.r,z.g,0)*w.z;
         vec2 ba=x.ba*w.x+y.ba*w.y+z.ba*w.z;
-        float strength=layer==0.0?.025:layer==4.0?.09:.32;
+        float strength=layer==0.0?((isLynk || isMY) && uWrapStyle<2.5?.045:.025):layer==4.0?.09:.32;
         N=normalize(N+mat3(uRoot)*(slope-LN*dot(slope,LN))*strength*closeUp);
         base*=1.0+ba.y*(carbon?1.32:layer==0.0?.08:.34);
         variation=ba.x*(layer==0.0?.045:.25);
@@ -500,14 +510,22 @@ void main(){
     float paintFlake=0.0;
     if(role>0.5 && role<1.5 && uWrapStyle<2.5 && metal<0.92 && coatVal>0.5){
         metal=clamp(metal,0.32,0.57);
-        rough=0.255+0.035*bend;
+        // Keep the SUV lacquer response independent of matte and carbon wraps.
+        if(isLynk || isMY){
+            metal=isLynk?.48:.38;
+            lacquer=(isLynk?.064:.045)+.04*bend;
+            coatVal=.98;
+        }
+        rough=(isLynk?.235:isMY?.205:.255)+.035*bend;
         coatVal*=1.0-0.10*bend;
         base*=mix(0.82,1.0,nv);
         if(closeUp>0.0 && uReflectQuality>0.35){
-            float fleck=grain(floor(vLocal.xyz*185.0));
+            vec3 flakes=vLocal.xyz*(isMY?220.0:185.0);
+            float resolved=1.0-smoothstep(.55,1.85,length(fwidth(flakes)));
+            float fleck=grain(floor(flakes));
             vec3 key=uShowroomMode>0.5?vec3(0.46,0.80,0.44):normalize(uSun);
             float glint=pow(max(0.0,dot(N,normalize(key+V))),12.0);
-            paintFlake=smoothstep(0.90,0.99,fleck)*glint*closeUp*0.13;
+            paintFlake=smoothstep(0.90,0.99,fleck)*glint*closeUp*resolved*(isLynk?.18:.13);
         }
     }
     rough=clamp(rough+variation,.055,1.0);
@@ -774,6 +792,7 @@ CarAsset::PartGroup CarAsset::parsePartGroup(const char* nodeName) {
     auto startsWith = [&](const char* prefix) {
         return std::strncmp(nodeName, prefix, std::strlen(prefix)) == 0;
     };
+    if (startsWith("factory_wing")) return PartGroup::FactoryWing;
     if (startsWith("wheel_fl")) return PartGroup::WheelFL;
     if (startsWith("wheel_fr")) return PartGroup::WheelFR;
     if (startsWith("wheel_rl")) return PartGroup::WheelRL;
@@ -839,11 +858,11 @@ Mat4 CarAsset::groupMatrix(PartGroup grp, const Mat4& root,
                 ? Mat4::mul(root, pivotRotateY(inter.doorRRPivot, inter.doorMaxRad * interact->doorAnim))
                 : root;
         case PartGroup::Hood:
-            return (interact && interact->hoodAnim > 1e-4f)
+            return (inter.hasHood && interact && interact->hoodAnim > 1e-4f)
                 ? Mat4::mul(root, pivotRotateX(inter.hoodPivot, -inter.hoodMaxRad * interact->hoodAnim))
                 : root;
         case PartGroup::Trunk:
-            return (interact && interact->trunkAnim > 1e-4f)
+            return (inter.hasTrunk && interact && interact->trunkAnim > 1e-4f)
                 ? Mat4::mul(root, pivotRotateX(inter.trunkPivot, inter.trunkMaxRad * interact->trunkAnim))
                 : root;
         default:
@@ -879,8 +898,8 @@ void CarAsset::resetState() {
     currentAniso = 4.f;
     mipmappedTextures.clear();
     for (auto& v : vehicles) v = {};
-    ferrariPreview = {};
-    ferrariPreviewAttempted = false;
+    for (auto& v : previews) v = {};
+    for (auto& flag : previewAttempted) flag = false;
     fallback = {};
     for (auto& s : spoilers) s = {};
     for (auto& w : wheels) w = {};
@@ -938,12 +957,13 @@ void CarAsset::setAnisotropy(float maxAniso) {
 
 void CarAsset::initProceduralTextures() {
     for (int b = 0; b < CarCustom::BODY_COUNT; b++) {
-        ProcTex::TextureTriplet hl = ProcTex::generateHeadlightTextures(b, 256);
+        const int size = (b == CarCustom::BODY_LYNK08 || b == CarCustom::BODY_MODELY) ? 512 : 256;
+        ProcTex::TextureTriplet hl = ProcTex::generateHeadlightTextures(b, size);
         headBaseTex[b] = uploadRgbaTexture(hl.base.data.data(), hl.base.w, hl.base.h, false, false);
         headEmisTex[b] = uploadRgbaTexture(hl.emissive.data.data(), hl.emissive.w, hl.emissive.h, false, false);
         headNormTex[b] = uploadRgbaTexture(hl.normal.data.data(), hl.normal.w, hl.normal.h, false, false);
 
-        ProcTex::TextureTriplet tl = ProcTex::generateTaillightTextures(b, 256);
+        ProcTex::TextureTriplet tl = ProcTex::generateTaillightTextures(b, size);
         tailBaseTex[b] = uploadRgbaTexture(tl.base.data.data(), tl.base.w, tl.base.h, false, false);
         tailEmisTex[b] = uploadRgbaTexture(tl.emissive.data.data(), tl.emissive.w, tl.emissive.h, false, false);
         tailNormTex[b] = uploadRgbaTexture(tl.normal.data.data(), tl.normal.w, tl.normal.h, false, false);
@@ -1019,76 +1039,6 @@ bool CarAsset::load(AAssetManager* assets) {
     initProceduralTextures();
     buildPlateGeometry();
 
-    static const LoadProfile SU7_PROFILE = {
-        "models/XiaomiSU7.glb", "XiaomiSU7",
-        { "Paint1Mtl", nullptr },
-        { "Mesh3Mtl", nullptr, nullptr, nullptr },
-        { "Mesh1Mtl", nullptr, nullptr, nullptr },
-        { "Mesh62Mtl", "Mesh61Mtl", "Mesh68Mtl", nullptr },
-        { "Mesh19Mtl", "Mesh17Mtl", nullptr, nullptr },
-        { nullptr, nullptr },
-        { "Mesh2Mtl", nullptr },
-        { "Mesh16Mtl", "Mesh25Mtl", nullptr, nullptr },
-        { "Mesh24Mtl", nullptr, nullptr },
-        nullptr,
-        ModelKind::XiaomiSU7, PaintMode::ReplaceBase, 4.5f, false
-    };
-    static const LoadProfile LYNK_PROFILE = {
-        "models/LynkCo08.glb", "LynkCo08",
-        { "Paint1Mtl", nullptr },
-        { "RimMtl", nullptr, nullptr, nullptr },
-        { "TireMtl", nullptr, nullptr, nullptr },
-        { "HeadlightMtl", nullptr, nullptr, nullptr },
-        { "TaillightMtl", nullptr, nullptr, nullptr },
-        { "BrakeMtl", nullptr },
-        { "CaliperMtl", nullptr },
-        { "TrimBlackMtl", nullptr, nullptr, nullptr },
-        { "ChromeMtl", nullptr, nullptr },
-        nullptr,
-        ModelKind::LynkCo08, PaintMode::ReplaceBase, 4.5f, false
-    };
-    static const LoadProfile FERRARI_RACE_PROFILE = {
-        "models/Ferrari458-race.glb", "Ferrari458-race",
-        { "Rosso__natural_clearcoat", "Intake__shaded_return" },
-        { "Paris__anthracite", "Paris__diamond_cut", "Giallo__wheel_enamel", "Decal__rim_black" },
-        { nullptr, "P_Zero__vulcanised_rubber", "Rubber__Pirelli", "Rubber__P_Zero" },
-        { "LED_bianco", "Bi-Xenon__glass", "Projector_Glass", nullptr },
-        { "Rosso_LED", "LED_core", "Taillight_Glass", nullptr },
-        { "CCM__disc", nullptr },
-        { "Paris__red_calipers", nullptr },
-        { "Anodised_mesh", "Intake__black_oxide", "Vent__dark_nickel", nullptr },
-        { "metal_chrome", "Decal__polished_nickel", "Lens__machined_trim" },
-        nullptr,
-        ModelKind::Ferrari458, PaintMode::ReplaceBase, 4.5f, false
-    };
-    static const LoadProfile MODEL3_PROFILE = {
-        "models/TeslaModel3.glb", "TeslaModel3",
-        { "Paint1Mtl", nullptr },
-        { "RimMtl", nullptr, nullptr, nullptr },
-        { "TireMtl", nullptr, nullptr, nullptr },
-        { "HeadlightMtl", nullptr, nullptr, nullptr },
-        { "TaillightMtl", nullptr, nullptr, nullptr },
-        { "BrakeMtl", nullptr },
-        { "CaliperMtl", nullptr },
-        { "TrimBlackMtl", nullptr, nullptr, nullptr },
-        { "ChromeMtl", nullptr, nullptr },
-        nullptr,
-        ModelKind::TeslaModel3, PaintMode::ReplaceBase, 4.5f, false
-    };
-    static const LoadProfile MODELY_PROFILE = {
-        "models/TeslaModelY.glb", "TeslaModelY",
-        { "Paint1Mtl", nullptr },
-        { "RimMtl", nullptr, nullptr, nullptr },
-        { "TireMtl", nullptr, nullptr, nullptr },
-        { "HeadlightMtl", nullptr, nullptr, nullptr },
-        { "TaillightMtl", nullptr, nullptr, nullptr },
-        { "BrakeMtl", nullptr },
-        { "CaliperMtl", nullptr },
-        { "TrimBlackMtl", nullptr, nullptr, nullptr },
-        { "ChromeMtl", nullptr, nullptr },
-        nullptr,
-        ModelKind::TeslaModelY, PaintMode::ReplaceBase, 4.5f, false
-    };
     static const LoadProfile TOY_PROFILE = {
         "models/ToyCar.glb", "ToyCar",
         { "ToyCar", nullptr },
@@ -1104,12 +1054,10 @@ bool CarAsset::load(AAssetManager* assets) {
         ModelKind::ToyCar, PaintMode::GreenMask, 4.5f, false
     };
 
-    const bool su7Ok = loadVehicleProfile(assets, SU7_PROFILE, vehicles[CarCustom::BODY_SU7]);
-    const bool lynkOk = loadVehicleProfile(assets, LYNK_PROFILE, vehicles[CarCustom::BODY_LYNK08]);
-    const bool ferrariOk = loadVehicleProfile(assets, FERRARI_RACE_PROFILE, vehicles[CarCustom::BODY_FERRARI458]);
-    const bool m3Ok = loadVehicleProfile(assets, MODEL3_PROFILE, vehicles[CarCustom::BODY_MODEL3]);
-    const bool myOk = loadVehicleProfile(assets, MODELY_PROFILE, vehicles[CarCustom::BODY_MODELY]);
-    const bool anyHero = su7Ok || lynkOk || ferrariOk || m3Ok || myOk;
+    bool anyHero = false;
+    for (int body = 0; body < CarCustom::BODY_COUNT; ++body) {
+        anyHero |= loadVehicleProfile(assets, heroProfile(body, false), vehicles[body]);
+    }
     if (!anyHero) {
         ASSET_LOG("No hero vehicles available; falling back to ToyCar");
         loadVehicleProfile(assets, TOY_PROFILE, fallback);
@@ -1129,25 +1077,42 @@ bool CarAsset::load(AAssetManager* assets) {
     return ready();
 }
 
-bool CarAsset::ensureFerrariPreview(AAssetManager* assets) {
-    if (ferrariPreview.ready) return true;
-    if (ferrariPreviewAttempted || !assets || !program) return false;
-    ferrariPreviewAttempted = true;
-    static const LoadProfile FERRARI_PREVIEW_PROFILE = {
-        "models/Ferrari458-preview.glb", "Ferrari458-preview",
-        { "Rosso__natural_clearcoat", "Intake__shaded_return" },
-        { "Paris__anthracite", "Paris__diamond_cut", "Giallo__wheel_enamel", "Decal__rim_black" },
-        { nullptr, "P_Zero__vulcanised_rubber", "Rubber__Pirelli", "Rubber__P_Zero" },
-        { "LED_bianco", "Bi-Xenon__glass", "Projector_Glass", nullptr },
-        { "Rosso_LED", "LED_core", "Taillight_Glass", nullptr },
-        { "CCM__disc", nullptr },
-        { "Paris__red_calipers", nullptr },
-        { "Anodised_mesh", "Intake__black_oxide", "Vent__dark_nickel", nullptr },
-        { "metal_chrome", "Decal__polished_nickel", "Lens__machined_trim" },
-        nullptr,
-        ModelKind::Ferrari458, PaintMode::ReplaceBase, 4.5f, false
+CarAsset::LoadProfile CarAsset::heroProfile(int body, bool preview) {
+    struct Model { const char* race; const char* preview; const char* label; ModelKind kind; };
+    static constexpr Model models[] = {
+        {"models/XiaomiSU7.glb", "models/XiaomiSU7-preview.glb", "SU7 Ultra", ModelKind::XiaomiSU7},
+        {"models/LynkCo08.glb", nullptr, "LynkCo08", ModelKind::LynkCo08},
+        {"models/Ferrari458-race.glb", "models/Ferrari458-preview.glb", "Ferrari458", ModelKind::Ferrari458},
+        {"models/TeslaModel3.glb", "models/TeslaModel3-preview.glb", "TeslaModel3", ModelKind::TeslaModel3},
+        {"models/TeslaModelY.glb", nullptr, "TeslaModelY", ModelKind::TeslaModelY},
     };
-    return loadVehicleProfile(assets, FERRARI_PREVIEW_PROFILE, ferrariPreview);
+    static_assert(sizeof(models)/sizeof(Model) == CarCustom::BODY_COUNT);
+    const auto& model = models[body];
+    return {
+        preview ? model.preview : model.race, model.label,
+        { "Paint1Mtl", nullptr },
+        { "RimMtl", nullptr, nullptr, nullptr },
+        { "TireMtl", nullptr, nullptr, nullptr },
+        { "HeadlightMtl", nullptr, nullptr, nullptr },
+        { "TaillightMtl", nullptr, nullptr, nullptr },
+        { "BrakeMtl", nullptr },
+        { "CaliperMtl", nullptr },
+        { "TrimBlackMtl", nullptr, nullptr, nullptr },
+        { "ChromeMtl", nullptr, nullptr },
+        nullptr,
+        model.kind, PaintMode::ReplaceBase, 4.5f, false
+    };
+}
+
+bool CarAsset::ensurePreview(AAssetManager* assets, int body) {
+    if (!assets || !program || body < 0 || body >= CarCustom::BODY_COUNT) return false;
+    const auto profile = heroProfile(body, true);
+    if (!profile.assetPath) return vehicles[body].ready;
+    if (!previewAttempted[body]) {
+        previewAttempted[body] = true;
+        loadVehicleProfile(assets, profile, previews[body]);
+    }
+    return previews[body].ready;
 }
 
 bool CarAsset::loadVehicleProfile(AAssetManager* assets, const LoadProfile& profile, MeshBundle& out) {
@@ -1458,13 +1423,7 @@ bool CarAsset::loadVehicleProfile(AAssetManager* assets, const LoadProfile& prof
             }
         }
 
-        // SU7's Mesh4 carries the original embossed sidewall texture.
         const char* name = material->name ? material->name : "";
-        if (profile.kind == ModelKind::XiaomiSU7 && !std::strcmp(name, "Mesh4Mtl")) {
-            part.detailRole = DetailRole::Tire;
-            part.metallic = 0.f;
-            part.roughness = 0.81f;
-        }
         if (!std::strcmp(name, "Turn_Signal_LED") || !std::strcmp(name, "Amber_repeater"))
             part.detailRole = DetailRole::Indicator;
         if (std::strstr(name,"Leather") || !std::strcmp(name,"Paris__Cuoio") ||
@@ -1505,7 +1464,10 @@ bool CarAsset::loadVehicleProfile(AAssetManager* assets, const LoadProfile& prof
     size_t total = 0;
     for (size_t n = 0; n < data->nodes_count; n++) {
         if (!includeNode(data->nodes[n])) continue;
-        const PartGroup grp = parsePartGroup(data->nodes[n].name);
+        // gltfpack attaches the quantization transform below the named part.
+        const cgltf_node* partNode = &data->nodes[n];
+        while (!partNode->name && partNode->parent) partNode = partNode->parent;
+        const PartGroup grp = parsePartGroup(partNode->name);
         float m[16];
         cgltf_node_transform_world(&data->nodes[n], m);
         auto mesh = data->nodes[n].mesh;
@@ -2266,8 +2228,8 @@ bool CarAsset::hasModel(int bodyModel) const {
 
 const CarAsset::MeshBundle* CarAsset::resolveBundle(int bodyModel, bool usePreviewModel) const {
     const int idx = CarCustom::clampInt(bodyModel, 0, CarCustom::BODY_COUNT - 1);
-    if (idx == CarCustom::BODY_FERRARI458 && usePreviewModel && ferrariPreview.ready) {
-        return &ferrariPreview;
+    if (usePreviewModel && previews[idx].ready) {
+        return &previews[idx];
     }
     if (vehicles[idx].ready) return &vehicles[idx];
     for (int i = 0; i < CarCustom::BODY_COUNT; i++) {
@@ -2304,7 +2266,7 @@ void CarAsset::drawPartList(const std::vector<Part>& list, const Mat4& root, int
                             const CarCustom::VehicleInteract* inter,
                             float wheelSpin,
                             const CarCustom::InteractState* interact,
-                            float wheelSteer) const {
+                            float wheelSteer, bool hideFactoryWing) const {
     PartGroup lastGrp = PartGroup::Body;
     bool rootSet = false;
     const bool lightsOff = (interact != nullptr && !interact->lightsOn);
@@ -2312,6 +2274,7 @@ void CarAsset::drawPartList(const std::vector<Part>& list, const Mat4& root, int
     for (const auto& p : list) {
         if (p.transparent) continue;
         if (p.isRim && hideOriginalRim) continue;
+        if (hideFactoryWing && p.group == PartGroup::FactoryWing) continue;
 
         if (!rootSet || p.group != lastGrp) {
             if (mounts && inter && p.group != PartGroup::Body) {
@@ -2492,16 +2455,17 @@ void CarAsset::draw(const Renderer& r, const Mat4& root, const CarCustom::Config
         const bool customWheel = supportsParts && cfg.wheelStyle > 0 && wheels[cfg.wheelStyle - 1].ready;
         const bool tintStockRim = !customWheel && cfg.wheelColor != CarCustom::WHEEL_COL_SILVER;
         drawPartList(bundle->parts, root, cfg.wrapStyle, customWheel, tintStockRim, false,
-                     &mounts, &inter, wheelSpin, interact, wheelSteer);
+                     &mounts, &inter, wheelSpin, interact, wheelSteer,
+                     cfg.spoilerStyle > 0 && spoilers[cfg.spoilerStyle - 1].ready);
 
         if (supportsParts) {
-            // 1. Aftermarket Spoiler (follows trunk/liftgate lid on SU7 & Lynk & Co 08 when trunk opens!)
+            // 1. Aftermarket spoiler follows movable rear lids except the Ferrari engine cover.
             if (cfg.spoilerStyle > 0 && spoilers[cfg.spoilerStyle - 1].ready) {
                 const float styleScale = (cfg.spoilerStyle == CarCustom::SPOILER_GT) ? 0.88f : 1.0f;
                 const float sw = mounts.spoilerWidth * styleScale * clampf(spoilerPopScale, 0.5f, 1.25f);
                 Mat4 spoilerBase = root;
                 if (activeBody != CarCustom::BODY_FERRARI458
-                        && interact && interact->trunkAnim > 1e-4f) {
+                        && inter.hasTrunk && interact && interact->trunkAnim > 1e-4f) {
                     spoilerBase = groupMatrix(PartGroup::Trunk, root, mounts, inter, 0.f, interact);
                 }
                 Mat4 sRoot = Mat4::mul(
@@ -2544,7 +2508,7 @@ void CarAsset::draw(const Renderer& r, const Mat4& root, const CarCustom::Config
             if (showPlate && plateTex != 0) {
                 Mat4 plateBase = root;
                 if ((activeBody == CarCustom::BODY_MODEL3 || activeBody == CarCustom::BODY_MODELY)
-                        && interact && interact->trunkAnim > 1e-4f) {
+                        && inter.hasTrunk && interact && interact->trunkAnim > 1e-4f) {
                     plateBase = groupMatrix(PartGroup::Trunk, root, mounts, inter, 0.f, interact);
                 }
                 drawPlate(plateBase, mounts);

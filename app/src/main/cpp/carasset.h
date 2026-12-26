@@ -13,8 +13,8 @@ public:
     enum class ModelKind { None, XiaomiSU7, LynkCo08, Ferrari458, TeslaModel3, TeslaModelY, ToyCar };
 
     bool load(AAssetManager* assets);
-    // Lazy-load high-poly Ferrari 458 showcase GLB on GL thread when entering workshop.
-    bool ensureFerrariPreview(AAssetManager* assets);
+    // Lazy-load high-poly vehicle showcase GLB on GL thread when entering workshop.
+    bool ensurePreview(AAssetManager* assets, int body);
     // Update anisotropic filtering level on all mipmapped textures when quality tier changes.
     void setAnisotropy(float maxAniso);
 
@@ -69,7 +69,7 @@ private:
         Body = 0,
         WheelFL, WheelFR, WheelRL, WheelRR,
         DoorFL, DoorFR, DoorRL, DoorRR,
-        Hood, Trunk
+        Hood, Trunk, FactoryWing
     };
     // Shader detail role passed in uDetailFlags.x
     enum class DetailRole : uint8_t {
@@ -176,8 +176,9 @@ private:
     std::vector<GLuint> mipmappedTextures;
 
     MeshBundle vehicles[CarCustom::BODY_COUNT]; // 0 = XiaomiSU7, 1 = LynkCo08, 2 = Ferrari458-race
-    MeshBundle ferrariPreview;                  // High-poly Ferrari458-preview for workshop showcase
-    bool ferrariPreviewAttempted = false;
+    static LoadProfile heroProfile(int body, bool preview);
+    MeshBundle previews[CarCustom::BODY_COUNT];
+    bool previewAttempted[CarCustom::BODY_COUNT]{};
     MeshBundle fallback;                        // ToyCar fallback if all fail
     MeshBundle spoilers[CarCustom::SPOILER_COUNT - 1]; // 0..3 -> styles 1..4
     MeshBundle wheels[CarCustom::WHEEL_COUNT - 1];     // 0 = wheel-rim, 1 = work-emotion
@@ -206,7 +207,7 @@ private:
                       const CarCustom::VehicleInteract* inter,
                       float wheelSpin,
                       const CarCustom::InteractState* interact,
-                      float wheelSteer = 0.f) const;
+                      float wheelSteer = 0.f, bool hideFactoryWing = false) const;
     void drawPlate(const Mat4& root, const CarCustom::VehicleMounts& mounts) const;
     void cacheUniforms();
     void resetState();

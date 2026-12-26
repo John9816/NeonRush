@@ -445,9 +445,7 @@ void Game::render() {
 }
 
 void Game::renderShowroomScene(bool inWorkshop) {
-    if (playerCustom.bodyModel == CarCustom::BODY_FERRARI458 && assetMgr) {
-        carAsset.ensureFerrariPreview(assetMgr);
-    }
+    carAsset.ensurePreview(assetMgr, playerCustom.bodyModel);
 
     const CarCustom::QualityBudget qBudget = CarCustom::qualityBudget(qualityTier);
     const CarCustom::WorkshopQuality wsQual = CarCustom::workshopQuality(qualityTier);

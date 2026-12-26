@@ -20,13 +20,13 @@ final class WorkshopConfig {
     static final int BODY_FERRARI458 = 2;
     static final int BODY_MODEL3 = 3;
     static final int BODY_MODELY = 4;
-    static final String[] BODY_NAMES = {"小米 SU7", "领克 08", "法拉利 458", "特斯拉 Model 3", "特斯拉 Model Y"};
+    static final String[] BODY_NAMES = {"小米 SU7 Ultra", "领克 08", "法拉利 458", "特斯拉 Model 3", "特斯拉 Model Y"};
     static final String[] BODY_SUBS = {"纯电轿跑", "混动 SUV", "V8 超跑", "纯电轿跑", "纯电 SUV"};
 
-    // 交互能力与中文部件名（均经离线几何切割验证：五车车门/前盖/后舱/车灯全部支持）
+    // 交互能力与中文部件名（SU7 Ultra 仅左前门可独立开合）
     static boolean supportsDoors(int bodyModel) { return true; }
-    static boolean supportsHood(int bodyModel) { return true; }
-    static boolean supportsTrunk(int bodyModel) { return true; }
+    static boolean supportsHood(int bodyModel) { return bodyModel != BODY_SU7; }
+    static boolean supportsTrunk(int bodyModel) { return bodyModel != BODY_SU7; }
     static String hoodLabel(int bodyModel) {
         return (bodyModel == BODY_FERRARI458 || bodyModel == BODY_MODEL3 || bodyModel == BODY_MODELY)
                 ? "前备箱" : "引擎盖";

@@ -263,25 +263,19 @@ static inline VehicleMounts vehicleMounts(int bodyModel) {
         };
     }
     if (bodyModel == BODY_MODEL3) {
-        // Measured from normalized TeslaModel3.glb (2.010 x 1.396 x 4.500 m):
-        //   Wheel centers: FL(+0.771,0.352,+1.485), FR(-0.771,0.352,+1.485),
-        //                  RL(+0.771,0.352,-1.347), RR(-0.771,0.352,-1.347)
-        //   Tire outer diam 0.704m (r=0.352m); Sport rim outer diam 0.554m, width 0.229m
-        //   Rear trunk ducktail deck at Z=-2.06m, Y=1.072m; rear trunk plate recess at Y=0.720m, Z=-2.254m
+        // TeslaModel3 tire bounds in normalized coordinates.
         return {
             {
-                {  0.771f, 0.352f,  1.485f },
-                { -0.771f, 0.352f,  1.485f },
-                {  0.771f, 0.352f, -1.347f },
-                { -0.771f, 0.352f, -1.347f },
+                {  0.800f, 0.325f,  1.496f },
+                { -0.800f, 0.325f,  1.496f },
+                {  0.800f, 0.325f, -1.247f },
+                { -0.800f, 0.325f, -1.247f },
             },
-            0.554f,
-            0.229f,
-            0.352f,
-            { 0.f, 1.072f, -2.06f },
+            0.51f, 0.22f, 0.325f,
+            { 0.f, 1.14f, -2.04f },
             1.34f,
             0.01f,
-            { 0.f, 0.720f, -2.254f },
+            { 0.f, 0.735f, -2.202f },
             0.210f,
             0.058f,
             0.04f,
@@ -291,32 +285,25 @@ static inline VehicleMounts vehicleMounts(int bodyModel) {
         };
     }
     if (bodyModel == BODY_FERRARI458) {
-        // Measured from normalized Ferrari458-preview/race.glb (2.245 x 1.195 x 4.500 m):
-        //   P_Zero__vulcanised_rubber centers: FL(+0.833,0.352,+1.151), FR(-0.820,0.352,+1.150),
-        //                                      RL(+0.811,0.352,-1.482), RR(-0.815,0.352,-1.483)
-        //   Tire outer diam 0.704m; Paris__anthracite/diamond_cut rim outer diam 0.560m, width 0.256..0.282m
-        //   Rear deck behind V8 glass cover (z=-1.58..-0.49): flat deck at Z=-2.01m, Y~0.895m
-        //   Rear bumper plate recess at Y~0.505m, Z=-2.241m; center triple exhaust at X=±0.14m, Y=0.28m, Z=-2.22m
+        // Ferrari458 tire bounds in normalized coordinates.
         return {
             {
-                {  0.833f, 0.352f,  1.151f },
-                { -0.820f, 0.352f,  1.150f },
-                {  0.811f, 0.352f, -1.482f },
-                { -0.815f, 0.352f, -1.483f },
+                {  0.828f, 0.334f,  1.145f },
+                { -0.828f, 0.334f,  1.145f },
+                {  0.792f, 0.362f, -1.488f },
+                { -0.792f, 0.362f, -1.488f },
             },
-            0.558f,
-            0.258f,
-            0.352f,
-            { 0.f, 0.885f, -2.01f },
+            0.555f, 0.245f, 0.334f,
+            { 0.f, 0.903f, -2.025f },
             1.42f,
             0.02f,
-            { 0.f, 0.505f, -2.256f },
+            { 0.f, 0.57f, -2.239f },
             0.205f,
             0.056f,
             0.04f,
-            0.14f,
-            0.28f,
-            -2.22f,
+            0.11f,
+            0.372f,
+            -2.25f,
         };
     }
     if (bodyModel == BODY_LYNK08) {
@@ -343,21 +330,19 @@ static inline VehicleMounts vehicleMounts(int bodyModel) {
             -2.23f,
         };
     }
-    // Measured from normalized XiaomiSU7.glb (2.018 x 1.294 x 4.500 m):
+    // XiaomiSU7 tire bounds in normalized coordinates.
     return {
         {
-            {  0.774f, 0.325f,  1.355f },
-            { -0.755f, 0.325f,  1.361f },
-            {  0.778f, 0.325f, -1.358f },
-            { -0.781f, 0.325f, -1.337f },
+            {  0.726f, 0.302f,  1.265f },
+            { -0.726f, 0.302f,  1.265f },
+            {  0.727f, 0.299f, -1.253f },
+            { -0.727f, 0.299f, -1.253f },
         },
-        0.506f,
-        0.218f,
-        0.325f,
-        { 0.f, 0.885f, -2.03f },
-        1.42f,
+        0.452f, 0.219f, 0.302f,
+        { 0.f, 0.841f, -1.987f },
+            1.42f,
         0.0f,
-        { 0.f, 0.520f, -2.258f },
+        { 0.f, 0.448f, -2.166f },
         0.210f,
         0.058f,
         0.04f,
@@ -388,12 +373,12 @@ static inline VehicleInteract vehicleInteract(int bodyModel) {
     if (bodyModel == BODY_MODEL3) {
         return {
             true, true, true, true,
-            {  0.845f, 0.620f,  0.960f },
-            { -0.845f, 0.620f,  0.960f },
-            {  0.845f, 0.640f, -0.175f },
-            { -0.845f, 0.640f, -0.175f },
-            {  0.000f, 0.915f,  1.080f },
-            {  0.000f, 1.095f, -1.720f },
+            {  0.87f, 0.620f,  0.99f },
+            { -0.87f, 0.620f,  0.99f },
+            {  0.882f, 0.640f, -0.104f },
+            { -0.882f, 0.640f, -0.104f },
+            {  0.000f, 0.842f,  1.14f },
+            {  0.000f, 1.146f, -1.455f },
             0.92f,
             0.56f,
             0.76f,
@@ -409,8 +394,8 @@ static inline VehicleInteract vehicleInteract(int bodyModel) {
             { -0.845f, 0.540f,  0.705f },
             {  0.845f, 0.540f,  0.705f },
             { -0.845f, 0.540f,  0.705f },
-            {  0.000f, 0.805f,  0.885f },
-            {  0.000f, 1.165f, -0.515f },
+            {  0.000f, 0.796f,  0.79f },
+            {  0.000f, 1.16f, -0.67f },
             0.96f,
             0.58f,
             0.66f,
@@ -438,9 +423,9 @@ static inline VehicleInteract vehicleInteract(int bodyModel) {
     }
     // Xiaomi SU7
     return {
-        true, true, true, true,
-        {  0.840f, 0.550f,  0.810f },
-        { -0.840f, 0.550f,  0.810f },
+        true, false, false, false,
+        {  0.785f, 0.550f,  0.757f },
+        { -0.785f, 0.550f,  0.757f },
         {  0.840f, 0.550f, -0.195f },
         { -0.840f, 0.550f, -0.195f },
         {  0.000f, 0.848f,  0.935f },
@@ -448,8 +433,8 @@ static inline VehicleInteract vehicleInteract(int bodyModel) {
         0.92f,
         0.58f,
         0.74f,
-        { {  0.68f, 0.56f, 2.06f }, { -0.68f, 0.56f, 2.06f } },
-        { {  0.66f, 0.75f, -2.19f }, { -0.66f, 0.75f, -2.19f } },
+        { {  0.62f, 0.49f, 1.98f }, { -0.62f, 0.49f, 1.98f } },
+        { {  0.56f, 0.64f, -2.08f }, { -0.56f, 0.64f, -2.08f } },
         true
     };
 }

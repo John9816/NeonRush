@@ -2,9 +2,8 @@
 
 Run: PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -v
 """
-import json
+from vehicle_glb import load_glb, verify_lod
 from pathlib import Path
-import struct
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -47,19 +46,6 @@ REQUIRED_MATERIALS = (
 )
 
 
-def _load_glb(path: Path):
-    raw = path.read_bytes()
-    magic, version, total_len = struct.unpack_from("<III", raw, 0)
-    assert (magic, version, total_len) == (0x46546C67, 2, len(raw)), f"Bad GLB header: {path}"
-    jlen, jtype = struct.unpack_from("<II", raw, 12)
-    assert jtype == 0x4E4F534A, f"Missing JSON chunk: {path}"
-    doc = json.loads(raw[20 : 20 + jlen])
-    boff = 28 + jlen
-    blen, btype = struct.unpack_from("<II", raw, boff - 8)
-    assert btype == 0x004E4942, f"Missing BIN chunk: {path}"
-    return doc, raw[boff : boff + blen]
-
-
 def _inspect_vehicle(doc, binary):
     lo = [1e9, 1e9, 1e9]
     hi = [-1e9, -1e9, -1e9]
@@ -100,7 +86,7 @@ class TeslaAssetsTest(unittest.TestCase):
     def _verify_tesla_glb(self, path: Path, width_range, height_range):
         self.assertTrue(path.is_file(), f"Missing {path}")
         self.assertLess(path.stat().st_size, 4 * 1024 * 1024, f"{path.name} exceeds 4MB budget")
-        doc, binary = _load_glb(path)
+        doc, binary = load_glb(path)
 
         # No mesh quantization; self-contained embedded binary buffer
         self.assertNotIn("KHR_mesh_quantization", doc.get("extensionsUsed", []))
@@ -161,10 +147,13 @@ class TeslaAssetsTest(unittest.TestCase):
         return span
 
     def test_model3_and_modely_glbs(self):
-        m3_span = self._verify_tesla_glb(MODEL3_GLB, (1.92, 2.10), (1.32, 1.46))
+        m3_span = verify_lod(self, MODEL3_GLB, EXPECTED_NODES, 12, (2.095, 1.35))
         my_span = self._verify_tesla_glb(MODELY_GLB, (1.85, 2.05), (1.48, 1.65))
         # Model Y SUV is distinctly taller than Model 3 sedan
         self.assertGreater(my_span[1], m3_span[1] + 0.10)
+
+    def test_model3_preview(self):
+        verify_lod(self, MODELS / "TeslaModel3-preview.glb", EXPECTED_NODES, 12, (2.095, 1.35))
 
     def test_cc_by_attributions_complete(self):
         notices = NOTICES.read_text(encoding="utf-8")
@@ -174,10 +163,7 @@ class TeslaAssetsTest(unittest.TestCase):
         expected = [
             (
                 MODEL3_LICENSE,
-                'This work is based on "Tesla M3 model" '
-                "(https://sketchfab.com/3d-models/tesla-m3-model-3a602469d7874d1397efa67182198705) "
-                "by wintrez (https://sketchfab.com/wintrez) "
-                "licensed under CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)",
+                'This work is based on "Tesla 2018 Model 3" (https://sketchfab.com/3d-models/tesla-2018-model-3-5ef9b845aaf44203b6d04e2c677e444f) by Ameer Studio (https://sketchfab.com/uchiha.321abc) licensed under CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)',
             ),
             (
                 MODELY_LICENSE,
@@ -194,6 +180,7 @@ class TeslaAssetsTest(unittest.TestCase):
             self.assertIn(credit, notices)
             self.assertIn(credit, readme)
             self.assertIn(credit, gameplay)
+            self.assertIn(credit, (ROOT / "VEHICLE_ASSETS.md").read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

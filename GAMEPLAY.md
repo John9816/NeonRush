@@ -34,14 +34,14 @@
 
 本轮已将白天草地赛道程序化升级为「极夜霓虹城市街头」：包含黄昏入夜天穹与协调雾效、深色城市地面、护栏外确定性高层建筑群（深色立面、有亮有灭的暖黄/冷白发光窗格与克制霓虹灯带）、沿路交替路灯、双色霓虹护栏、夜色重塑的起点龙门架/看台/维修区，以及玩家和 AI 的氮气蓝青色闪烁尾焰、刹车尾灯增亮与高速边缘速度线（纯视觉、不改物理）。
 
-本轮已接入小米 SU7（`assets/models/XiaomiSU7.glb`，CC-BY-4.0）与领克 08（`assets/models/LynkCo08.glb`，CC-BY-4.0，经离线去内饰、赋 PBR 材质与 `gltfpack` 减面至 99,184 面）双写实车模，并新增「汽车工坊」：支持 3D 旋转实时预览、选车、12 款车色、6 款程序化车衣、4 款外部尾翼、2 款外部轮毂 × 4 色（干净隐藏原轮毂面、保留轮胎与刹车）、霓虹底盘灯、4 色排气火焰及自定义中文/字母数字 3D 发光车牌，保存至独立存档键并在比赛中生效（AI 对手混排 SU7 与领克 08，延续 65 米 LOD 策略）。
+工坊支持五款车型。1.7.0 的 SU7 Ultra 仅左前门可开合，前盖与尾门按钮禁用。法拉利 458 可开启双门、前备箱和后引擎盖。其余三车支持四门、前盖及尾门。新车模型的减面、材质和贴图处理见 [车辆资源](VEHICLE_ASSETS.md)。
 
-当前仍是原型，不是同等级产品：替换轮毂支持滚动旋转，但原厂车轮暂无独立转向骨架；城市建筑与街道均为程序化几何，非照片级渲染；仍缺少真实阴影与 HDR 环境反射。
+工坊支持 3D 旋转、选色、车衣、尾翼、轮毂、底盘灯、尾焰及自定义车牌，配置保存后在比赛中生效。
 
-- 小米 SU7 车模署名（CC-BY-4.0）：This work is based on "Xiaomi SU7" (https://sketchfab.com/3d-models/xiaomi-su7-ca2cda599f5341068c992c9f44551bf9) by GT Cars: Hyperspeed (https://sketchfab.com/Car2022) licensed under CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)
+- 小米 SU7 Ultra 车模署名（CC-BY-4.0）：This work is based on "2025 Xiaomi SU7 Ultra" (https://sketchfab.com/3d-models/2025-xiaomi-su7-ultra-7b5feac3e32940b1a66b9a46fbb7122e) by Dave Love SketchFab (https://sketchfab.com/Tyler_Dave) licensed under CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)
 - 领克 08 车模署名（CC-BY-4.0）：This work is based on "lynk and co 08" (https://sketchfab.com/3d-models/lynk-and-co-08-9a2877b50c004e66a6650ebbf1fc1afa) by MattDoesBlender (https://sketchfab.com/MattDoesBlender) licensed under CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)
-- 法拉利 458 车模署名（CC-BY-4.0）：This work is based on "Ferrari 458 Italia | Detailed PBR Car Model" (https://sketchfab.com/3d-models/ferrari-458-italia-detailed-pbr-car-model-635c66af95794db0bf956e15f2eba29e) by uliana (https://sketchfab.com/uliana-) licensed under CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)
-- 特斯拉 Model 3 车模署名（CC-BY-4.0）：This work is based on "Tesla M3 model" (https://sketchfab.com/3d-models/tesla-m3-model-3a602469d7874d1397efa67182198705) by wintrez (https://sketchfab.com/wintrez) licensed under CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)
+- 法拉利 458 车模署名（CC-BY-4.0）：This work is based on "2011 Ferrari 458 Italia" (https://sketchfab.com/3d-models/2011-ferrari-458-italia-bb6c7fa565c04ec59cd9d0e0a4d0098c) by Ddiaz Design (https://sketchfab.com/ddiaz-design) licensed under CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)
+- 特斯拉 Model 3 车模署名（CC-BY-4.0）：This work is based on "Tesla 2018 Model 3" (https://sketchfab.com/3d-models/tesla-2018-model-3-5ef9b845aaf44203b6d04e2c677e444f) by Ameer Studio (https://sketchfab.com/uchiha.321abc) licensed under CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)
 - 特斯拉 Model Y 车模署名（CC-BY-4.0）：This work is based on "2021 Tesla Model Y" (https://sketchfab.com/3d-models/2021-tesla-model-y-59e2ead369984b1a85c800ff6cf6789d) by tonielpro520 (https://sketchfab.com/tonielpro520) licensed under CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)
 - Kenney Racing Kit 赛道道具署名（CC0 1.0）："Racing Kit" by Kenney (https://kenney.nl/assets/racing-kit), CC0 1.0 Universal
 - 环境反射/清漆着色与操控手感/镜头/漂移容错参考（MIT）：kart-royale, Copyright (c) 2026 Ryan Campbell, MIT License

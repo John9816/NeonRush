@@ -36,8 +36,15 @@ int main() {
     game.wsProjShiftX=0;
     for(int body=0;body<CarCustom::BODY_COUNT;++body){
         game.playerCustom.bodyModel=body;
+        assert(game.carAsset.ensurePreview(&assets, body));
+        const auto inter = CarCustom::vehicleInteract(body);
         unsigned long long viewChecksums[3]{};
         for(int angle=0;angle<3;++angle){
+            game.wsInteract.doorAnim = angle == 1 && inter.hasDoors ? 1.f : 0.f;
+            game.wsInteract.hoodAnim = angle == 1 && inter.hasHood ? 1.f : 0.f;
+            game.wsInteract.trunkAnim = angle == 1 && inter.hasTrunk ? 1.f : 0.f;
+            game.playerCustom.spoilerStyle=game.playerCustom.wheelStyle=angle==2?1:0;
+            game.wsPitch=angle==1?.32f:.105f;
             game.wsYaw=.84f+angle*.73f;
             game.renderShowroomScene(true);
             std::vector<unsigned char> rgba(width*height*4);
