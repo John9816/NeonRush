@@ -2,9 +2,11 @@
 #include "game.h"
 #include <cassert>
 #include <cstdio>
+#include <cstdlib>
 
 int main() {
     constexpr int w=256, h=144;
+    const char* dir=std::getenv("CAR_CAPTURE"); const int width=dir?960:w, height=dir?540:h;
     auto display = eglGetDisplay(EGL_DEFAULT_DISPLAY);
     assert(eglInitialize(display,nullptr,nullptr));
     EGLint config[]={EGL_RENDERABLE_TYPE,EGL_OPENGL_ES3_BIT,EGL_SURFACE_TYPE,EGL_PBUFFER_BIT,
@@ -13,7 +15,7 @@ int main() {
     EGLint n;
     assert(eglChooseConfig(display,config,&c,1,&n) && n);
     EGLint ctx[]={EGL_CONTEXT_CLIENT_VERSION,3,EGL_NONE};
-    EGLint size[]={EGL_WIDTH,w,EGL_HEIGHT,h,EGL_NONE};
+    EGLint size[]={EGL_WIDTH,width,EGL_HEIGHT,height,EGL_NONE};
     auto surface=eglCreatePbufferSurface(display,c,size);
     auto context=eglCreateContext(display,c,EGL_NO_CONTEXT,ctx);
     assert(eglMakeCurrent(display,surface,surface,context));
@@ -26,6 +28,36 @@ int main() {
     assert(r.ready && r.bloomProg && r.shadowProg && r.fxaaProg && game.carAsset.ready());
     assert(glGetError()==GL_NO_ERROR);
     for (int i=0; i<CarCustom::BODY_COUNT; ++i) assert(game.carAsset.hasModel(i));
+    r.resize(w,h);
+    game.state=ST_WORKSHOP;
+    game.setQualityTier(2);
+    r.resize(width,height);
+    game.wsDist=5.35f; game.wsPitch=.105f; game.wsTgtY=.72f; game.wsFov=36;
+    game.wsProjShiftX=0;
+    for(int body=0;body<CarCustom::BODY_COUNT;++body){
+        game.playerCustom.bodyModel=body;
+        unsigned long long viewChecksums[3]{};
+        for(int angle=0;angle<3;++angle){
+            game.wsYaw=.84f+angle*.73f;
+            game.renderShowroomScene(true);
+            std::vector<unsigned char> rgba(width*height*4);
+            glReadPixels(0,0,width,height,GL_RGBA,GL_UNSIGNED_BYTE,rgba.data());
+            assert(glGetError()==GL_NO_ERROR);
+            unsigned long long checksum=1469598103934665603ull;
+            for(size_t i=0;i<rgba.size();i+=97){checksum^=rgba[i];checksum*=1099511628211ull;}
+            viewChecksums[angle]=checksum;
+            if(dir){
+                std::string path=std::string(dir)+"/"+std::to_string(body)+std::to_string(angle)+".rgba";
+                FILE* file=fopen(path.c_str(),"wb"); assert(file);
+                size_t written=fwrite(rgba.data(),1,rgba.size(),file);
+                fclose(file); assert(written==rgba.size());
+            }
+        }
+        assert(viewChecksums[0]!=viewChecksums[1]);
+        assert(viewChecksums[1]!=viewChecksums[2]);
+        assert(viewChecksums[0]!=viewChecksums[2]);
+    }
+    game.playerCustom.bodyModel=0;
     r.resize(w,h);
     for (State state : {ST_WORKSHOP, ST_PLAYING}) {
         if (state==ST_PLAYING) game.start(0,0,0,2);

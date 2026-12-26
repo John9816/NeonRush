@@ -82,7 +82,7 @@ private:
         Carbon = 6,
         BrakeDisc = 7,
         Caliper = 8,
-        ChromeTrim = 9, Indicator = 10
+        ChromeTrim = 9, Indicator = 10, Leather = 11, Suede = 12
     };
 
     struct Part {
@@ -119,6 +119,7 @@ private:
     };
 
     struct Uniforms {
+        GLint finish = -1, probe = -1;
         GLint hdr = -1;
         GLint vp = -1, root = -1, cam = -1, sun = -1;
         GLint sky = -1, horizon = -1, fogColor = -1, fog = -1;
@@ -149,6 +150,7 @@ private:
         bool flipZ;
     };
 
+    GLuint finish = 0, probes[2]{};
     GLuint program = 0;
     GLuint whiteTex = 0;
     GLuint normalTex = 0;

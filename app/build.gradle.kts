@@ -20,8 +20,8 @@ android {
         applicationId = "com.neonrush.game"
         minSdk = 26
         targetSdk = 36
-        versionCode = 17
-        versionName = "1.6.0"
+        versionCode = 18
+        versionName = "1.6.1"
         testInstrumentationRunner = "com.neonrush.game.RaceControlInstrumentation"
         ndk {
             abiFilters += listOf("arm64-v8a")

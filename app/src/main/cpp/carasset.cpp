@@ -1,5 +1,6 @@
 #include "carasset.h"
 #include "proctex.h"
+#include "carfinish.h"
 #include <android/log.h>
 #include <algorithm>
 #include <cmath>
@@ -67,81 +68,19 @@ vec3 srgbToLin(vec3 c){return pow(max(c,vec3(0.0001)),vec3(2.2));}
 float fresnel5(float x){float a=clamp(x,0.0,1.0);float a2=a*a;return a2*a2*a;}
 float sdBox2(vec2 p, vec2 b){vec2 d=abs(p)-b;return length(max(d,0.0))+min(max(d.x,d.y),0.0);}
 
-// Analytic procedural neon-city + sky environment probe (race mode).
-vec3 evalNeonEnv(vec3 R, float rough, float quality){
-    vec3 skyLin=srgbToLin(uSky);
-    vec3 horLin=mix(srgbToLin(uHorizon),vec3(0.24,0.27,0.34),0.38);
-    float ry=R.y;
-    vec3 upper=mix(horLin*1.15, skyLin*1.25, smoothstep(0.0, 0.72, max(ry, 0.0)));
-    float rSun=max(dot(R, normalize(uSun)), 0.0);
-    float sunPow=mix(42.0, 6.0, rough);
-    upper+=vec3(1.15, 0.92, 0.80)*pow(rSun, sunPow)*mix(1.35, 0.25, rough);
-    if(quality>0.35){
-        float sharp=1.0-smoothstep(0.08, 0.75, rough);
-        float bandSky=exp(-abs(ry-0.22)*9.0);
-        float bandHigh=exp(-abs(ry-0.68)*7.5);
-        float az1=0.5+0.5*sin(R.x*5.2+R.z*3.6);
-        float az2=0.5+0.5*cos(R.x*8.5-R.z*6.4);
-        vec3 neonCyan=vec3(0.08, 0.88, 1.25)*pow(az1, 3.0)*bandSky;
-        vec3 neonMag=vec3(1.18, 0.16, 0.78)*pow(az2, 3.0)*bandSky;
-        vec3 studioBar=vec3(0.85, 0.94, 1.15)*smoothstep(0.55, 0.92, az1*0.6+az2*0.4)*bandHigh;
-        upper+=(neonCyan*0.62+neonMag*0.48+studioBar*0.75)*sharp*quality;
+uniform highp sampler2DArray uFinish;
+uniform highp sampler2D uProbe;
+uniform mat4 uRoot;
+vec3 environment(vec3 r,float rough,float quality){
+    vec2 uv=vec2(atan(r.x,r.z),asin(clamp(r.y,-1.0,1.0)))/(2.0*PI)+0.5;
+    float lod=log2(1.0+rough*rough*112.0)+(1.0-quality)*0.85;
+    vec3 radiance=textureLod(uProbe,uv,lod).rgb;
+    if(uShowroomMode<0.5){
+        vec3 sky=mix(srgbToLin(uHorizon),srgbToLin(uSky),smoothstep(0.0,0.8,r.y));
+        radiance*=mix(vec3(1.0),0.28+sky,smoothstep(0.0,0.55,r.y));
+        radiance*=1.0+uDriving.z*0.65*step(r.y,0.0);
     }
-    vec3 groundHor=mix(vec3(0.055, 0.068, 0.115), horLin*0.22, 0.35);
-    vec3 groundDeep=vec3(0.022, 0.028, 0.052);
-    vec3 lower=mix(groundHor, groundDeep, smoothstep(0.0, 0.45, max(-ry, 0.0)));
-    // Horizon light rails and their broader wet-road return.
-    float strip=abs(ry-0.16-0.04*R.z);
-    float rail=(1.0-smoothstep(0.008,0.023+rough*0.24,strip))*smoothstep(0.34,0.82,abs(R.x));
-    upper+=vec3(1.7,1.8,2.0)*rail*quality*(1.0-rough);
-    lower+=vec3(0.12,0.18,0.25)*quality*exp(-abs(ry+0.16)*9.0)*(0.35+uDriving.z);
-    float soft=0.028+rough*0.48;
-    float below=smoothstep(-soft, soft, -ry);
-    return mix(upper, lower, below);
-}
-
-// Analytic enclosed dark tuning-shop environment probe (matches ceiling tubes, neon sign & LED ring).
-vec3 evalShowroomEnv(vec3 R, float rough, float quality){
-    float ry=R.y;
-    vec3 upper=mix(vec3(0.016, 0.022, 0.034), vec3(0.010, 0.014, 0.022), smoothstep(0.0, 0.75, max(ry, 0.0)));
-    float roughAtten=mix(1.0, 0.24, rough);
-    if(ry>0.06){
-        vec2 cp=R.xz/(ry+0.16);
-        float blur=0.050+rough*0.46;
-        float barCenter=1.0-smoothstep(0.026, 0.026+blur, abs(cp.x));
-        float barSide=1.0-smoothstep(0.026, 0.026+blur, abs(abs(cp.x)-0.80));
-        float barLen=1.0-smoothstep(1.35, 2.20, abs(cp.y));
-        float ceilMask=smoothstep(0.10, 0.32, ry);
-        vec3 tubeCol=vec3(1.55, 1.62, 1.74);
-        upper+=tubeCol*(barCenter+barSide*0.85)*barLen*ceilMask*roughAtten;
-        float periZ=1.0-smoothstep(0.032, 0.032+blur, abs(cp.y+1.35));
-        float periX=1.0-smoothstep(0.032, 0.032+blur, abs(cp.x+1.35));
-        upper+=vec3(1.12, 1.20, 1.32)*(periZ+periX*0.75)*smoothstep(0.08, 0.26, ry)*roughAtten*0.65;
-    }
-    float spotPow=mix(88.0, 10.0, rough);
-    float sp1=pow(max(dot(R, normalize(vec3(0.46, 0.80, 0.44))), 0.0001), spotPow);
-    float sp2=pow(max(dot(R, normalize(vec3(-0.36, 0.84, -0.46))), 0.0001), spotPow);
-    upper+=vec3(1.42, 1.48, 1.58)*(sp1+sp2*0.82)*mix(1.15, 0.26, rough);
-    if(quality>0.30){
-        float wallSide=smoothstep(-0.45, 0.35, -R.x*0.72-R.z*0.68);
-        float sBlur=0.016+rough*0.18;
-        float strip1=1.0-smoothstep(0.008, 0.008+sBlur, abs(ry-0.155));
-        float strip2=1.0-smoothstep(0.008, 0.008+sBlur, abs(ry-0.082));
-        float vCols=pow(max(0.5+0.5*sin(R.z*10.5-R.x*4.2), 0.0001), 6.0)
-                   *smoothstep(-0.02, 0.07, ry)*(1.0-smoothstep(0.22, 0.36, ry))
-                   *smoothstep(0.10, 0.72, -R.x);
-        upper+=vec3(0.14, 1.32, 1.72)*((strip1+strip2*0.85)*wallSide+vCols*0.60)*mix(0.95, 0.20, rough)*quality;
-        // Magenta neon sign reflection accent on -Z back wall
-        float signRefl=smoothstep(0.15, 0.78, -R.z)*exp(-abs(ry-0.24)*10.0)*smoothstep(-0.55, 0.10, -R.x);
-        upper+=vec3(1.05, 0.22, 0.78)*signRefl*0.58*quality;
-        float warmSide=smoothstep(0.12, 0.72, R.x*0.68-R.z*0.72)*exp(-abs(ry-0.08)*7.5);
-        upper+=vec3(0.46, 0.30, 0.14)*warmSide*0.52*quality;
-    }
-    vec3 lower=mix(vec3(0.016, 0.022, 0.032), vec3(0.008, 0.010, 0.016), smoothstep(0.0, 0.45, max(-ry, 0.0)));
-    float ringBand=exp(-abs(ry+0.11)*mix(15.0, 4.5, rough));
-    lower+=vec3(0.06, 0.58, 0.78)*ringBand*mix(0.72, 0.20, rough)*quality;
-    float soft=0.020+rough*0.42;
-    return mix(upper, lower, smoothstep(-soft, soft, -ry));
+    return radiance;
 }
 
 // Bounded arithmetic for devices with only mediump fragment precision.
@@ -191,18 +130,8 @@ void main(){
             float sMask=clamp((mainS+pinS*0.85)*topMask,0.0,1.0);
             base=srgbToLin(tex)*mix(pLin,p2Lin,sMask);
         }else if(ws>2.5 && ws<3.5){
-            vec2 cCoord=vLocal.xz*34.0+vec2(vLocal.y*24.0,-vLocal.y*24.0);
-            vec2 cell=fract(cCoord);
-            float diag=fract((floor(cCoord.x)+floor(cCoord.y))*0.5);
-            float weave=mix(step(0.5,cell.x),step(0.5,cell.y),step(0.25,diag));
-            vec3 cDark=vec3(0.014,0.016,0.020);
-            vec3 cLite=mix(vec3(0.055,0.062,0.075),pLin*0.18,0.35);
-            base=mix(cDark,cLite,weave);
-            rough=mix(0.28,0.16,weave);
-            metal=0.30;
-            coatVal=0.92;
-            // Procedural carbon twill micro-normal perturbation
-            procBump+=vec2(sin(cCoord.x*6.283), sin(cCoord.y*6.283))*0.18;
+            base=mix(vec3(0.024,0.028,0.033),pLin*.12,.28);
+            rough=.24; metal=.30; coatVal=.92;
         }else if(ws>3.5 && ws<4.5){
             base=srgbToLin(tex)*pLin*0.88;
             rough=0.62;
@@ -289,8 +218,8 @@ void main(){
         float sTrkSide=(1.0-smoothstep(0.0015,0.005,abs(ax-trunkW)))*topMask*trkZ;
         gap=max(gap,sTrkSide);
 
-        panelAO*=mix(1.0,0.34,gap);
-        procBump+=vec2(gapGrad*0.44, sSill*0.36);
+        panelAO*=mix(1.0,0.48,gap);
+        procBump+=vec2(gapGrad*0.12, sSill*0.12);
 
         // 2) Flush / Recessed Door Handles (follows doors when opening!)
         float hY=isSu7?0.755:(isLynk?0.975:(isFerrari?0.755:(isM3?0.835:0.955)));
@@ -299,7 +228,7 @@ void main(){
         float dHF=sdBox2(vec2(z-hZF,y-hY),vec2(0.088,0.020));
         float dHR=sdBox2(vec2(z-hZR,y-hY),vec2(0.082,0.020));
         float dH=min(dHF,dHR);
-        if(isSu7 || isM3 || isMY) dH=1.0; // handles already modeled
+        dH=1.0; // handles already modeled
         float handlePocket=(1.0-smoothstep(0.000,0.010,dH))*sideMask;
         float handleBar=(1.0-smoothstep(-0.010,-0.002,dH))*sideMask;
         panelAO*=mix(1.0,0.16,handlePocket*(1.0-handleBar));
@@ -435,12 +364,12 @@ void main(){
     // ---- Brushed Alloy Wheel Rim Metallic Depth (role == 3) ----
     if(role>2.5 && role<3.5){
         metal=max(metal,0.88);
-        rough=clamp(rough,0.16,0.27)+0.05*(1.0-tex.g);
+        rough=clamp(rough,0.34,0.46)+0.025*(1.0-tex.g);
         coatVal=max(coatVal,0.52);
         // Subtle radial machined depth darkening toward recessed lug barrel
         float rimRad=length((uv-vec2(0.5))*2.0);
         float hubAO=mix(0.78,1.06,smoothstep(0.16,0.82,rimRad));
-        panelAO*=hubAO;
+        panelAO*=hubAO*.72;
     }
 
     // ---- Cross-Drilled Steel Brake Rotor & Painted Caliper (role == 7, 8) ----
@@ -463,15 +392,7 @@ void main(){
 
     // ---- Carbon Fiber Material (role == 6) ----
     if(role>5.5 && role<6.5){
-        vec2 cCoord=vLocal.xz*36.0+vec2(vLocal.y*26.0,-vLocal.y*26.0);
-        vec2 cell=fract(cCoord);
-        float diag=fract((floor(cCoord.x)+floor(cCoord.y))*0.5);
-        float weave=mix(step(0.5,cell.x),step(0.5,cell.y),step(0.25,diag));
-        base=mix(vec3(0.014,0.016,0.020),vec3(0.058,0.065,0.078),weave);
-        rough=mix(0.30,0.16,weave);
-        metal=0.32;
-        coatVal=0.88;
-        procBump+=vec2(sin(cCoord.x*6.283),sin(cCoord.y*6.283))*0.20;
+        base=vec3(.032,.038,.045); rough=.26; metal=.32; coatVal=.88;
     }
 
     // ---- Lamp Cavity ON/OFF Calibration (role == 5) ----
@@ -493,7 +414,7 @@ void main(){
         metal=0.0; coatVal=0.0; rough=0.85-0.18*tex.g;
     }
     float blink=step(0.05,uDriving.y*vLocal.x);
-    if(role>9.5){
+    if(role>9.5 && role<10.5){
         base=vec3(0.26,0.065,0.006);
         emission=vec3(3.0,0.72,0.015)*blink;
     }else if(role>4.5 && role<5.5){
@@ -510,6 +431,15 @@ void main(){
             float drl=1.0-smoothstep(0.018,0.052,abs(uv.y-0.78+0.15*uv.x));
             emission+=vec3(0.62,0.8,1.0)*drl*mainLamp*uDetailFlags.y;
         }
+        // Faceted reflector cup around each projected LED cell.
+        vec2 pitch=uv*vec2(tail?26.0:12.0,4.0);
+        vec2 cell=fract(pitch)-.5;
+        float radius=length(cell);
+        float resolved=1.0-smoothstep(.25,.8,length(fwidth(pitch)));
+        float cup=exp(-90.0*(radius-.34)*(radius-.34));
+        emission*=mix(.86,.46+1.45*exp(-18.0*radius*radius),resolved);
+        base+=vec3(.11,.12,.14)*cup*resolved*mainLamp;
+        procBump+=cell*(cup-.5)*.45*resolved;
         float indicator=blink*mainLamp*smoothstep(0.56,0.67,abs(vLocal.x))
                         *(1.0-smoothstep(0.06,0.12,abs(uv.y-0.56)));
         emission=mix(emission,vec3(3.2,0.72,0.012),indicator);
@@ -533,6 +463,24 @@ void main(){
     }
     mapped.xy=mapped.xy*uNormalScale+procBump;
     N=normalize(mat3(T,B,N)*mapped);
+    // Local metric coordinates keep the texture scale consistent across UV islands.
+    bool carbon=role==6.0 || (role==1.0 && uWrapStyle==3.0);
+    float layer=carbon?1.0:role==1.0?0.0:role==11.0?2.0:role==12.0?3.0:
+                (role==3.0 || role==7.0 || role==9.0)?4.0:role==4.0?5.0:-1.0;
+    float variation=0.0;
+    if(layer>=0.0 && uReflectQuality>.25){
+        vec3 q=vLocal.xyz*(carbon?5.0:3.0);
+        vec3 w=LN*LN; w*=w; w/=max(dot(w,vec3(1)),.0001);
+        vec4 x=texture(uFinish,vec3(q.zy,layer))-.502;
+        vec4 y=texture(uFinish,vec3(q.xz,layer))-.502;
+        vec4 z=texture(uFinish,vec3(q.xy,layer))-.502;
+        vec3 slope=vec3(0,x.g,x.r)*w.x+vec3(y.r,0,y.g)*w.y+vec3(z.r,z.g,0)*w.z;
+        vec2 ba=x.ba*w.x+y.ba*w.y+z.ba*w.z;
+        float strength=layer==0.0?.025:layer==4.0?.09:.32;
+        N=normalize(N+mat3(uRoot)*(slope-LN*dot(slope,LN))*strength*closeUp);
+        base*=1.0+ba.y*(carbon?1.32:layer==0.0?.08:.34);
+        variation=ba.x*(layer==0.0?.045:.25);
+    }
     vec3 V=normalize(-vPos);
     if(uMirror.x<0.0){
         N.y=-N.y;
@@ -548,13 +496,13 @@ void main(){
         emission+=p2Lin*neonMask*1.55;
     }
     float bend=clamp(abs(vTan.w)-1.0,0.0,1.0);
-    float lacquer=0.045+0.105*bend;
+    float lacquer=0.052+0.050*bend;
     float paintFlake=0.0;
     if(role>0.5 && role<1.5 && uWrapStyle<2.5 && metal<0.92 && coatVal>0.5){
         metal=clamp(metal,0.32,0.57);
-        rough=0.235+0.09*bend;
-        coatVal*=1.0-0.19*bend;
-        base*=mix(0.74,1.0,nv);
+        rough=0.255+0.035*bend;
+        coatVal*=1.0-0.10*bend;
+        base*=mix(0.82,1.0,nv);
         if(closeUp>0.0 && uReflectQuality>0.35){
             float fleck=grain(floor(vLocal.xyz*185.0));
             vec3 key=uShowroomMode>0.5?vec3(0.46,0.80,0.44):normalize(uSun);
@@ -562,6 +510,8 @@ void main(){
             paintFlake=smoothstep(0.90,0.99,fleck)*glint*closeUp*0.13;
         }
     }
+    rough=clamp(rough+variation,.055,1.0);
+    lacquer=max(.04,lacquer+.35*variation);
     // Suppress subpixel normal-map sparkle on glossy paint and chrome.
     if(uReflectQuality>0.8){
         vec3 dx=dFdx(N), dy=dFdy(N);
@@ -605,7 +555,7 @@ void main(){
         vec3 wallFill=(1.0-metal)*base/PI*(nlC*vec3(0.14, 0.72, 0.98)+nlW*vec3(0.42, 0.34, 0.26));
 
         vec3 ambient=base*(1.0-metal)*mix(vec3(0.08, 0.10, 0.14), vec3(0.26, 0.30, 0.38), 0.5+0.5*N.y);
-        vec3 reflected=evalShowroomEnv(R, rough, uReflectQuality);
+        vec3 reflected=environment(R, rough, uReflectQuality);
         float envScale=mix(0.74, 1.24, uReflectQuality);
         c=(spot1+spot2+wallFill+ambient+reflected*fresnel*(1.0-0.62*rough)*envScale)*ao+emission;
 
@@ -617,8 +567,8 @@ void main(){
         if(coatVal>0.01){
             float srCoat=clamp(coatVal*1.16, 0.0, 1.0);
             // Layer 1: deep satin metallic under-reflection; Layer 2: razor-sharp mirror lacquer clearcoat
-            vec3 coatEnvSharp=evalShowroomEnv(R, lacquer, uReflectQuality);
-            vec3 coatEnvBroad=evalShowroomEnv(R, 0.18, uReflectQuality);
+            vec3 coatEnvSharp=environment(R, lacquer, uReflectQuality);
+            vec3 coatEnvBroad=environment(R, 0.18, uReflectQuality);
             vec3 coatEnv=mix(coatEnvBroad, coatEnvSharp, mix(0.68, 0.94, fGraze));
             float envLuma=dot(coatEnv, vec3(0.2126, 0.7152, 0.0722));
             vec3 coatRefl=mix(vec3(envLuma), coatEnv, mix(0.56, 0.94, fGraze));
@@ -636,7 +586,7 @@ void main(){
         }
         // Polycarbonate lens Fresnel sheen over lit/unlit lamp clusters
         if(role>4.5 && role<5.5){
-            vec3 lensRefl=evalShowroomEnv(R, 0.04, uReflectQuality);
+            vec3 lensRefl=environment(R, 0.04, uReflectQuality);
             c+=lensRefl*(0.06+0.68*fGraze)*0.55;
         }
     }else{
@@ -650,14 +600,14 @@ void main(){
         vec3 Lfill=normalize(vec3(-0.42,0.62,-0.66));
         float fillNl=max(dot(N,Lfill),0.0);
         vec3 fill=(1.0-metal)*base/PI*fillNl*vec3(0.95,1.08,1.42);
-        vec3 reflected=evalNeonEnv(R, rough, uReflectQuality);
+        vec3 reflected=environment(R, rough, uReflectQuality);
         vec3 skyLin=max(srgbToLin(uSky),vec3(0.20,0.23,0.36));
         vec3 ambient=base*(1.0-metal)*mix(vec3(0.24,0.26,0.38),skyLin,0.48+0.28*N.y);
         float envScale=mix(0.52, 1.12, uReflectQuality);
         c=(direct+fill+ambient+reflected*fresnel*(1.0-0.60*rough)*envScale)*ao+emission;
 
         if(coatVal>0.01){
-            vec3 coatEnv=evalNeonEnv(R, lacquer, uReflectQuality);
+            vec3 coatEnv=environment(R, lacquer, uReflectQuality);
             float envLuma=dot(coatEnv, vec3(0.2126, 0.7152, 0.0722));
             vec3 coatRefl=mix(vec3(envLuma), coatEnv, mix(0.50, 0.90, fGraze));
             float fCoat=0.044+0.956*fGraze;
@@ -682,15 +632,15 @@ void main(){
     float alpha=1.0;
     if(mode>1.5 && mode<2.5){
         float f=0.045+0.955*fGraze;
-        vec3 gEnv=uShowroomMode>0.5 ? evalShowroomEnv(R, 0.025, uReflectQuality) : evalNeonEnv(R, 0.045, uReflectQuality);
+        vec3 gEnv=environment(R,0.04,uReflectQuality);
         vec3 gDark=uShowroomMode>0.5 ? vec3(0.010,0.020,0.030) : vec3(0.018,0.032,0.048);
         vec3 Lspec=uShowroomMode>0.5 ? normalize(vec3(0.46, 0.80, 0.44)) : normalize(uSun);
         float gGlint=pow(max(dot(N, normalize(V+Lspec)), 0.0), 160.0);
         c=mix(gDark, gEnv*(uShowroomMode>0.5 ? 1.24 : 1.32), f*0.88+0.12)+vec3(1.25,1.32,1.42)*gGlint*0.85;
-        alpha=clamp(0.32+0.62*f+gGlint*0.28, 0.30, 0.94);
+        alpha=clamp(0.22+0.72*f+gGlint*0.28, 0.20, 0.94);
     }else if(mode>2.5 && mode<3.5){
         float f=0.045+0.955*fGraze;
-        vec3 gEnv=uShowroomMode>0.5 ? evalShowroomEnv(R, 0.025, uReflectQuality) : evalNeonEnv(R, 0.045, uReflectQuality);
+        vec3 gEnv=environment(R,0.04,uReflectQuality);
         vec3 Lspec=uShowroomMode>0.5 ? normalize(vec3(0.46, 0.80, 0.44)) : normalize(uSun);
         float gGlint=pow(max(dot(N, normalize(V+Lspec)), 0.0), 160.0);
         if(uBase.a<0.05){
@@ -701,7 +651,7 @@ void main(){
                 ? vec3(0.010,0.020,0.030)*mix(vec3(0.42), max(uBase.rgb, vec3(0.20)), 0.35)
                 : vec3(0.018,0.034,0.050)*max(uBase.rgb,vec3(0.24));
             c=mix(glassTint, gEnv*(uShowroomMode>0.5 ? 1.26 : 1.32), f*0.79+0.055)+vec3(1.25,1.32,1.42)*gGlint*0.26+emission;
-            float baseA=uBase.a*(uBase.a<0.6?0.78:0.96);
+            float baseA=min(uBase.a*.76,abs(LN.y)>.87?.72:.39);
             alpha=clamp(baseA+(1.0-baseA)*f*0.78+gGlint*0.22,0.18,0.95);
         }
     }else if(mode>3.5){
@@ -716,12 +666,12 @@ void main(){
     if(mode>1.5 && mode<3.5){
         c+=vec3(0.13,0.17,0.21)*(drop+fGraze*0.55);
         if(abs(vLocal.x)>0.84 && vLocal.z>0.28 && vLocal.z<0.95 && LN.z< -0.4){
-            c=mix(c,uShowroomMode>0.5 ? evalShowroomEnv(R,0.06,uReflectQuality) : evalNeonEnv(R,0.06,uReflectQuality),0.72);
+            c=mix(c,environment(R,0.06,uReflectQuality),0.72);
             alpha=0.96;
         }
     }
     c*=mix(vec3(0.98,1.0,1.035),vec3(1.045,1.01,0.975),uShowroomMode);
-    float exposure=uShowroomMode>0.5 ? 0.94 : mix(0.98,0.84,uDriving.z);
+    float exposure=uShowroomMode>0.5 ? 0.81 : mix(0.98,0.84,uDriving.z);
     float satBoost=uShowroomMode>0.5 ? 1.02 : 1.04;
     if(uHdr){
         c=clamp(c*exposure,0.0,64.0);
@@ -1014,6 +964,8 @@ void CarAsset::initProceduralTextures() {
 
 void CarAsset::cacheUniforms() {
     auto loc = [&](const char* name) { return glGetUniformLocation(program, name); };
+    u.finish = loc("uFinish");
+    u.probe = loc("uProbe");
     u.vp = loc("uVP");
     u.root = loc("uRoot");
     u.cam = loc("uCam");
@@ -1063,6 +1015,7 @@ bool CarAsset::load(AAssetManager* assets) {
 
     whiteTex = createSolidTexture(255, 255, 255);
     normalTex = createSolidTexture(128, 128, 255);
+    CarFinish::upload(finish, probes);
     initProceduralTextures();
     buildPlateGeometry();
 
@@ -1400,16 +1353,16 @@ bool CarAsset::loadVehicleProfile(AAssetManager* assets, const LoadProfile& prof
             if (isHeroCar && !isAccentDecal && rimBaseTex && rimNormTex) {
                 part.textures[0] = rimBaseTex;
                 part.textures[2] = rimNormTex;
-                part.normalScale = 0.85f;
+                part.normalScale = 0.36f;
                 part.uvScale[0] = part.uvScale[1] = 1.f;
                 part.uvOffset[0] = part.uvOffset[1] = 0.f;
                 if (part.base[0] + part.base[1] + part.base[2] < 0.45f) {
                     // Keep dark anthracite rim tinted slightly darker while retaining brushed grain
-                    part.base[0] = std::max(part.base[0], 0.24f);
-                    part.base[1] = std::max(part.base[1], 0.26f);
-                    part.base[2] = std::max(part.base[2], 0.30f);
+                    part.base[0] = std::max(part.base[0], 0.52f);
+                    part.base[1] = std::max(part.base[1], 0.55f);
+                    part.base[2] = std::max(part.base[2], 0.60f);
                 } else {
-                    part.base[0] = part.base[1] = part.base[2] = 0.92f;
+                    part.base[0] = part.base[1] = part.base[2] = 0.78f;
                 }
             }
         }
@@ -1475,7 +1428,7 @@ bool CarAsset::loadVehicleProfile(AAssetManager* assets, const LoadProfile& prof
                 part.textures[0] = headBaseTex[bodyIdx];
                 part.textures[2] = headNormTex[bodyIdx];
                 part.textures[3] = headEmisTex[bodyIdx];
-                part.normalScale = 1.25f;
+                part.normalScale = 0.64f;
                 part.base[0] = part.base[1] = part.base[2] = 1.f;
                 part.base[3] = 1.f;
                 part.emissive[0] = 1.15f; part.emissive[1] = 1.18f; part.emissive[2] = 1.25f;
@@ -1493,7 +1446,7 @@ bool CarAsset::loadVehicleProfile(AAssetManager* assets, const LoadProfile& prof
                 part.textures[0] = tailBaseTex[bodyIdx];
                 part.textures[2] = tailNormTex[bodyIdx];
                 part.textures[3] = tailEmisTex[bodyIdx];
-                part.normalScale = 1.25f;
+                part.normalScale = 0.64f;
                 part.base[0] = part.base[1] = part.base[2] = 1.f;
                 part.base[3] = 1.f;
                 part.emissive[0] = 1.30f; part.emissive[1] = 1.05f; part.emissive[2] = 1.00f;
@@ -1514,6 +1467,11 @@ bool CarAsset::loadVehicleProfile(AAssetManager* assets, const LoadProfile& prof
         }
         if (!std::strcmp(name, "Turn_Signal_LED") || !std::strcmp(name, "Amber_repeater"))
             part.detailRole = DetailRole::Indicator;
+        if (std::strstr(name,"Leather") || !std::strcmp(name,"Paris__Cuoio") ||
+            !std::strcmp(name,"InteriorDarkMtl") || !std::strcmp(name,"Mesh13Mtl"))
+            part.detailRole = DetailRole::Leather;
+        if (!std::strcmp(name,"Carpet") || !std::strcmp(name,"Interior_dark"))
+            part.detailRole = DetailRole::Suede;
         if (!std::strcmp(name, "01__Wheel_cap")) part.isRim = true;
         if (profile.kind == ModelKind::TeslaModelY && !std::strcmp(name, "RimMtl")) {
             part.base[0] = 0.115f; part.base[1] = 0.128f; part.base[2] = 0.15f;
@@ -1629,6 +1587,7 @@ bool CarAsset::loadVehicleProfile(AAssetManager* assets, const LoadProfile& prof
         PartBuilder seats;
         seats.part = initPartFromMaterial(nullptr, PartGroup::Body);
         seats.part.base[0] = 0.035f; seats.part.base[1] = 0.041f; seats.part.base[2] = 0.05f;
+        seats.part.detailRole = DetailRole::Leather;
         seats.part.metallic = 0.f;
         seats.part.roughness = 0.78f;
         auto cushion = [&](float x, float y, float z, float w, float h, float depth) {
@@ -2225,7 +2184,7 @@ void CarAsset::loadWheelAsset(AAssetManager* assets, const char* assetPath, cons
                 if (rimBaseTex && rimNormTex) {
                     part.textures[0] = rimBaseTex;
                     part.textures[2] = rimNormTex;
-                    part.normalScale = 0.85f;
+                    part.normalScale = 0.36f;
                 }
             } else if (prim.material) {
                 std::memcpy(part.base, prim.material->pbr_metallic_roughness.base_color_factor, sizeof(part.base));
@@ -2505,6 +2464,12 @@ void CarAsset::draw(const Renderer& r, const Mat4& root, const CarCustom::Config
         glDepthMask(GL_TRUE);
     }
 
+    glActiveTexture(GL_TEXTURE5);
+    glBindTexture(GL_TEXTURE_2D_ARRAY, finish);
+    glUniform1i(u.finish,5);
+    glActiveTexture(GL_TEXTURE6);
+    glBindTexture(GL_TEXTURE_2D, probes[showroomMode ? 1 : 0]);
+    glUniform1i(u.probe,6);
     glUniform1i(u.hdr, r.targets.hdr);
     glUniformMatrix4fv(u.vp, 1, GL_FALSE, r.viewProj.m);
     glUniform3fv(u.cam, 1, r.camPos);
